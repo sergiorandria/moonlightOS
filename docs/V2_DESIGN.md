@@ -719,7 +719,8 @@ per-function where not).
     Smoke-pinned by `RNG: up` + `DEVMMIO: owner pages distinct` (`verify.sh
     [4/4]`, which now attaches `-device virtio-rng-device` like
     `run_qemu.sh`); proved by `dev_leaf_pa_injective`/
-    `dev_leaf_distinct_ok`/`dev_leaf_distinct_alias_rejected` in
+    `dev_leaf_distinct_ok`/`dev_leaf_distinct_alias_rejected` +
+    `dev_leaf_owner_ok` (per-owner exclusivity) in
     `V2_C.thy` (0 sorry, 0 axioms). No
     new thread, no cap bump.
   - HONESTY (dev-grade, not production secrecy): the KEK derives from

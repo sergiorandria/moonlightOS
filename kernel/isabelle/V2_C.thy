@@ -1230,22 +1230,73 @@ lemma dev_leaf_distinct_absent_ok:
   "dev_leaf_indices_distinct [dev_absent, dev_absent, 2, 3, 4]"
   unfolding dev_leaf_indices_distinct_def dev_index_ok_def dev_absent_def dev_transports_def by simp
 
+(* Per-owner leaf exclusivity (the R1.2 pin the one-page model must not lose):
+   each leaf belongs to its OWN thread only. Window order is the discovery /
+   catalog order in kernel/dev_leaves.h (net, blk, rng, kbd, mouse); the owner
+   is the single tid that window is wired into (6 / 9 / 8 / 10 / 10, kernel
+   v2_dev_leaves + vm_wire_device_leaves). This restores the retired
+   rng_leaf = (t = 8) / input_leaf = (t = 10) owner pins. Window -> owner:
+   net 6, blk 9, rng 8, kbd 10, mouse 10. Zero axioms. *)
+definition dev_leaf_owner :: "nat \<Rightarrow> nat" where
+  "dev_leaf_owner w =
+     (if w = 0 then 6
+      else if w = 1 then 9
+      else if w = 2 then 8
+      else if w = 3 then 10
+      else if w = 4 then 10
+      else 0)"
+
+definition dev_leaf_owner_ok :: "nat \<Rightarrow> nat \<Rightarrow> bool" where
+  "dev_leaf_owner_ok tid w = (tid = dev_leaf_owner w)"
+
+lemma dev_leaf_owner_rng: "dev_leaf_owner_ok 8 2"
+  unfolding dev_leaf_owner_ok_def dev_leaf_owner_def by simp
+
+lemma dev_leaf_owner_input: "dev_leaf_owner_ok 10 3 \<and> dev_leaf_owner_ok 10 4"
+  unfolding dev_leaf_owner_ok_def dev_leaf_owner_def by simp
+
+lemma dev_leaf_owner_rng_only: "dev_leaf_owner_ok tid 2 \<Longrightarrow> tid = 8"
+  unfolding dev_leaf_owner_ok_def dev_leaf_owner_def by simp
+
+lemma dev_leaf_owner_input_only: "dev_leaf_owner_ok tid 3 \<Longrightarrow> tid = 10"
+  unfolding dev_leaf_owner_ok_def dev_leaf_owner_def by simp
+
+(* Mutants: a foreign tid does not own the leaf (the retired tid-6 RNG leak
+   pin and the tid-9 input-neighbor pin). *)
+lemma dev_leaf_owner_alias_rejected: "\<not> dev_leaf_owner_ok 6 2"
+  unfolding dev_leaf_owner_ok_def dev_leaf_owner_def by simp
+
+lemma dev_leaf_owner_input_alias_rejected: "\<not> dev_leaf_owner_ok 9 3"
+  unfolding dev_leaf_owner_ok_def dev_leaf_owner_def by simp
+
+lemma dev_leaf_owner_no_window: "\<not> dev_leaf_owner_ok 8 5"
+  unfolding dev_leaf_owner_ok_def dev_leaf_owner_def by simp
+
 (* ---- GUI input windows (gui virtio-kbd/mouse) ----
    R1.2 covers the gui pair too: kbd and mouse each map exactly one page in
    their OWN window (KBD_MMIO_UVA / MOUSE_MMIO_UVA, l1_t[10][9] and
    l1_t[10][10]) instead of an 8-page scan, so the two windows are simply
    two more entries of the distinctness vector above (the discovery takes
    the first dev-18 as mouse and the second as kbd, cmdline order).
-   Zero axioms. *)
+   dev_leaf_owner_ok pins both input leaves to tid 10. Zero axioms. *)
 
 (* Falsifiability: the R1.2 invariant is neither vacuous nor always-false -
-   a distinct vector holds, the equal-index mutant does not; and the kbd /
-   mouse IRQ bits remain distinct. *)
+   a distinct vector holds, the equal-index mutant does not, the rng leaf is
+   owned by tid 8 (and not by a foreign tid), and the kbd / mouse IRQ bits
+   remain distinct. *)
 lemma dev_leaf_invariants_nontrivial:
   "dev_leaf_indices_distinct [7, 6, 5, 4, 3] \<and>
    \<not> dev_leaf_indices_distinct [7, 6, 5, 4, 5] \<and>
+   dev_leaf_owner_ok 8 2 \<and> (\<exists>t. \<not> dev_leaf_owner_ok t 2) \<and>
    mouse_irq_bit \<noteq> kbd_irq_bit"
-  using dev_leaf_distinct_ok dev_leaf_distinct_alias_rejected
-        mouse_irq_bit_def kbd_irq_bit_def by simp
+proof -
+  have w1: "dev_leaf_indices_distinct [7, 6, 5, 4, 3]" using dev_leaf_distinct_ok .
+  have w2: "\<not> dev_leaf_indices_distinct [7, 6, 5, 4, 5]" using dev_leaf_distinct_alias_rejected .
+  have w3: "dev_leaf_owner_ok 8 2" using dev_leaf_owner_rng .
+  have w4: "\<exists>t. \<not> dev_leaf_owner_ok t 2" using dev_leaf_owner_alias_rejected by blast
+  have w5: "mouse_irq_bit \<noteq> kbd_irq_bit"
+    by (simp add: mouse_irq_bit_def kbd_irq_bit_def)
+  from w1 w2 w3 w4 w5 show ?thesis by blast
+qed
 
 end
