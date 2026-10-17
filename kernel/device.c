@@ -65,7 +65,7 @@ void device_init(void)
  * net_virtio_irq at 0xFFFFFFFF (handler matches nothing, fail closed). */
 for (int ti = 0; ti < VIRTIO_NTRANSPORTS; ti++)
 { /* bound: 8 */
-    volatile uint32_t *tr = (volatile uint32_t *)(VIRTIO0_BASE + (unsigned long)ti * 0x1000UL);
+    volatile uint32_t *tr = (volatile uint32_t *)(VIRTIO0_BASE + (unsigned long)ti * DEV_LEAF_STRIDE);
     if (virtio_ident_match(tr[0], tr[1], tr[2], (uint32_t)VIRTIO_DEV_NET))
     {
         net_virtio_irq = (uint32_t)(1 + ti);
@@ -112,7 +112,7 @@ if (net_virtio_irq != VIRTIO_IRQ_NOT_FOUND)
  * index is consumed solely by vm_wire_device_leaves() for tid 8's leaf. */
 for (int ti = 0; ti < VIRTIO_NTRANSPORTS; ti++)
 { /* bound: 8 */
-    volatile uint32_t *tr = (volatile uint32_t *)(VIRTIO0_BASE + (unsigned long)ti * 0x1000UL);
+    volatile uint32_t *tr = (volatile uint32_t *)(VIRTIO0_BASE + (unsigned long)ti * DEV_LEAF_STRIDE);
     if (virtio_ident_match(tr[0], tr[1], tr[2], (uint32_t)VIRTIO_DEV_RNG))
     {
         rng_virtio_irq = (uint32_t)(1 + ti);
@@ -136,7 +136,7 @@ for (int ti = 0; ti < VIRTIO_NTRANSPORTS; ti++)
     int input_found = 0;
     for (int ti = 0; ti < VIRTIO_NTRANSPORTS && input_found < 2; ti++)
     { /* bound: 8 */
-        volatile uint32_t *tr = (volatile uint32_t *)(VIRTIO0_BASE + (unsigned long)ti * 0x1000UL);
+        volatile uint32_t *tr = (volatile uint32_t *)(VIRTIO0_BASE + (unsigned long)ti * DEV_LEAF_STRIDE);
         if (virtio_ident_match(tr[0], tr[1], tr[2], (uint32_t)VIRTIO_DEV_INPUT))
         {
             if (mouse_virtio_irq == VIRTIO_IRQ_NOT_FOUND)
@@ -171,7 +171,7 @@ if (mouse_virtio_irq != VIRTIO_IRQ_NOT_FOUND)
     int ti;
     for (ti = 0; ti < VIRTIO_NTRANSPORTS; ti++)
     { /* bound: 8 */
-        volatile uint32_t *tr = (volatile uint32_t *)(VIRTIO0_BASE + (unsigned long)ti * 0x1000UL);
+        volatile uint32_t *tr = (volatile uint32_t *)(VIRTIO0_BASE + (unsigned long)ti * DEV_LEAF_STRIDE);
         uint32_t irq = virtio_ident_irq((unsigned)ti);
         uint32_t id;
         if (!virtio_ident_present(tr[0], tr[1]))
