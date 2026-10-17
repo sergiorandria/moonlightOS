@@ -25,23 +25,31 @@ int main(void) {
     CHECK(!v2_len_ok(5));
     CHECK(!v2_len_ok(0xFFFFFFFFUL));
 
-    /* SEND range: whole U range readable, aligned, bounded. */
-    CHECK(v2_send_range_ok((uintptr_t)V2_U_TEXT_BASE, 4));
-    CHECK(v2_send_range_ok((uintptr_t)V2_U_DATA_BASE, 1));
+    /* SEND range: the live per-thread frame window [0x80800000, 0x82000000)
+     * (which also carries the R1.1 private stacks at 0x81000000) is readable,
+     * aligned, bounded. The legacy [0x80400000, 0x80800000) .utext/.udata
+     * range is REJECTED: after R1.1 .udata is unmapped, so accepting it would
+     * validate a pointer that then faults. */
+    CHECK(v2_send_range_ok((uintptr_t)0x80800000UL, 4));
+    CHECK(v2_send_range_ok((uintptr_t)0x81000000UL, 1)); /* R1.1 stack window */
     CHECK(!v2_send_range_ok(stackaddr, 1)); /* host pointer: outside U range */
+    CHECK(!v2_send_range_ok((uintptr_t)V2_U_TEXT_BASE, 4)); /* legacy .utext: no longer valid */
+    CHECK(!v2_send_range_ok((uintptr_t)V2_U_DATA_BASE, 1)); /* legacy .udata: unmapped (R1.1) */
     CHECK(!v2_send_range_ok((uintptr_t)V2_U_TEXT_BASE - 8, 1)); /* below range */
-    CHECK(!v2_send_range_ok((uintptr_t)V2_U_END - 8, 2)); /* crosses END */
-    CHECK(!v2_send_range_ok((uintptr_t)V2_U_TEXT_BASE + 1, 1)); /* unaligned */
-    CHECK(!v2_send_range_ok((uintptr_t)V2_U_TEXT_BASE, 5)); /* oversize */
+    CHECK(!v2_send_range_ok((uintptr_t)V2_U_END - 8, 2)); /* crosses window start */
+    CHECK(!v2_send_range_ok((uintptr_t)0x80800001UL, 1)); /* unaligned */
+    CHECK(!v2_send_range_ok((uintptr_t)0x80800000UL, 5)); /* oversize */
     CHECK(!v2_send_range_ok((uintptr_t)-8L, 1)); /* overflow-safe top */
-    CHECK(!v2_send_range_ok((uintptr_t)V2_U_TEXT_BASE, 0xFFFFFFFFUL));
+    CHECK(!v2_send_range_ok((uintptr_t)0x80800000UL, 0xFFFFFFFFUL));
 
-    /* RECV range: data region only (text is RX). */
-    CHECK(v2_recv_range_ok((uintptr_t)V2_U_DATA_BASE, 4));
+    /* RECV range: same live window; legacy .udata and text are not writable. */
+    CHECK(v2_recv_range_ok((uintptr_t)0x80800000UL, 4));
+    CHECK(v2_recv_range_ok((uintptr_t)0x81000000UL, 1));
+    CHECK(!v2_recv_range_ok((uintptr_t)V2_U_DATA_BASE, 4)); /* legacy .udata: unmapped */
     CHECK(!v2_recv_range_ok((uintptr_t)V2_U_TEXT_BASE, 1)); /* text not writable */
     CHECK(!v2_recv_range_ok((uintptr_t)V2_U_TEXT_BASE + 0x1FFFF8, 1)); /* last text word */
-    CHECK(!v2_recv_range_ok((uintptr_t)V2_U_DATA_BASE + 1, 1)); /* unaligned */
-    CHECK(!v2_recv_range_ok((uintptr_t)V2_U_END - 8, 2)); /* crosses END */
+    CHECK(!v2_recv_range_ok((uintptr_t)0x80800001UL, 1)); /* unaligned */
+    CHECK(!v2_recv_range_ok((uintptr_t)0x81FFFFF8UL, 2)); /* crosses window end */
 
     /* Queues: empty take fails closed. */
     v2_ep_init(&ep);

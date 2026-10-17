@@ -30,7 +30,13 @@
 #define V2_ERR_INVALID (-1)
 #define V2_ERR_OVERFLOW (-2)
 
-/* U-region layout (mirrors linker.ld: .utext @0x80400000 2M, .udata @0x80600000 2M). */
+/* U-region layout (mirrors linker.ld: .utext @0x80400000 2M, .udata @0x80600000 2M).
+ * R1.1 note: .udata is now mapped into NO thread (per-thread stacks live at
+ * UBASE_STACK 0x81000000), so a pointer in [V2_U_TEXT_BASE, V2_U_END) is
+ * rejected by the IPC range checks below rather than passing validation and
+ * then faulting. Only the live per-thread frame window [0x80800000,
+ * 0x82000000) — which also carries the R1.1 private stack windows — is
+ * accepted. V2_U_END still anchors the ELF frame window in elf.h. */
 #define V2_U_TEXT_BASE 0x80400000UL
 #define V2_U_DATA_BASE 0x80600000UL
 #define V2_U_END 0x80800000UL
@@ -81,24 +87,25 @@ static inline int v2_range_ok(uintptr_t ua, unsigned long nwords, uintptr_t lo, 
     return 1;
 }
 
-/* SEND buffer: readable (whole U range). Supports legacy [TEXT, END) and
- * userspace ELF per-thread frame window [0x80800000, 0x82000000). */
+/* SEND buffer: readable per-thread frame window [0x80800000, 0x82000000)
+ * (this window also carries the R1.1 private stack windows at 0x81000000).
+ * The legacy [0x80400000, 0x80800000) .utext/.udata clause is gone: after
+ * R1.1 .udata is unmapped, so accepting it would validate a pointer that
+ * then faults (possibly inside u_copy_out_to, under a switched satp). */
 static inline int v2_send_range_ok(uintptr_t ua, unsigned long nwords)
 {
     if (!v2_len_ok(nwords))
         return 0;
-    return v2_range_ok(ua, nwords, (uintptr_t)V2_U_TEXT_BASE, (uintptr_t)V2_U_END) ||
-           v2_range_ok(ua, nwords, (uintptr_t)0x80800000UL, (uintptr_t)0x82000000UL);
+    return v2_range_ok(ua, nwords, (uintptr_t)0x80800000UL, (uintptr_t)0x82000000UL);
 }
 
-/* RECV buffer: writable (data region only; text is RX). Capacity is NOT
- * capped at V2_MSG_MAX here: the copy loop is bounded by the stored
- * message length (<= V2_MSG_MAX), and oversized spans fail the range
- * check anyway. Supports legacy [DATA, END) and userspace ELF window. */
+/* RECV buffer: writable (same live frame window as SEND; text is RX).
+ * Capacity is NOT capped at V2_MSG_MAX here: the copy loop is bounded by
+ * the stored message length (<= V2_MSG_MAX), and oversized spans fail the
+ * range check anyway. */
 static inline int v2_recv_range_ok(uintptr_t ua, unsigned long nwords)
 {
-    return v2_range_ok(ua, nwords, (uintptr_t)V2_U_DATA_BASE, (uintptr_t)V2_U_END) ||
-           v2_range_ok(ua, nwords, (uintptr_t)0x80800000UL, (uintptr_t)0x82000000UL);
+    return v2_range_ok(ua, nwords, (uintptr_t)0x80800000UL, (uintptr_t)0x82000000UL);
 }
 
 static inline void v2_ep_init(v2_ep_t *ep)
