@@ -91,7 +91,7 @@ fi
 
 # S4a GUI: the display server needs its PCI display device even headless
 # (--nographic leaves VGA_ARGS empty, but -display none keeps hardware:
-# the device still enumerates on ECAM and the GUIMMIO/GUI markers prove
+# the device still enumerates on ECAM and the GUI: readiness markers prove
 # it). Single cmdline: VGA_ARGS rides both exec lines below, so one place
 # covers windowed (already set above) and headless (fallback here).
 if [ -z "$VGA_ARGS" ]; then

@@ -300,7 +300,8 @@ per-function where not).
     R + `SEND T_FWD[6,NET_IN_SLOT,len,h]`, ASK/DENY unmap + `FW: deny`;
     `T_DONE` closes the audit trail) + `userspace/net/v2_main.c` (T_FWD
     grant chain: sender_qube==4 check, slot/len bounds, MAP, hash recheck,
-    silent drop; Phase-2 virtio-net: scan 8 transports, negotiate, 2 DMA
+    silent drop; Phase-2 virtio-net: confirm the one discovered transport
+    (single-page R1.2 leaf), negotiate, 2 DMA
     frames, link check, one gratuitous ARP, IRQ wait) built as
     `userspace/build/firewall.elf` + `userspace/build/net.elf`, packed as
     initrd indexes 3–4 (`tools/mkinitrd.sh` order 0–4: mem_server, qrexec,
@@ -311,12 +312,12 @@ per-function where not).
     pending-full, reload atomicity), gated in `verify.sh [1f]`. Smoke
     markers `NETQ: labels ok`, `FW: allow` / `FW: deny` / `FW: up`,
     `NET: up`, `LEAK: denied`, `SPOOF: ignored`, `AUD:`,
-    `NETMMIO: tid=6 only`, `NET: link up` / `NET: tx ok` / `NET: irq ok`,
+    `DEVMMIO: owner pages distinct`, `NET: link up` / `NET: tx ok` / `NET: irq ok`,
     all gated in `verify.sh [4/4]`. Proved in
     `kernel/isabelle/Qubes_C.thy` (69 lemmas: `packet_integrity`,
     `deliver_allow_pins`, `net_trust_deliver` / `net_stamp_deliver`,
     `fw_default_deny_nomatch` / `fw_malformed_deny` / `fw_empty_deny`,
-    `mmio_tid6_only` / `mmio_scan_covers` / `mmio_reach_exact`,
+    `mmio_tid6_only` / `mmio_single_page` / `mmio_reach_exact`,
     `irq_of_index_valid` / `irq_scan_ex`, `c_decide_args_eq` /
     `args_verbatim`, `c_frame_implies_spec` / `c_packet_bounds`, mutants
     per invariant, 0 sorry, 0 axioms). Hash note: the theory reasons over
@@ -331,13 +332,13 @@ per-function where not).
     (inherited S2 discipline: auto-approve, no GETC in the UABI); (d)
     deterministic link/tx/irq smoke — one gratuitous ARP, no external
     fetch asserted, RX-from-wire stays manual-only; (e) MMIO-leaf gate
-    takes the boot-print form (`NETMMIO: tid=6 only`, fail-closed
-    `[demo] FAIL` on leak); (f) `v2_user.ld` untouched (no new
-    LOAD-alignment issue); (g) net MMIO reach is 8 pages, tid-6-only (NOT
-    the spec's single-page sketch: all 8 transports mapped for tid 6 so
-    the scan never assumes transport 0); (h) IRQ source scanned 1..8
-    (`net_virtio_irq = 1+ti` kernel scan, `net_find` `j < 8`; NOT
-    hardcoded IRQ 1); (i) `force-legacy=off` is `-global`: it flips the
+    takes the boot-print form (`DEVMMIO: owner pages distinct`, fail-closed
+    `DEVMMIO: owner pages ALIAS` on leak); (f) `v2_user.ld` untouched (no new
+    LOAD-alignment issue); (g) net MMIO reach is ONE page, tid-6-only (R1.2:
+    the kernel maps only the discovered transport for tid 6 at leaf slot 0, so
+    the driver confirms it instead of scanning); (h) IRQ source scanned 1..8
+    (`net_virtio_irq = 1+ti` kernel scan; the userspace net_find confirms the
+    one mapped page; NOT hardcoded IRQ 1); (i) `force-legacy=off` is `-global`: it flips the
     blk transport to modern mode too — the block driver already
     probes/handles both versions (`vmm_probe` legacy flag), so no blk
     change was needed.
@@ -375,7 +376,7 @@ per-function where not).
     Smoke markers `VAULT: up`, `VAULTQ: labels ok`, `CRYPTQ: labels ok`,
     `CRYPT: up` / `locked` / `unlock ok` / `rw ok`,
     `CRYPT: wrong-key denied` / `leak denied` / `no volume`,
-    `BLKMMIO: tid=9 only`, plus the idempotence pair
+    `DEVMMIO: owner pages distinct`, plus the idempotence pair
     `CRYPT: formatted|volume ok`, all gated in `verify.sh [4/4]`.
     Proved in `kernel/isabelle/Qubes_D.thy` (62 lemmas:
     `slot_release_only_to_label`, `ciphertext_view_independent`,
@@ -600,8 +601,8 @@ per-function where not).
     word 3 low 32 bits, each leg SEND EP10 expect 0 + RECV EP0 expect
     `[R_OK=0]`, marker-free park on deviation). Host-tested by
     `tests/test_gui.c` (`PASS: test_gui`, gated in `verify.sh [1f]`);
-    smoke-pinned by `GUI: up` + `GUIMMIO: tid=10 only` +
-    `GUI: fill ok` (gated in `verify.sh [4/4]`; boot also prints
+    smoke-pinned by `GUI: up` + `GUI: fill ok` (gated in
+    `verify.sh [4/4]`; boot also prints
     `GUI: bochs bound` + `GUIQ: labels ok`). Proved in
     `kernel/isabelle/V2_C.thy` (`max_eps = 11` replay: per-thread EPs
     incl. EP10 pinned by `ep_separation_send`/`ep_separation_recv` +
@@ -620,7 +621,8 @@ per-function where not).
     via server, SENDs FILL to EP10, RECVs reply on EP0) / L3+ S4b/c
     (future ELFs via server RPCs, own bumps — not built). Invariants:
     (a) exactly one hardware path (LFB + ECAM windows ONLY in tid-10
-    tables, boot-asserted `GUIMMIO: tid=10 only`; kernel holds no
+    tables via `vm_wire_device_leaves`, one page per device leaf; kernel
+    holds no
     display code — no PCI structs, no pixel math — mechanics only);
     (b) all cross-layer traffic is addressed IPC with kernel-stamped
     senders (client→server FILL on EP10 via one qube0→gui QX grant,
@@ -676,8 +678,9 @@ per-function where not).
     unchanged.
 - **S4c — VirtIO keyboard/mouse input + single-qube console.**
   - BUILT 2026-10-04: gui ELF (tid 10, qube 8) binds virtio-input over
-    tid-10-only U-leaves (`l1_t[10][9]` kbd / `l1_t[10][10]` mouse,
-    boot-asserted `GUIMMIO: tid=10 only`; `KBD_IRQ_BIT 0x4` /
+    tid-10-only U-leaves (`l1_t[10][9]` kbd / `l1_t[10][10]` mouse, each
+    one page via `vm_wire_device_leaves`, `DEVMMIO: owner pages distinct`;
+    `KBD_IRQ_BIT 0x4` /
     `MOUSE_IRQ_BIT 0x8` → tid-10 notify, markers `INPUT: kbd found` /
     `INPUT: mouse found`); phase-split loop (phase 1 pristine S4b
     FILL/COMPOSE on EP10 tags 6/7/8/9 with no WAIT inside; phase 2
@@ -708,15 +711,16 @@ per-function where not).
     discovery.
 - **RNG hardening — vault-owned virtio-rng + demo hardening.**
   - BUILT 2026-10-01: vault ELF binds the virtio-rng device over its
-    tid-8-only U-leaf (`RNGMMIO: tid=8 only`), mixes 32B hardware
+    tid-8-only U-leaf (one page, `DEVMMIO: owner pages distinct`), mixes 32B hardware
     samples with rdtime + service-gap delta (`rng_mix_ok`, host-KATed
     in `tests/test_rng.c`), serves `RANDOM_REQ` to cryptblk qube7-only,
     and cryptblk derives its KEK from that seed (TEST_KEYS vectors
     deleted; shell/VFS demo pools replaced by invoked frames).
-    Smoke-pinned by `RNG: up` + `RNGMMIO: tid=8 only` (`verify.sh
+    Smoke-pinned by `RNG: up` + `DEVMMIO: owner pages distinct` (`verify.sh
     [4/4]`, which now attaches `-device virtio-rng-device` like
-    `run_qemu.sh`); proved by `rng_mmio_covers`/`rng_tid8_only`/
-    `rng_mutant_leak_rejected` in `V2_C.thy` (0 sorry, 0 axioms). No
+    `run_qemu.sh`); proved by `dev_leaf_pa_injective`/
+    `dev_leaf_distinct_ok`/`dev_leaf_distinct_alias_rejected` in
+    `V2_C.thy` (0 sorry, 0 axioms). No
     new thread, no cap bump.
   - HONESTY (dev-grade, not production secrecy): the KEK derives from
     public wire bytes + stored header salt via PBKDF2 at smoke iters,

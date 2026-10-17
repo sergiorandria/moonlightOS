@@ -58,6 +58,12 @@ void kboot(void)
     kputs("MoonlightOS v2 kernel\n");
     kputs("v2: satp Sv39 on, U-bit split (k U=0 / u U=1), SUM=0\n");
     device_init();
+    /* R1.2: discovery is known now, so fold each device owner's ONE
+     * discovered transport page into its window. Runs after device_init and
+     * before the first thread is entered (nothing reaches a device window in
+     * between - no thread runs until the enter_thread at the end of kboot);
+     * the wiring fences internally. */
+    vm_wire_device_leaves();
 
     for (int i = 0; i < NTHREADS; i++)
     { /* bound: NTHREADS */

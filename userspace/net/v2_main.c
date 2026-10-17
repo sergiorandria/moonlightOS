@@ -158,11 +158,13 @@
 #define NET_PKT_MAX 1514UL
 
 /* ---- Phase-2 TX/link prologue (S3 Task 4) ----
- * Transport: virtio-net on an MMIO transport, scanned through the tid-6
- * U-leaf (8 transport pages at NET_UVA + i*0x1000; the kernel maps that
- * VPN[1]=5 table only for this thread; the pages are RW, never X).
- * QEMU attaches backends last-first, so the NIC is found by scan, never
- * assumed at transport 0. Queue core lifted from userspace/drivers/virtio_net.c
+ * Transport: virtio-net on an MMIO transport. The kernel maps EXACTLY the
+ * virtio-net transport page it discovered at boot at NET_UVA (R1.2; the
+ * tid-6 U-leaf at VPN[1]=5, RW never X), so the driver confirms that one
+ * page with an identity read instead of scanning. If no net transport was
+ * discovered the kernel maps a read-only zero page here, so the probe reads
+ * zeros and the link parks without faulting. Queue core lifted from
+ * userspace/drivers/virtio_net.c
  * + virtio_mmio.h with the MMIO base replaced by NET_UVA and the
  * CHERI/ABI includes dropped for V2 ecalls. Modern (version-2) transport
  * only: a legacy version-1 transport fails closed (no 8K-contiguous DMA
@@ -576,24 +578,20 @@ static void net_no_link(void)
     u_park();
 }
 
-/* Find the modern net transport: QEMU attaches backends last-first, so
- * scan all 8 pages (NET_UVA + i*0x1000, all inside the tid-6 U-leaf) for
- * magic + version 2 + net device id. Returns the page or 0. */
+/* Confirm the discovered net transport. The kernel maps EXACTLY the
+ * virtio-net transport page it found at boot at NET_UVA (R1.2), so this is
+ * a one-page identity check (magic + version 2 + net device id), not a
+ * scan; iteration 2 would read an unmapped page. Returns the page or 0. */
 static volatile uint32_t *net_find(void)
 {
-    unsigned j;
-    for (j = 0; j < 8; j++)
-    { /* bound: 8 */
-        volatile uint32_t *r = (volatile uint32_t *)(NET_UVA + (unsigned long)j * 0x1000UL);
-        if (net_r(r, NET_R_MAGIC) != NET_MAGIC_VAL)
-            continue;
-        if (net_r(r, NET_R_VERSION) != 2u)
-            continue;
-        if (net_r(r, NET_R_DEVICE_ID) != NET_DEV_NET)
-            continue;
-        return r;
-    }
-    return 0;
+    volatile uint32_t *r = (volatile uint32_t *)NET_UVA;
+    if (net_r(r, NET_R_MAGIC) != NET_MAGIC_VAL)
+        return 0;
+    if (net_r(r, NET_R_VERSION) != 2u)
+        return 0;
+    if (net_r(r, NET_R_DEVICE_ID) != NET_DEV_NET)
+        return 0;
+    return r;
 }
 
 /* Synchronous wire transmit of one frame via the TX queue (queue 1).

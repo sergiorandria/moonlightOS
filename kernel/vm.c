@@ -45,12 +45,12 @@ uint64_t l0_stack[V2_CAP_THREADS][512] __attribute__((aligned(4096)));
 uint64_t l1_m[512] __attribute__((aligned(4096)));
 uint64_t l0_k[512] __attribute__((aligned(4096)));
 uint64_t l0_frames[512] __attribute__((aligned(4096)));
-static uint64_t pte_leaf(uint64_t paddr, uint64_t flags)
+uint64_t pte_leaf(uint64_t paddr, uint64_t flags)
 {
     return ((paddr >> 12) << 10) | flags | PTE_V;
 }
 
-static uint64_t pte_table(uint64_t *tab)
+uint64_t pte_table(uint64_t *tab)
 {
     return (((uint64_t)tab >> 12) << 10) | PTE_V;
 }
@@ -88,27 +88,11 @@ void pagetable_init(void)
     /* Bochs VBE registers: BAR2 is assigned GUI_VBE_PHYS below and reached
      * through this S-only alias. */
     l1_m[386] = pte_leaf(GUI_VBE_PHYS, PTE_R | PTE_W | PTE_A | PTE_D);
-    /* Phase-2 NIC U-leaf: all 8 transport pages for tid 6 (NET_UVA +
-     * i*0x1000, VPN[1] 5, VPN[0] 0..7: the driver scans for the NIC
-     * because QEMU attaches backends last-first). W^X: RW, never X. */
-    for (int k = 0; k < VIRTIO_NTRANSPORTS; k++) /* bound: 8 */
-        l0_netmmio[k] = pte_leaf(VIRTIO0_BASE + (unsigned long)k * 0x1000UL, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
-    /* FDE block U-leaf: the same 8 transport pages for tid 9 (BLK_UVA
-     * 0x80C00000 = VPN[1] 6, VPN[0] 0..7: the driver scans for the
-     * virtio-blk device, never assuming a transport). W^X: RW, never X. */
-    for (int k = 0; k < VIRTIO_NTRANSPORTS; k++) /* bound: 8 */
-        l0_blkmmio[k] = pte_leaf(VIRTIO0_BASE + (unsigned long)k * 0x1000UL, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
-    /* RNG U-leaf: the same 8 transport pages for tid 8 (same shape as
-     * NET/BLK above: the vault ELF scans for the virtio-rng device,
-     * never assuming a transport). W^X: RW, never X. */
-    for (int k = 0; k < VIRTIO_NTRANSPORTS; k++) /* bound: 8 */
-        l0_rngmmio[k] = pte_leaf(VIRTIO0_BASE + (unsigned long)k * 0x1000UL, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
-    /* S4c Input U-leaves: kbd and mouse transport pages for tid 10 only.
-     * Same shape as NET/BLK/RNG: 8 transport pages, RW never X. */
-    for (int k = 0; k < VIRTIO_NTRANSPORTS; k++) /* bound: 8 */
-        l0_kbdmmio[k] = pte_leaf(VIRTIO0_BASE + (unsigned long)k * 0x1000UL, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
-    for (int k = 0; k < VIRTIO_NTRANSPORTS; k++) /* bound: 8 */
-        l0_mousemmio[k] = pte_leaf(VIRTIO0_BASE + (unsigned long)k * 0x1000UL, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
+    /* The virtio transport U-leaves (l0_netmmio/blkmmio/rngmmio/kbdmmio/
+     * mousemmio) are NOT filled here: their contents depend on which
+     * transport each device was found at, and discovery (device_init) runs
+     * after this pre-MMU builder. vm_wire_device_leaves() fills one page per
+     * owner and wires them once discovery is known. */
     /* S4a GUI U-leaves (contents fixed pre-MMU; the BAR programming in
      * kboot() assigns this same GUI_LFB_PHYS, so leaf and BAR agree by
      * construction). W^X: RW, never X. */
@@ -139,36 +123,16 @@ void pagetable_init(void)
         }
         l1_t[t][8] = pte_table(l0_stack[t]);
         l1_t[t][11] = pte_table(l0_frames);
-        /* Phase-2 NIC: the transport U-leaf exists ONLY in tid 6's tables
-         * (NET_UVA 0x80A00000 = VPN[1] 5). Every other l1_t[t][5] stays 0
-         * except tid 8 (RNG leaf: same INDEX, different thread's tables —
-         * asserted at boot: "NETMMIO: tid=6 only" + "RNGMMIO"). */
-        if (t == 6)
-            l1_t[t][5] = pte_table(l0_netmmio);
-        /* FDE block: the transport U-leaf exists ONLY in tid 9's tables
-         * (BLK_UVA 0x80C00000 = VPN[1] 6). Every other l1_t[t][6] stays 0
-         * except tid 10 (GUI LFB: same INDEX, different thread's tables —
-         * asserted at boot: "BLKMMIO: tid=9 only" + "GUIMMIO"). */
-        if (t == 9)
-            l1_t[t][6] = pte_table(l0_blkmmio);
-        /* RNG: the transport U-leaf exists ONLY in tid 8's tables
-         * (RNG_UVA 0x80A00000 = VPN[1] 5, fresh for tid 8: its frame
-         * window is index 4, GUI/BLK use 6/7). Every other l1_t[t][5]
-         * stays 0 except tid 6 (NET: same INDEX, different thread's
-         * tables — asserted at boot: "RNGMMIO: tid=8 only" + "NETMMIO"). */
-        if (t == 8)
-            l1_t[t][5] = pte_table(l0_rngmmio);
-        /* S4a GUI + S4c Input: LFB + ECAM + kbd + mouse U-leaves exist ONLY
-         * in tid 10's tables (GUI_LFB_UVA 0x80C00000 = VPN[1] 6, GUI_ECAM_UVA
-         * 0x80E00000 = VPN[1] 7, KBD_MMIO_UVA 0x81200000 = VPN[1] 9,
-         * MOUSE_MMIO_UVA 0x81400000 = VPN[1] 10). Exclusivity asserted at
-         * boot: "GUIMMIO" / "KBDMMIO" / "MOUSEMMIO" gates. */
+        /* S4a GUI display leaves (fixed, not virtio): LFB + ECAM exist ONLY
+         * in tid 10's tables (GUI_LFB_UVA 0x80C00000 = VPN[1] 6,
+         * GUI_ECAM_UVA 0x80E00000 = VPN[1] 7). The virtio transport leaves
+         * (VPN[1] 5/6/9/10 for net/blk/rng/kbd/mouse) are wired later by
+         * vm_wire_device_leaves() from the DISCOVERED transport indices, so
+         * pagetable_init (pre-MMU, pre-discovery) cannot wire them. */
         if (t == 10)
         {
             l1_t[t][6] = pte_table(l0_guifb);
             l1_t[t][7] = pte_table(l0_guiecam);
-            l1_t[t][9] = pte_table(l0_kbdmmio);
-            l1_t[t][10] = pte_table(l0_mousemmio);
         }
         root_pt_t[t][0] = pte_table(l1_m);
         root_pt_t[t][2] = pte_table(l1_t[t]);
@@ -183,6 +147,13 @@ void pagetable_init(void)
     else
         kputs("XREAD: tid=0 stack base BAD\n");
 }
+
+/* ---- R1.2 per-device MMIO leaves ----
+ * Wired by vm_wire_device_leaves() in kernel/dev_wire.c, called from kboot
+ * after device_init() discovers the transports and before the first thread
+ * is entered. pagetable_init() runs pre-MMU and pre-discovery, so it cannot
+ * wire the virtio transport leaves (their contents depend on the discovered
+ * indices); it wires only the fixed LFB/ECAM display leaves above. */
 
 /* ---- Frame pool (bitmap, 1=free, 0=in-use) ----
  * Frame 0 stays kernel-reserved (its page tables live in kernel RAM, not

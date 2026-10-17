@@ -139,11 +139,12 @@
 #define CRYPT_DMA_D_VA (CRYPT_U_FRAME_BASE + ((unsigned long)CRYPT_DMA_D_VPN * 4096UL))
 #define CRYPT_SCRATCH_VA (CRYPT_U_FRAME_BASE + ((unsigned long)CRYPT_SCRATCH_VPN * 4096UL))
 
-/* Transport: virtio-blk on an MMIO transport, scanned through the tid-9
- * U-leaf (8 transport pages at BLK_UVA + i*0x1000; the kernel maps that
- * VPN[1]=6 table only for this thread; the pages are RW, never X).
- * QEMU attaches backends last-first, so the device is found by scan,
- * never assumed at a transport. */
+/* Transport: virtio-blk on an MMIO transport. The kernel maps EXACTLY the
+ * virtio-blk transport page it discovered at boot at BLK_UVA (R1.2; the
+ * tid-9 U-leaf at VPN[1]=6, RW never X), so the driver confirms that one
+ * page with an identity read instead of scanning. If no blk transport was
+ * discovered the kernel maps a read-only zero page here, so the probe reads
+ * zeros and the driver parks without faulting. */
 #define BLK_IRQ_BIT 0x2L
 #define BLK_UVA 0x80C00000UL
 
@@ -456,24 +457,20 @@ static void blk_st32le(uint8_t *p, uint32_t v)
         p[i] = (uint8_t)(v >> (8 * i));
 }
 
-/* Find the modern blk transport: scan all 8 pages (BLK_UVA + i*0x1000,
- * all inside the tid-9 U-leaf) for magic + version 2 + blk device id.
- * Returns the page or 0. */
+/* Confirm the discovered blk transport. The kernel maps EXACTLY the
+ * virtio-blk transport page it found at boot at BLK_UVA (R1.2), so this is
+ * a one-page identity check (magic + version 2 + blk device id), not a
+ * scan; iteration 2 would read an unmapped page. Returns the page or 0. */
 static volatile uint32_t *blk_find(void)
 {
-    unsigned j;
-    for (j = 0; j < 8; j++) { /* bound: 8 */
-        volatile uint32_t *r =
-            (volatile uint32_t *)(BLK_UVA + (unsigned long)j * 0x1000UL);
-        if (blk_r(r, BLK_R_MAGIC) != BLK_MAGIC_VAL)
-            continue;
-        if (blk_r(r, BLK_R_VERSION) != 2u)
-            continue;
-        if (blk_r(r, BLK_R_DEVICE_ID) != BLK_DEV_BLK)
-            continue;
-        return r;
-    }
-    return 0;
+    volatile uint32_t *r = (volatile uint32_t *)BLK_UVA;
+    if (blk_r(r, BLK_R_MAGIC) != BLK_MAGIC_VAL)
+        return 0;
+    if (blk_r(r, BLK_R_VERSION) != 2u)
+        return 0;
+    if (blk_r(r, BLK_R_DEVICE_ID) != BLK_DEV_BLK)
+        return 0;
+    return r;
 }
 
 /* Fail-closed helper: the disk never came up. */

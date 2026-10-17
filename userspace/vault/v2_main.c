@@ -138,20 +138,18 @@
 #define VAULT_ACK_POLL_BOUND 2000000
 
 /* ---- Task-3 RNG bind + mixer + RANDOM service ----
- * Transport: virtio-rng on an MMIO transport, scanned through the tid-8
- * U-leaf (Task 2, kernel/kboot.c l1_t[8][5] = UVA 0x80A00000; QEMU
- * attaches backends last-first, so the device is found by scan, never
- * assumed at transport 0). Scan + negotiate shape is copied from the net
- * driver (userspace/net/v2_main.c net_find/net_phase2); the rng device
- * has no BAR/LFB, so the bind is magic + device-ID only.
+ * Transport: virtio-rng on an MMIO transport. The kernel maps EXACTLY the
+ * virtio-rng transport page it discovered at boot at RNG_UVA (R1.2; the
+ * tid-8 U-leaf at VPN[1]=5, UVA 0x80A00000), so the bind confirms that one
+ * page with an identity read (magic + device-ID) instead of scanning. If no
+ * rng transport was discovered the kernel maps a read-only zero page here,
+ * so the probe reads zeros and the bind returns 0 without faulting. The rng
+ * device has no BAR/LFB, so the bind is magic + device-ID only.
  *
  * DIVERGENCE from rng_scan.h (ledger b): rng_scan.h names the PA window
  * (VIRTIO_MMIO_BASE 0x10000000, stride 0x2000), but U-mode cannot
  * address PA. The readable base below is ALWAYS the mapped RNG UVA
- * window (RNG_UVA + t*0x1000, one 4K page per transport, same layout as
- * the net tid-6 U-leaf). rng_trans_off(t) is still consulted as the
- * Task-1 bound/sentinel (t < 8, 0xFFFFFFFF = no transport), but its PA
- * is never dereferenced.
+ * window - now a single 4K page at RNG_UVA, not an 8-page scan.
  *
  * Magic (ledger a): VIRTIO_MAGIC_VAL ("virt") lives in rng_scan.h
  * and is probed here; no TU-local duplicate.
@@ -183,7 +181,6 @@
 #define R_DENY (-1L)
 
 #define RNG_UVA 0x80A00000UL
-#define RNG_UVA_STRIDE 0x1000UL
 
 /* virtio-mmio register offsets (mirrors net driver + virtio_mmio.h). */
 #define RNG_R_MAGIC 0x000u
@@ -287,36 +284,24 @@ static void rng_w64(volatile uint32_t *regs, uint32_t lo_off, uint64_t v)
     rng_fence();
 }
 
-/* Bind the virtio-rng transport (net net_find shape), negotiate the
- * modern transport, and set up queue 0 in one PT_ALLOC'd DMA frame.
- * Returns 1 live, 0 fail-closed (caller parks: no "RNG: up" without a
- * live queue). */
+/* Bind the virtio-rng transport (one-page identity check shape),
+ * negotiate the modern transport, and set up queue 0 in one PT_ALLOC'd DMA
+ * frame. Returns 1 live, 0 fail-closed (caller parks: no "RNG: up" without
+ * a live queue). */
 static int vault_rng_bind(void)
 {
-    unsigned long t;
-    volatile uint32_t *regs = 0;
+    volatile uint32_t *regs = (volatile uint32_t *)RNG_UVA;
     long slot;
     long pa;
     volatile uint8_t *dma;
     unsigned long i;
     uint32_t max;
-    for (t = 0u; t < 8u; t++)
-    { /* bound: 8 (virtio transports) */
-        unsigned long base = rng_trans_off(t);
-        uint32_t magic;
-        uint32_t dev;
-        if (base == 0xFFFFFFFFUL)
-            continue;
-        regs = (volatile uint32_t *)(RNG_UVA + t * RNG_UVA_STRIDE);
-        magic = rng_r(regs, RNG_R_MAGIC);
-        if (magic != VIRTIO_MAGIC_VAL)
-            continue;
-        dev = rng_r(regs, RNG_R_DEVICE_ID);
-        if (!rng_dev_match(dev))
-            continue;
-        break;
-    }
-    if (t >= 8u || regs == 0)
+    /* The kernel maps exactly the discovered rng transport at RNG_UVA
+     * (R1.2); confirm it. A kernel read-only zero page answers when no rng
+     * transport was discovered, so this fails closed without faulting. */
+    if (rng_r(regs, RNG_R_MAGIC) != VIRTIO_MAGIC_VAL)
+        return 0;
+    if (!rng_dev_match(rng_r(regs, RNG_R_DEVICE_ID)))
         return 0;
     /* Modern-transport negotiate (net net_phase2 step-2 shape). */
     rng_w(regs, RNG_R_STATUS, 0u);

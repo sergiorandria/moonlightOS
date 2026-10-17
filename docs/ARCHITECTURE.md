@@ -50,7 +50,7 @@ The kernel source lives in `kernel/` and builds with stock clang:
    `QREXEC: allow` / `QREXEC: deny`, `AUD: 3 entries`), the S3 Phase-1
    model demo (`FW: allow` / `FW: deny`, `LEAK: denied`,
    `SPOOF: ignored`, `AUD:`), and the MMIO-leaf gate print
-   (`NETMMIO: tid=6 only`) before entering thread 0. The firewall/net
+   (`DEVMMIO: owner pages distinct`) before entering thread 0. The firewall/net
    ELFs print `FW: up` / `NET: up` from U-mode, and the net ELF runs
    the deterministic link/tx/irq self-test (`NET: link up`,
    `NET: tx ok`; the kernel prints `NET: irq ok` on the PLIC→notify
@@ -207,11 +207,14 @@ payloads survive suspend/resume via `v2_qask_t` `arg0`/`arg1`
 Eight virtio-mmio transports at `0x10001000+i*0x1000`, IRQ `1+i`; the NIC
 is never assumed at transport 0. At boot `kboot.c` scans all 8 for
 magic + version 2 + net device id 1 and records `net_virtio_irq = 1+ti`
-(fail-closed `0xFFFFFFFF` when absent); the net ELF repeats the scan
-from U-mode (`net_find`, `j < 8`). The transport pages reach U-mode
-through exactly one leaf: `l0_netmmio` (all 8 pages, RW, never X) wired
-at `l1_t[6][5]` — `NET_UVA 0x80A00000` — so net MMIO reach is 8 pages,
-tid-6-only, asserted at boot (`NETMMIO: tid=6 only`). The `scause=9`
+(fail-closed `0xFFFFFFFF` when absent); the net ELF then confirms that
+one discovered transport at `NET_UVA` (`net_find`: one identity read).
+The transport pages reach U-mode through exactly one leaf: `l0_netmmio`
+(EXACTLY the discovered page, RW, never X) wired at `l1_t[6][5]` —
+`NET_UVA 0x80A00000` — so net MMIO reach is one page, tid-6-only,
+enforced by `vm_wire_device_leaves()` (R1.2; the five discovered indices
+must be pairwise distinct, boot marker `DEVMMIO: owner pages distinct`).
+The `scause=9`
 handler claims both PLIC contexts, and when the source is the recorded
 NIC IRQ it raises `NOTIFY` badge `NET_IRQ_BIT` on tid 6, waking only
 genuine WAIT waiters (`NET: irq ok`); anything else logs
@@ -250,7 +253,8 @@ the handoff path); vault waits tick-bounded (`rdtime` deadline +
 
 The `cryptblk` qube (`userspace/cryptblk/v2_main.c` →
 `userspace/build/cryptblk.elf`, thread 9, qube 7) is the ONLY qube
-with blk MMIO + IRQ (one U-leaf, tid-9-only, `BLKMMIO: tid=9 only`;
+with blk MMIO + IRQ (one U-leaf, tid-9-only, one page
+(`DEVMMIO: owner pages distinct`);
 completion via IRQ badge + `rdtime`/`YIELD` poll, never spin). It
 serves two views over one sector layer: `/dev/blk0` returns raw
 sectors (ciphertext — identical for every reader label) while the `/`
@@ -265,9 +269,9 @@ strength via host KAT-correspondence, hash reasoning over the
 ### RNG (vault-owned virtio-rng, built)
 
 The vault ELF (thread 8, `RNG_UVA 0x80A00000`) owns the only RNG
-transport U-leaf (tid-8-only, boot-asserted `RNGMMIO: tid=8 only`, same
-shape as the NET/BLK leaves); it binds the virtio-rng device (dev 4)
-by scanning the 8 transports, mixes each 32B hardware sample with
+transport U-leaf (tid-8-only, EXACTLY the discovered page, same shape as
+the NET/BLK leaves); it confirms the virtio-rng device (dev 4) with one
+identity read, mixes each 32B hardware sample with
 rdtime + service-gap delta via `rng_mix_ok`, and serves it as
 `RANDOM_REQ 11` on EP8 to cryptblk qube7-only (any other requester
 gets `R_DENY`), reseeding its DRBG per service.
@@ -285,8 +289,8 @@ Microkernel invariants (binding): (a) exactly one hardware path —
 LFB (`GUI_LFB_UVA 0x80C00000` = `l1_t[10][6]`, one l0 table = 2 MB ≥
 `GUI_FB_MAX` 800×600×4) + ECAM (`GUI_ECAM_UVA 0x80E00000` =
 `l1_t[10][7]`, 16 pages RW for the BAR mask-probe) windows map ONLY
-into tid-10 tables, boot-asserted `GUIMMIO: tid=10 only` (same shape
-as `NETMMIO`/`BLKMMIO`); kernel holds no display code (no PCI structs,
+into tid-10 tables, one page per device leaf wired by
+`vm_wire_device_leaves` (R1.2); kernel holds no display code (no PCI structs,
 no pixel math — bus-0 BAR0 programming is guest PCI enumeration
 mechanics, S4b may move it into the ELF); (b) all cross-layer traffic
 is addressed IPC with kernel-stamped senders — per-thread EPs incl.
@@ -309,7 +313,7 @@ fail-closed park marker-free on miss. Proved by `max_eps = 11` replay +
 `pci_bind_is_bochs`, `pci_bind_ex`, `pci_bar_gate`, `pci_demo_bar_ok`)
 in `kernel/isabelle/V2_C.thy` (0 sorry, 0 axioms, `simp`/`arith` only —
 no `eval` on giant numerals); host-tested by `tests/test_gui.c`
-(`verify.sh [1f]`); smoke-pinned by `GUI: up` + `GUIMMIO: tid=10 only`
+(`verify.sh [1f]`); smoke-pinned by `GUI: up`
 + `GUI: fill ok` (`verify.sh [4/4]`).
 
 ### FILL protocol (S4a, built)
@@ -417,15 +421,15 @@ validates the ABI headers).
     `AUD: full ok` (audit-cap self-test leg),
     `[spawn] firewall/net ELF ok`, `NETQ: labels ok`, `FW: allow` /
    `FW: deny`, `FW: up`, `NET: up`, `LEAK: denied`, `SPOOF: ignored`,
-   `AUD:`, `NETMMIO: tid=6 only`, `NET: link up`, `NET: tx ok`,
+   `AUD:`, `DEVMMIO: owner pages distinct`, `NET: link up`, `NET: tx ok`,
     `NET: irq ok`, `QREXEC: admin registered` (live handshake),
     `VAULT: live ok` (thread-A ask leg), `AUD: deny rpc=2` (thread-A
     deny leg), `[spawn] vault/cryptblk ELF ok`, `VAULT: up`,
    `VAULTQ: labels ok`, `CRYPTQ: labels ok`, `CRYPT: up` / `locked` /
    `unlock ok` / `rw ok`, `CRYPT: wrong-key denied` / `leak denied` /
     `no volume`, `CRYPT: formatted|volume ok` (format-if-absent
-   idempotence), `BLKMMIO: tid=9 only`, `[spawn] gui ELF ok`,
-   `GUIQ: labels ok`, `GUI: bochs bound`, `GUIMMIO: tid=10 only`,
+   idempotence), `[spawn] gui ELF ok`,
+   `GUIQ: labels ok`, `GUI: bochs bound`,
    `GUI: up`, `GUI: fill ok` (S4a 4-leg FILL pattern),
    `GUI: composed ok` (S4b pilot: SURF_CREATE 7 + surface FILL + COMPOSE 9),
    `no runnable left; parking cpu`. Missing markers fail the gate

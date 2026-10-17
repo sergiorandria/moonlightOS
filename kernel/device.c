@@ -20,38 +20,34 @@
  * -global virtio-mmio.force-legacy=off on the QEMU cmdline) and backends
  * attach last-first, so the NIC is NOT assumed at transport 0: kboot
  * scans for the modern (version-2) net device (device id 1) and records
- * its IRQ, and the tid-6 U-leaf maps all 8 transport pages (only tid 6).
+ * its IRQ, and vm_wire_device_leaves maps ONLY that discovered transport
+ * page into tid 6's single-page leaf (R1.2).
  * PLIC regs below name both hart-0 context sets (M + S); the S-context
  * set signals S-mode directly (the path that delivers on the pinned
  * QEMU), the M-context set is programmed identically as a fallback.
  * Constants live in platform.h (PLIC, virtio IDs, notify bits). */
 uint32_t net_virtio_irq = VIRTIO_IRQ_NOT_FOUND;
 uint32_t blk_virtio_irq = VIRTIO_IRQ_NOT_FOUND;
+/* virtio-rng (vault, tid 8): identity discovery ONLY. The vault owns no IRQ
+ * line, so no PLIC enable and no IRQ route are made for RNG; the kernel
+ * records the transport index solely so vm_wire_device_leaves can map tid
+ * 8's single-page R1.2 leaf. */
+uint32_t rng_virtio_irq = VIRTIO_IRQ_NOT_FOUND;
 /* S4c input IRQs: Task 3 discovery fills these (first dev-18 = mouse, second
  * = kbd); the Task 3 handler + PLIC setup are the real consumers. */
 uint32_t kbd_virtio_irq = VIRTIO_IRQ_NOT_FOUND;
 uint32_t mouse_virtio_irq = VIRTIO_IRQ_NOT_FOUND;
 
-/* Phase-2 NIC U-leaf: single page table mapping the 8 VIRTIO0 transport
- * pages for tid 6 only (wired at l1_t[6][5]; every other l1_t[t][5] stays
- * 0, asserted at boot). Zero-initialized except [0..7]: the transport
- * pages, RW, never X. */
+/* R1.2 MMIO leaves: one page per owner, filled by vm_wire_device_leaves()
+ * after discovery. Slot 0 holds the owner's discovered transport page
+ * (VIRTIO0_BASE + idx*0x1000); every other slot stays invalid. A device
+ * that was not discovered gets a kernel read-only zero page at slot 0
+ * instead, so the driver's identity probe reads zeros and parks without
+ * faulting. These tables are DEFINED here; the l1 wiring is in
+ * vm.c/dev_wire.c. */
 uint64_t l0_netmmio[512] __attribute__((aligned(4096)));
-/* FDE block U-leaf: same single-leaf pattern as the NIC, for tid 9 only
- * (wired at l1_t[9][6] = UVA 0x80C00000; every other l1_t[t][6] stays 0,
- * asserted at boot). The 8 transport pages, RW, never X. */
 uint64_t l0_blkmmio[512] __attribute__((aligned(4096)));
-/* RNG U-leaf: same single-leaf pattern as NET/BLK, for tid 8 only
- * (wired at l1_t[8][5] = UVA 0x80A00000; reuses the NET leaf INDEX in
- * tid-8-only tables — every thread owns its l1_t, so no alias with
- * l1_t[6][5]. The 8 transport pages, RW, never X. Exclusivity asserted
- * at boot ("RNGMMIO"), with the NETMMIO gate tolerating tid 8. */
 uint64_t l0_rngmmio[512] __attribute__((aligned(4096)));
-/* S4c Input U-leaves: keyboard and mouse MMIO transports for tid 10 only.
- * kbd at l1_t[10][9] = UVA 0x81200000 (VPN[1] index 9, fresh: GUI uses 6/7).
- * mouse at l1_t[10][10] = UVA 0x81400000 (VPN[1] index 10, fresh). Each maps
- * 8 virtio-mmio transport pages (0x10001000+i*0x1000), RW never X. Presence
- * + exclusivity asserted at boot (extended "GUIMMIO" gate below). */
 uint64_t l0_kbdmmio[512] __attribute__((aligned(4096)));
 uint64_t l0_mousemmio[512] __attribute__((aligned(4096)));
 uint64_t l0_guifb[512] __attribute__((aligned(4096)));
@@ -108,6 +104,19 @@ if (net_virtio_irq != VIRTIO_IRQ_NOT_FOUND)
     else
     {
         kputs("BLK-HAL: no virtio-blk transport found (diskless boot)\n");
+    }
+}
+/* virtio-rng (vault, tid 8): identity discovery only (magic/version/id).
+ * No PLIC enable and no IRQ route - the vault owns no IRQ line and polls
+ * its own used ring, so RNG_IRQ_BIT_RESERVED stays reserved. The recorded
+ * index is consumed solely by vm_wire_device_leaves() for tid 8's leaf. */
+for (int ti = 0; ti < VIRTIO_NTRANSPORTS; ti++)
+{ /* bound: 8 */
+    volatile uint32_t *tr = (volatile uint32_t *)(VIRTIO0_BASE + (unsigned long)ti * 0x1000UL);
+    if (virtio_ident_match(tr[0], tr[1], tr[2], (uint32_t)VIRTIO_DEV_RNG))
+    {
+        rng_virtio_irq = (uint32_t)(1 + ti);
+        break;
     }
 }
 /* S4c VirtIO input discovery: mouse (first dev-18) and keyboard
@@ -249,4 +258,40 @@ if (mouse_virtio_irq != VIRTIO_IRQ_NOT_FOUND)
     if (!gui_found)
         kputs("GUI: no bochs; leaves wired, server will park\n");
 }
+}
+
+/* Bounded identity compare for dev_transport_index: names are internal
+ * fixed literals ("net","blk","rng","kbd","mouse"), never user input. */
+static int dev_name_eq(const char *a, const char *b)
+{
+    int i;
+    for (i = 0; a[i] != '\0' && b[i] != '\0'; i++) /* bound: literal length */
+        if (a[i] != b[i])
+            return 0;
+    return a[i] == b[i];
+}
+
+/* dev_transport_index: the discovered transport index (0..VIRTIO_NTRANSPORTS-1)
+ * for a device name, or -1 when it was not found. Reads only the IRQ word
+ * recorded by device_init; it probes no MMIO and implies no IRQ route. */
+int dev_transport_index(const char *name)
+{
+    uint32_t irq;
+    if (!name)
+        return -1;
+    if (dev_name_eq(name, "net"))
+        irq = net_virtio_irq;
+    else if (dev_name_eq(name, "blk"))
+        irq = blk_virtio_irq;
+    else if (dev_name_eq(name, "rng"))
+        irq = rng_virtio_irq;
+    else if (dev_name_eq(name, "kbd"))
+        irq = kbd_virtio_irq;
+    else if (dev_name_eq(name, "mouse"))
+        irq = mouse_virtio_irq;
+    else
+        return -1;
+    if (irq == VIRTIO_IRQ_NOT_FOUND)
+        return -1;
+    return (int)(irq - 1u);
 }

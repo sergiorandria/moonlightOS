@@ -175,11 +175,12 @@ typedef struct {
     } ring[16];         /* Size = queue size */
 } virtq_used_t;
 
-/* UVA definitions (kernel-mapped, tid 10 only; kernel/kboot.c line ~168).
- * KBD_MMIO_UVA maps to the first found dev-18 (keyboard), MOUSE_MMIO_UVA
- * to the second. Both map 8 transport pages (one l0 leaf each) covering
- * 0x10001000+i*0x1000. The actual transport index depends on QEMU's
- * device attachment order (last-first for virtio-mmio backends). */
+/* UVA definitions (kernel-mapped, tid 10 only; vm_wire_device_leaves).
+ * KBD_MMIO_UVA maps the kernel's discovered keyboard transport, and
+ * MOUSE_MMIO_UVA the discovered mouse transport. Each maps EXACTLY one
+ * transport page (the discovered index, R1.2), so the driver confirms each
+ * with a single identity read at the base rather than scanning. The
+ * transport index depends on QEMU's device attachment order. */
 #define KBD_MMIO_UVA 0x81200000UL   /* l1_t[10][9] = VPN[1] index 9 */
 #define MOUSE_MMIO_UVA 0x81400000UL /* l1_t[10][10] = VPN[1] index 10 */
 

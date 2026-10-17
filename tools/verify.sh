@@ -409,6 +409,18 @@ if [ -f kernel/build/moonlight.elf ]; then
     echo "$V2LOG" | grep -qxF "INPUT: kbd found" && echo "v2 smoke: input kbd" || { echo "v2 smoke: FAIL (no input kbd)"; QEMU_FAIL=1; }
     echo "$V2LOG" | grep -qxF "INPUT: mouse found" && echo "v2 smoke: input mouse" || { echo "v2 smoke: FAIL (no input mouse)"; QEMU_FAIL=1; }
     echo "$V2LOG" | grep -qxF "GUI: bochs 800x600x32" && echo "v2 smoke: bochs mode" || { echo "v2 smoke: FAIL (no bochs mode)"; QEMU_FAIL=1; }
+    # R1.2 per-device MMIO: vm_wire_device_leaves maps exactly one page per
+    # owner and asserts the five discovered indices are pairwise distinct.
+    # The positive marker must be present; the fail-closed ALIAS marker must
+    # be absent (it appears when two owners would share a device page, and
+    # the kernel then maps zero pages everywhere).
+    echo "$V2LOG" | grep -qxF "DEVMMIO: owner pages distinct" && echo "v2 smoke: R1.2 owner pages distinct" || { echo "v2 smoke: FAIL (no R1.2 distinct marker)"; QEMU_FAIL=1; }
+    if echo "$V2LOG" | grep -qxF "DEVMMIO: owner pages ALIAS"; then
+      echo "v2 smoke: FAIL (R1.2 owner pages ALIAS present — two owners share a device page)"
+      QEMU_FAIL=1
+    else
+      echo "v2 smoke: R1.2 owner pages alias absent"
+    fi
     echo "$V2LOG" | grep -qxF "[spawn] mem_server ELF ok" && echo "v2 smoke: mem spawn" || { echo "v2 smoke: FAIL (no mem spawn)"; QEMU_FAIL=1; }
     echo "$V2LOG" | grep -qxF "[spawn] shell ELF ok" && echo "v2 smoke: shell spawn" || { echo "v2 smoke: FAIL (no shell spawn)"; QEMU_FAIL=1; }
     echo "$V2LOG" | grep -qxF "[spawn] console ELF ok" && echo "v2 smoke: console spawn" || { echo "v2 smoke: FAIL (no console spawn)"; QEMU_FAIL=1; }

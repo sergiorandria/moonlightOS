@@ -5,7 +5,7 @@
  *     1. Scan virtio-mmio transports to find a virtio-blk device.
  *     2. Record the transport's PLIC IRQ number.
  *     3. Enable + bind that IRQ → T_CRYPTBLK (tid 9) with BLK_IRQ_BIT.
- *     4. Map the transport's 8 MMIO pages into tid 9's U-leaf.
+ *     4. Map the transport's ONE MMIO page into tid 9's U-leaf (R1.2).
  *     5. Dispatch IRQ notifications to the owner thread.
  *
  * The kernel does NOT:
@@ -100,15 +100,16 @@ static inline int blk_hal_bind_irq(uint32_t irq)
 }
 
 /* blk_hal_mmio_uva - User-mode VA at which the block driver (tid 9) can
- * access the virtio-mmio transport pages.  This is the base of the MMIO
- * leaf wired in pagetable_init (l0_blkmmio at l1_t[9][6]).
+ * access its virtio-mmio transport.  This is the single-page MMIO leaf
+ * filled by vm_wire_device_leaves() (l0_blkmmio at l1_t[9][6]).
  *
- * The kernel maps 8 transport pages (all 8 candidates) at consecutive VAs
- * starting here; the userspace driver scans them via virtio magic reads to
- * find the live blk transport.  No transport index is assumed.
+ * The kernel maps EXACTLY the discovered virtio-blk transport page at this
+ * base (R1.2); the userspace driver confirms it with one identity read
+ * (magic/version/device-id).  No other device's transport is mapped, so the
+ * old "scan all 8" loop is gone - iteration 2 would read an unmapped page.
  */
 #define BLK_HAL_MMIO_UVA 0x80C00000UL /* VPN[1]=6, tid 9 U-leaf */
-#define BLK_HAL_MMIO_LEN (8u * 0x1000u) /* 8 transport pages */
+#define BLK_HAL_MMIO_LEN 0x1000u /* one transport page (was 8) */
 
 /* blk_hal_irq_bit - The notify badge OR'd into tid 9's notify word on
  * every blk IRQ.  Userspace reads this from V2_WAIT return value. */

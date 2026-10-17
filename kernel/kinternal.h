@@ -127,7 +127,9 @@ _Static_assert(V2_NEP <= NTHREADS, "every endpoint needs an owning thread slot")
  * - ECAM U-leaf l0_guiecam: bus-0 config range (64KB = 16 pages) at
  *   GUI_ECAM_PHYS, wired at l1_t[10][7] = UVA 0x80E00000 (fresh index).
  *   RW: the ELF's BAR mask probe writes all-ones and restores.
- * Both RW, never X (W^X). Exclusivity asserted at boot ("GUIMMIO"). */
+ * Both RW, never X (W^X). These are FIXED display leaves (LFB/ECAM), not
+ * virtio transports: only the virtio owner leaves are the single-page R1.2
+ * windows built by vm_wire_device_leaves() (kernel/dev_leaves.h). */
 #define GUI_LFB_UVA 0x80C00000UL
 #define GUI_ECAM_UVA 0x80E00000UL
 #define GUI_ECAM_PHYS 0x30000000UL /* virt-machine ECAM base (fixed) */
@@ -171,6 +173,7 @@ extern uint64_t u_sp[NTHREADS];
 /* device.c */
 extern uint32_t net_virtio_irq;
 extern uint32_t blk_virtio_irq;
+extern uint32_t rng_virtio_irq; /* discovered identity only; no PLIC route */
 extern uint32_t kbd_virtio_irq;
 extern uint32_t mouse_virtio_irq;
 extern uint64_t l0_netmmio[512];
@@ -205,6 +208,10 @@ uint64_t rdtime(void);
 
 /* ---- VM helpers (kboot.c) ---- */
 void pagetable_init(void);
+void vm_wire_device_leaves(void); /* R1.2: after device_init, before U-mode */
+/* Sv39 PTE builders (defined in vm.c; shared with dev_wire.c). */
+uint64_t pte_leaf(uint64_t paddr, uint64_t flags);
+uint64_t pte_table(uint64_t *tab);
 void frame_pool_init(void);
 void sched_tick(void);
 void irq_trap(void);
@@ -253,6 +260,10 @@ void s_trap_handler(uint64_t cause, uctx_t *ctx);
 
 /* ---- Device discovery (device.c) ---- */
 void device_init(void);
+/* Discovered transport index (0..VIRTIO_NTRANSPORTS-1) for a device name
+ * ("net","blk","rng","kbd","mouse"), or -1 when not discovered. Identity
+ * read only: no register is programmed and no IRQ route is implied. */
+int dev_transport_index(const char *name);
 
 /* ---- ELF spawning (elf_loader.c) ---- */
 int elf_loader_spawn(const char *name, unsigned index, unsigned tid, const char *fail);

@@ -1,4 +1,17 @@
-/* tests/test_dev_leaves.c - live vs reserved MMIO catalog. */
+/* tests/test_dev_leaves.c - MMIO leaf catalog + the R1.2 per-device mapping
+ * policy (kernel/dev_leaves.h). Host-only: no MMIO, no page tables.
+ *
+ * R1.2 (docs/PRODUCTION_READINESS.md, finding K2): a live virtio owner maps
+ * exactly ONE transport page - the device the kernel discovered at boot -
+ * at slot 0 of its window; two owners with distinct discovered indices never
+ * map the same page, and the equal-index mutant IS detected. The helpers
+ * exercised here (dev_leaf_page_pa / dev_leaf_indices_distinct) are the same
+ * ones vm_wire_device_leaves() consumes to build the leaves, so this is the
+ * real policy, not a parallel copy.
+ *
+ * Run: gcc -Wall -Wextra -Werror -o /tmp/test_dev_leaves \
+ *          tests/test_dev_leaves.c && /tmp/test_dev_leaves
+ */
 #include <stdio.h>
 #include "../kernel/dev_leaves.h"
 #include "../kernel/virtio_ident.h"
@@ -8,12 +21,72 @@
     {                                                                          \
         if (!(c))                                                              \
         {                                                                      \
-            printf("FAIL line %d: %s\n", __LINE__, #c);                        \
+            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c);                \
             return 1;                                                          \
         }                                                                      \
     } while (0)
 
-int main(void)
+/* Resolved live-virtio owner for a window slot: each live virtio catalog row
+ * covers exactly one page (never all 8 transports). */
+static int test_live_virtio_one_page(void)
+{
+    int i, live = 0;
+    for (i = 0; i < DEV_LEAVES_MAX; i++)
+    { /* bound: DEV_LEAVES_MAX */
+        const dev_leaf_desc_t *d = &v2_dev_leaves[i];
+        if (d->owner == DEV_LEAF_UNOWNED || d->virtio_id == 0)
+            continue; /* reserved row, or LFB/ECAM (not a virtio transport) */
+        live++;
+        CHECK(d->pages == 1); /* was 8 before R1.2: a driver could seize another's device */
+    }
+    /* net, blk, rng, kbd, mouse = the five live virtio windows. */
+    CHECK(live == DEV_LEAF_WINDOWS_MAX);
+    return 0;
+}
+
+/* Discovered index -> page mapping, and absent/out-of-range -> no device page. */
+static int test_page_pa(void)
+{
+    CHECK(dev_leaf_page_pa(0) == VIRTIO0_BASE);
+    CHECK(dev_leaf_page_pa(1) == VIRTIO0_BASE + 0x1000UL);
+    CHECK(dev_leaf_page_pa(7) == VIRTIO0_BASE + 7UL * 0x1000UL);
+    /* The LAST transport index is the boundary: VIRTIO_NTRANSPORTS is off the end. */
+    CHECK(dev_leaf_page_pa(VIRTIO_NTRANSPORTS - 1) == VIRTIO0_BASE + (VIRTIO_NTRANSPORTS - 1) * 0x1000UL);
+    CHECK(dev_leaf_page_pa(VIRTIO_NTRANSPORTS) == 0);
+    CHECK(dev_leaf_page_pa(DEV_LEAF_ABSENT) == 0);
+    return 0;
+}
+
+/* Distinct indices never alias; the aliasing mutant is caught. */
+static int test_distinctness(void)
+{
+    unsigned ok[DEV_LEAF_WINDOWS_MAX] = {7, 6, 5, 4, 3};
+    unsigned alias[DEV_LEAF_WINDOWS_MAX] = {7, 6, 5, 4, 5}; /* two owners, same index */
+    unsigned absent_ok[DEV_LEAF_WINDOWS_MAX] = {DEV_LEAF_ABSENT, DEV_LEAF_ABSENT, 2, 3, 4};
+    unsigned oob[DEV_LEAF_WINDOWS_MAX] = {0, 1, 2, 3, VIRTIO_NTRANSPORTS};
+    unsigned one[1] = {0};
+    int a, b;
+
+    CHECK(dev_leaf_indices_distinct(ok, DEV_LEAF_WINDOWS_MAX));
+    /* Every distinct pair maps a DIFFERENT physical page. */
+    for (a = 0; a < DEV_LEAF_WINDOWS_MAX; a++)
+        for (b = a + 1; b < DEV_LEAF_WINDOWS_MAX; b++)
+            CHECK(dev_leaf_page_pa(ok[a]) != dev_leaf_page_pa(ok[b]));
+    /* The mutant (two owners naming the same index) is detected, and those
+     * two owners' pages are the same page: the isolation break is real. */
+    CHECK(!dev_leaf_indices_distinct(alias, DEV_LEAF_WINDOWS_MAX));
+    CHECK(dev_leaf_page_pa(alias[2]) == dev_leaf_page_pa(alias[4]));
+    /* Absent owners take no page and never spuriously alias. */
+    CHECK(dev_leaf_indices_distinct(absent_ok, DEV_LEAF_WINDOWS_MAX));
+    /* An index that names no transport (VIRTIO_NTRANSPORTS) fails closed. */
+    CHECK(!dev_leaf_indices_distinct(oob, DEV_LEAF_WINDOWS_MAX));
+    /* Bad pointer / bad count fail closed. */
+    CHECK(!dev_leaf_indices_distinct(0, 1));
+    CHECK(!dev_leaf_indices_distinct(one, DEV_LEAF_WINDOWS_MAX + 1));
+    return 0;
+}
+
+static int test_catalog(void)
 {
     int i;
     CHECK(v2_virtio_dev_known(VIRTIO_DEV_GPU));
@@ -34,6 +107,19 @@ int main(void)
         else
             CHECK(v2_dev_leaves[i].owner <= (uint8_t)T_GUI);
     }
+    return 0;
+}
+
+int main(void)
+{
+    if (test_catalog() != 0)
+        return 1;
+    if (test_live_virtio_one_page() != 0)
+        return 1;
+    if (test_page_pa() != 0)
+        return 1;
+    if (test_distinctness() != 0)
+        return 1;
     puts("PASS: test_dev_leaves");
     return 0;
 }

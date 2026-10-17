@@ -1,9 +1,24 @@
 /* kernel/dev_leaves.h - Which MMIO windows exist, and who may hold them.
  *
- * Live leaves are wired in kboot.c pagetable_init. Reserved rows name
- * future devices so stubs compile against one catalog; kboot MUST NOT
- * map a leaf whose owner is DEV_LEAF_UNOWNED (no tid until a proof bump
- * of V2_CAP_THREADS). Host-testable: no MMIO, no page tables.
+ * Per-device MMIO (R1.2): a live virtio owner's leaf maps EXACTLY ONE page -
+ * the transport the kernel discovered for that device at boot - at slot 0 of
+ * the owner's window; every other slot stays invalid. The page for discovered
+ * index i is VIRTIO0_BASE + i*0x1000 (dev_leaf_page_pa below). Two owners
+ * MUST have distinct discovered indices; equal indices would map the same
+ * device registers into both, which is the defect R1.2 closes
+ * (dev_leaf_indices_distinct). An absent device (no transport found) maps a
+ * kernel-owned read-only zero page instead, so its window is still readable
+ * and the driver parks without faulting. Live leaves are folded into the
+ * owner's tables by vm_wire_device_leaves() (called from kboot after
+ * device_init discovers the transports, before the first thread runs).
+ * Reserved rows name future devices so stubs compile against one catalog;
+ * kboot MUST NOT map a leaf whose owner is DEV_LEAF_UNOWNED (no tid until a
+ * proof bump of V2_CAP_THREADS).
+ *
+ * Host-testable: no MMIO, no page tables. dev_leaf_page_pa() and
+ * dev_leaf_indices_distinct() are the SAME pure helpers the kernel TU
+ * (dev_wire.c) consumes to build the leaves, so the host test drives the
+ * real mapping policy (including the aliasing mutant), never a parallel copy.
  */
 #ifndef V2_DEV_LEAVES_H
 #define V2_DEV_LEAVES_H
@@ -14,23 +29,68 @@
 #define DEV_LEAF_UNOWNED 0xFFu
 #define DEV_LEAVES_MAX 16
 
+/* Live virtio windows: net, blk, rng, kbd, mouse (bound for the distinctness
+ * scan). One transport page per window, stride 0x1000. */
+#define DEV_LEAF_WINDOWS_MAX 5
+#define DEV_LEAF_STRIDE 0x1000UL
+#define DEV_LEAF_ABSENT 0xFFFFFFFFu /* no transport discovered (mirrors VIRTIO_IRQ_NOT_FOUND) */
+
 typedef struct
 {
     uint8_t owner;      /* tid, or DEV_LEAF_UNOWNED */
     uint8_t vpn1;       /* l1 index in that thread's tables; 0 if unmapped */
-    uint16_t pages;     /* 4K pages in the leaf; 0 if unmapped */
+    uint16_t pages;     /* 4K pages in the leaf; 0 if unmapped; 1 for a live virtio owner */
     uint32_t virtio_id; /* 0 = not a virtio transport (PCI/LFB/etc.) */
 } dev_leaf_desc_t;
 
-/* Bound: DEV_LEAVES_MAX. Live rows must match kboot.c wiring. */
+/* The one transport page a live owner maps for discovered index idx:
+ * VIRTIO0_BASE + idx*0x1000. Returns 0 when idx names no transport
+ * (DEV_LEAF_ABSENT or out of range) - the kernel maps its read-only zero
+ * page there, never a device page it does not own. */
+static inline unsigned long dev_leaf_page_pa(unsigned idx)
+{
+    if (idx >= (unsigned)VIRTIO_NTRANSPORTS)
+        return 0;
+    return VIRTIO0_BASE + (unsigned long)idx * DEV_LEAF_STRIDE;
+}
+
+/* True iff every index names a real transport and all are pairwise distinct.
+ * Absent owners (DEV_LEAF_ABSENT) hold no page and are skipped. This is the
+ * whole-window R1.2 invariant: equal indices would alias two owners onto one
+ * device page. Fails closed on a bad pointer/count. */
+static inline int dev_leaf_indices_distinct(const unsigned *idx, int n)
+{
+    int a, b;
+    if (!idx || n < 0 || n > DEV_LEAF_WINDOWS_MAX)
+        return 0;
+    for (a = 0; a < n; a++)
+    { /* bound: DEV_LEAF_WINDOWS_MAX */
+        if (idx[a] == DEV_LEAF_ABSENT)
+            continue;
+        if (idx[a] >= (unsigned)VIRTIO_NTRANSPORTS)
+            return 0;
+        for (b = a + 1; b < n; b++)
+        { /* bound: DEV_LEAF_WINDOWS_MAX */
+            if (idx[b] == DEV_LEAF_ABSENT)
+                continue;
+            if (idx[b] == idx[a])
+                return 0;
+        }
+    }
+    return 1;
+}
+
+/* Bound: DEV_LEAVES_MAX. Live rows must match vm_wire_device_leaves()
+ * wiring: each live virtio row is exactly one page (the discovered
+ * transport). */
 static const dev_leaf_desc_t v2_dev_leaves[DEV_LEAVES_MAX] = {
-    {T_NET, 5, 8, VIRTIO_DEV_NET},
-    {T_CRYPTBLK, 6, 8, VIRTIO_DEV_BLK},
-    {T_VAULT, 5, 8, VIRTIO_DEV_RNG},
+    {T_NET, 5, 1, VIRTIO_DEV_NET},
+    {T_CRYPTBLK, 6, 1, VIRTIO_DEV_BLK},
+    {T_VAULT, 5, 1, VIRTIO_DEV_RNG},
     {T_GUI, 6, 512, 0},                  /* LFB (PCI BAR0), not virtio */
     {T_GUI, 7, 16, 0},                   /* ECAM */
-    {T_GUI, 9, 8, VIRTIO_DEV_INPUT},     /* keyboard transports */
-    {T_GUI, 10, 8, VIRTIO_DEV_INPUT},    /* mouse transports */
+    {T_GUI, 9, 1, VIRTIO_DEV_INPUT},     /* keyboard transport */
+    {T_GUI, 10, 1, VIRTIO_DEV_INPUT},    /* mouse transport */
     {DEV_LEAF_UNOWNED, 0, 0, VIRTIO_DEV_GPU},
     {DEV_LEAF_UNOWNED, 0, 0, VIRTIO_DEV_SOUND},
     {DEV_LEAF_UNOWNED, 0, 0, VIRTIO_DEV_9P},

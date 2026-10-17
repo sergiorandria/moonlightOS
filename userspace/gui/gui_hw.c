@@ -592,29 +592,22 @@ static virtio_input_ring_t mouse_ring __attribute__((aligned(4096)));
 static kbd_modifiers_t kbd_mods;
 static mouse_state_t mouse;
 
-/* Scan VirtIO transports for input devices (device ID 18).
- * Returns (mouse in *m, kbd in *k); either may be NULL if not found.     */
+/* Confirm the discovered VirtIO input transports (device ID 18). The kernel
+ * maps EXACTLY the transport it discovered for each device in its own
+ * window at KBD_MMIO_UVA / MOUSE_MMIO_UVA (R1.2), so each is a one-page
+ * identity check, not a scan. An absent device maps a read-only zero page,
+ * so the probe reads zeros and leaves that pointer NULL. Returns (mouse in
+ * *m, kbd in *k); either may be NULL if not found. */
 static void gui_find_input(volatile uint32_t **m, volatile uint32_t **k)
 {
-    int found = 0;
+    volatile uint32_t *mk = (volatile uint32_t *)MOUSE_MMIO_UVA;
+    volatile uint32_t *kk = (volatile uint32_t *)KBD_MMIO_UVA;
     *m = (volatile uint32_t *)0;
     *k = (volatile uint32_t *)0;
-    for (int ti = 0; ti < 8 && found < 2; ti++)
-    {
-        volatile uint32_t *tr = (volatile uint32_t *)(KBD_MMIO_UVA + (unsigned long)ti * 0x1000UL);
-        if (tr[0] != 0x74726976u || tr[1] != 2u || tr[2] != 18u)
-            continue;
-        if (found == 0)
-        {
-            *m = tr;
-            found++;
-        }
-        else
-        {
-            *k = tr;
-            found++;
-        }
-    }
+    if (mk[0] == 0x74726976u && mk[1] == 2u && mk[2] == 18u)
+        *m = mk;
+    if (kk[0] == 0x74726976u && kk[1] == 2u && kk[2] == 18u)
+        *k = kk;
 }
 
 /* ---- keyboard event handler ------------------------------------------- */
