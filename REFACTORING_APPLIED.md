@@ -236,7 +236,7 @@ All existing smoke test markers remain valid:
 - `B00pn` / `A10pg` / `W1` - IPC demo unchanged
 - `GUI: fill ok` - Display pattern uses new constants but same values
 - `[spawn] mem_server ELF ok` - ELF loader logic unchanged
-- `NETMMIO: tid=6 only` - MMIO leaf isolation preserved
+- `DEVMMIO: owner pages distinct` - MMIO leaf isolation preserved (one page per discovered transport, R1.2)
 
 ### Isabelle Proofs: ✓ COMPATIBLE
 All changes are C-level naming only:

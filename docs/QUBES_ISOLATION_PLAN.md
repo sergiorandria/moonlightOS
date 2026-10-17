@@ -91,7 +91,7 @@ minted at creation by AdminVM; the label travels on every IPC (like
 | NetVM/FirewallVM split | `net` qube (`userspace/net/v2_main.c` → `userspace/build/net.elf`, initrd 4, thread 6, qube 5) + `firewall` filter server (`userspace/firewall/fw.h` + `userspace/firewall/v2_main.c` → `userspace/build/firewall.elf`, initrd 3, thread 5, qube 4); host tests `tests/test_netfw.c` + `tests/test_qargs.c`; proofs `kernel/isabelle/Qubes_C.thy` | [HAVE] S3 (USB HCI still TODO) |
 | Encrypted storage | `cryptblk` qube (blk MMIO+IRQ, sector AEAD, `/dev/blk0` ciphertext + `/` plaintext views: `userspace/cryptblk/v2_main.c` → `userspace/build/cryptblk.elf`, initrd 9, thread 9, qube 7) + `vault` qube (KEKs/VMK, per-label slot release: `userspace/vault/v2_main.c` → `userspace/build/vault.elf`, initrd 8, thread 8, qube 6); crypto `userspace/crypt/`; host tests `tests/test_aead.c` + `tests/test_crypt.c`; proofs `kernel/isabelle/Qubes_D.thy` | [HAVE] FDE (templates/overlays/disposables/updates/backup stay TODO) |
 | USBVM | `usb` qube + new USB HCI driver (bulk-only first, no isochronous) | [TODO] S3 |
-| GUI domain | `gui` server (`userspace/gui/v2_main.c` → `userspace/build/gui.elf`, initrd 10, thread 10, qube 8; FILL tag 6, R_OK 0/R_DENY -1; host test `tests/test_gui.c`; proofs `max_eps = 11` + `pci_scan_covers`-family in `kernel/isabelle/V2_C.thy`) | [HAVE] S4a (bring-up: bochs bind + FILL service + 4-leg pattern; markers `GUI: up` / `GUIMMIO: tid=10 only` / `GUI: fill ok`); S4b pilot BUILT 2026-10-02 (server-owned surfaces 4x40x30, tags 7/8/9 on EP10, 20px chrome, marker `GUI: composed ok`); S4c input BUILT 2026-10-04 (virtio-kbd/mouse over tid-10-only leaves `l1_t[10][9]`/`[10]`, WAIT-driven single-qube console, markers `INPUT: kbd found` / `INPUT: mouse found` / `INPUT: kbd and mouse ready`; focus/clipboard stay [TODO]) |
+| GUI domain | `gui` server (`userspace/gui/v2_main.c` → `userspace/build/gui.elf`, initrd 10, thread 10, qube 8; FILL tag 6, R_OK 0/R_DENY -1; host test `tests/test_gui.c`; proofs `max_eps = 11` + `pci_scan_covers`-family in `kernel/isabelle/V2_C.thy`) | [HAVE] S4a (bring-up: bochs bind + FILL service + 4-leg pattern; markers `GUI: up` / `DEVMMIO: owner pages distinct` / `GUI: fill ok`); S4b pilot BUILT 2026-10-02 (server-owned surfaces 4x40x30, tags 7/8/9 on EP10, 20px chrome, marker `GUI: composed ok`); S4c input BUILT 2026-10-04 (virtio-kbd/mouse over tid-10-only leaves `l1_t[10][9]`/`[10]`, WAIT-driven single-qube console, markers `INPUT: kbd found` / `INPUT: mouse found` / `INPUT: kbd and mouse ready`; focus/clipboard stay [TODO]) |
 | TemplateVM + overlays | `vfs_server` extensions: ro root caps + per-qube rw overlay, COW | [TODO] S5 |
 | DisposableVMs | `mem_server` overlay-from-template + destroy-on-close | [TODO] S5 |
 | Updates | atomic template swap + hash pin + rollback slot | [TODO] S5 |
@@ -267,7 +267,7 @@ usb         AdminVM     device.attach ask   "attach USB device?"
     Host tests `tests/test_qargs.c` + `tests/test_netfw.c` (`verify.sh
     [1f]`); smoke markers `NETQ: labels ok`, `FW: allow` / `FW: deny` /
     `FW: up`, `NET: up`, `LEAK: denied`, `SPOOF: ignored`, `AUD:`,
-    `NETMMIO: tid=6 only`, `NET: link up` / `NET: tx ok` / `NET: irq ok`
+    `DEVMMIO: owner pages distinct`, `NET: link up` / `NET: tx ok` / `NET: irq ok`
     (`verify.sh [4/4]`); proofs `kernel/isabelle/Qubes_C.thy` (69 lemmas:
     `packet_integrity`, `deliver_allow_pins`, `net_trust_deliver`,
     `fw_default_deny_nomatch`, `mmio_tid6_only`, `irq_of_index_valid`,
@@ -288,7 +288,7 @@ usb         AdminVM     device.attach ask   "attach USB device?"
     + boot wiring (`kernel/kboot.c`: tid 10/qube 8/EP10, `l1_t[10][6]`/
     `[7]` leaves, qube0→gui QX grant; bump set 11/11/9/40).
     Host test `tests/test_gui.c` (`verify.sh [1f]`); markers `GUI: up`
-    / `GUIMMIO: tid=10 only` / `GUI: fill ok` (`verify.sh [4/4]`);
+    / `DEVMMIO: owner pages distinct` / `GUI: fill ok` (`verify.sh [4/4]`);
     proofs `max_eps = 11` + `ep_separation_send`/`ep_separation_recv`
     + `pci_scan_covers`-family (`kernel/isabelle/V2_C.thy`, 0 sorry,
     0 axioms); svc/rpc tables unchanged. Layers L0 (kernel maps only)
@@ -323,7 +323,7 @@ usb         AdminVM     device.attach ask   "attach USB device?"
     `vault`/`cryptblk` ELFs (initrd 8–9, threads 8–9, qubes 6–7;
     NTHREADS 8→10, `V2_FRAMES_MAX` 16→32); qrexec rows
     `VAULT_UNWRAP 7`/`VAULT_REWRAP 8`/`VOL_FORMAT 9`; host tests
-    `test_aead` + `test_crypt`; smoke markers `VAULT:`/`CRYPT:`/`BLKMMIO:`;
+    `test_aead` + `test_crypt`; smoke markers `VAULT:`/`CRYPT:`/`DEVMMIO: owner pages distinct`;
     proofs `kernel/isabelle/Qubes_D.thy` (0 sorry, 0 axioms,
     KAT-correspondence). Refinements + honest limits in `V2_DESIGN.md`
     §9 FDE entry. Templates/overlays/disposables/updates/backup below

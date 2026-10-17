@@ -73,7 +73,6 @@ INPUT: kbd found
 INPUT: mouse found
 GUI: bochs bound                          ← BAR now programmed
 [spawn] gui ELF ok                        ← tid 10 loaded successfully
-GUIMMIO: tid=10 only                      ← LFB/ECAM verified in tid 10 only
 ```
 
 ## Next Steps

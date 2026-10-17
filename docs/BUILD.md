@@ -83,7 +83,7 @@ fails). It attaches `-device
 bochs-display` (S4a: the display server needs its PCI display device even
 headless — `run_qemu.sh` falls back to bochs when `VGA_ARGS` is empty, and
 `verify.sh [4/4]` uses the same single cmdline; `-display none` keeps the
-hardware, the `GUIMMIO`/`GUI` markers prove it). It also attaches a 256M raw `virtio-blk` disk
+hardware, the `GUI:` readiness markers prove it). It also attaches a 256M raw `virtio-blk` disk
 (`kernel/build/moonlight-disk.img`) for the userspace block compartment;
 use `--no-disk` to boot diskless. Expect:
 
@@ -100,10 +100,8 @@ v2: satp Sv39 on, U-bit split (k U=0 / u U=1), SUM=0
 GUI: bochs bound
 [spawn] gui ELF ok
 GUIQ: labels ok
-GUIMMIO: tid=10 only
 GUI: up
 QUB: qube0 qube1 up
-RNGMMIO: tid=8 only
 RNG: up
 VAULT: up
 VAULTQ: labels ok
@@ -116,9 +114,7 @@ CRYPT: wrong-key denied
 CRYPT: leak denied
 CRYPT: no volume
 CRYPT: formatted # first boot on a fresh image; later boots print `CRYPT: volume ok` (gate accepts either)
-BLKMMIO: tid=9 only
 NETQ: labels ok
-NETMMIO: tid=6 only
 QUB: xread denied
 QREXEC: ask
 QREXEC: allow
