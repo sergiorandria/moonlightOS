@@ -483,7 +483,24 @@ if [ -f kernel/build/moonlight.elf ]; then
     #   (3) the userspace success marker MUST be absent — if it appears, tid 0's
     #       stack was reachable from tid 1 and isolation regressed.
     echo "$V2LOG" | grep -qxF "XREAD: tid=0 stack base ok" && echo "v2 smoke: R1.1 tid0 stack base" || { echo "v2 smoke: FAIL (tid0 stack not at region base; probe would be vacuous)"; QEMU_FAIL=1; }
-    echo "$V2LOG" | grep -qF "[fault] tcb=1 cause=" && echo "v2 smoke: R1.1 cross-thread read faulted" || { echo "v2 smoke: FAIL (no cross-thread fault; per-thread stacks not enforced)"; QEMU_FAIL=1; }
+    # The REAL authored layout must register cleanly (no overlap, no
+    # out-of-region window): kernel/user.c registers all 11 tids and kboot.c
+    # logs this whole line from the aggregate result, so the gate pins the
+    # authored layout rather than only tid 0.
+    echo "$V2LOG" | grep -qxF "XREAD: ustack layout ok" && echo "v2 smoke: R1.1 layout registers clean" || { echo "v2 smoke: FAIL (ustack layout registration rejected: overlap/out-of-region)"; QEMU_FAIL=1; }
+    if echo "$V2LOG" | grep -qxF "XREAD: ustack layout BAD"; then
+      echo "v2 smoke: FAIL (ustack layout BAD marker present)"
+      QEMU_FAIL=1
+    fi
+    # tid 1's cross-read of tid 0's stack base MUST fault. Pin BOTH the tid-1
+    # fault AND its address (0x81000000), so an unrelated tid-1 fault cannot
+    # satisfy the pin.
+    if echo "$V2LOG" | grep -F "[fault] tcb=1 cause=" | grep -qF "addr=0000000081000000"; then
+      echo "v2 smoke: R1.1 cross-thread read faulted (tid1 @0x81000000)"
+    else
+      echo "v2 smoke: FAIL (no tid-1 fault at addr=0x81000000; per-thread stacks not enforced)"
+      QEMU_FAIL=1
+    fi
     if echo "$V2LOG" | grep -qxF "XREAD: tid=1 read tid=0 stack"; then
       echo "v2 smoke: FAIL (tid1 read tid0 stack — per-thread stacks NOT isolated)"
       QEMU_FAIL=1
