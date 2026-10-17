@@ -14,6 +14,6 @@ void user_a_main(void);
 void user_b_main(void);
 void mem_server_main(void);
 void test_cap_thread(void);
-void user_stacks_init(void);
+int user_stacks_init(void); /* 0 ok, -1 a registration was rejected (R1.1) */
 
 #endif /* V2_UENTRY_H */

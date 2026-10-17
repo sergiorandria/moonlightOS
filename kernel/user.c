@@ -1,4 +1,4 @@
-/* v2 U-mode threads (Stage 2). Freestanding, linked into .utext/.udata.
+/* v2 U-mode threads (Stage 2). Freestanding, linked into .utext/.ustack.
  * CONSTRAINT (Stage-1, documented): no string literals, no globals here.
  * Literals would land in kernel .rodata (U=0, fault on U access) and gp
  * points at the kernel small-data area. Everything below is immediates +
@@ -8,10 +8,16 @@
  * Demo (mirrors V2_C ipc_demo_ping/pong/notify): A SENDs ping, B RECVs
  * and prints it, B NOTIFYs A then SENDs pong, A RECVs, prints, WAITs
  * (takes the earlier notify), both park. Message bytes travel only via
- * the kernel endpoint (copy IN + copy OUT). The two threads share no
- * writable memory: each runs on its own private stack (R1.1, one window
- * per tid at UBASE_STACK) and no shared writable page is mapped into any
- * thread (the old .udata megapage is gone); .utext is RX. */
+ * the kernel endpoint (copy IN + copy OUT). Each thread runs on its own
+ * private stack window (R1.1, one window per tid at UBASE_STACK) and no
+ * shared U-mode-WRITABLE stack or data page is mapped: the old .udata
+ * megapage is gone. Two shared mappings remain, neither U-mode-writable
+ * data: (a) the kernel image (l0_k) is mapped into every VSpace but is
+ * S-only (PTE_U clear), so U-mode cannot reach it; (b) the virtio
+ * transport pages (VIRTIO0_BASE) are the SAME physical pages mapped into
+ * more than one service thread (tid 6 net + tid 8 vault at the same UVA
+ * 0x80A00000, plus tid 9/tid 10 at their own UVAs) — genuine residual
+ * U-mode sharing, which R1.2 / Task 1.2 removes. .utext is RX. */
 #include <stdint.h>
 
 #include "stack_layout.h" /* vm_ustack_register: R1.1 private stacks */
@@ -629,18 +635,24 @@ _Static_assert(sizeof(ustack_gui) >= 8192, "gui U-stack must be >= 8KB (FILL ser
 
 /* Register each tid's private window with the kernel model BEFORE
  * pagetable_init() consumes it. kboot.c then reads each top back through
- * vm_ustack_top(). Runs pre-MMU in S-mode (no SUM games, no paging). */
-__attribute__((section(".utext"), noinline)) void user_stacks_init(void)
+ * vm_ustack_top(). Runs pre-MMU in S-mode (no SUM games, no paging).
+ * Returns 0 when every window registered, -1 if the model rejected any
+ * (overlap / out-of-region / empty): the caller must print a fail-closed
+ * boot marker. The literal for that marker lives in kernel/kboot.c — this
+ * TU may not emit .rodata (see the constraint above). */
+__attribute__((section(".utext"), noinline)) int user_stacks_init(void)
 {
-    vm_ustack_register(0, ustack_a, sizeof(ustack_a));
-    vm_ustack_register(1, ustack_b, sizeof(ustack_b));
-    vm_ustack_register(2, ustack_m, sizeof(ustack_m));
-    vm_ustack_register(3, ustack_qrexec, sizeof(ustack_qrexec));
-    vm_ustack_register(4, ustack_adminvm, sizeof(ustack_adminvm));
-    vm_ustack_register(5, ustack_fw, sizeof(ustack_fw));
-    vm_ustack_register(6, ustack_net, sizeof(ustack_net));
-    vm_ustack_register(7, ustack_cap, sizeof(ustack_cap));
-    vm_ustack_register(8, ustack_vault, sizeof(ustack_vault));
-    vm_ustack_register(9, ustack_crypt, sizeof(ustack_crypt));
-    vm_ustack_register(10, ustack_gui, sizeof(ustack_gui));
+    int bad = 0;
+    bad |= vm_ustack_register(0, ustack_a, sizeof(ustack_a));
+    bad |= vm_ustack_register(1, ustack_b, sizeof(ustack_b));
+    bad |= vm_ustack_register(2, ustack_m, sizeof(ustack_m));
+    bad |= vm_ustack_register(3, ustack_qrexec, sizeof(ustack_qrexec));
+    bad |= vm_ustack_register(4, ustack_adminvm, sizeof(ustack_adminvm));
+    bad |= vm_ustack_register(5, ustack_fw, sizeof(ustack_fw));
+    bad |= vm_ustack_register(6, ustack_net, sizeof(ustack_net));
+    bad |= vm_ustack_register(7, ustack_cap, sizeof(ustack_cap));
+    bad |= vm_ustack_register(8, ustack_vault, sizeof(ustack_vault));
+    bad |= vm_ustack_register(9, ustack_crypt, sizeof(ustack_crypt));
+    bad |= vm_ustack_register(10, ustack_gui, sizeof(ustack_gui));
+    return bad ? -1 : 0;
 }

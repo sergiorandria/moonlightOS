@@ -12,9 +12,12 @@
  * ONLY that thread's own pages, so no thread can reach another's stack.
  *
  * The model stores a fixed [lo, hi) span per tid, registered once at boot
- * (pre-MMU) before pagetable_init() consumes it. It does NOT itself reject
- * overlapping spans: disjointness is a layout property the host test asserts
- * (register, then check every pair) and the QEMU cross-thread read proves.
+ * (pre-MMU) before pagetable_init() consumes it. It FAILS CLOSED on a bad
+ * layout: vm_ustack_register() rejects an empty/misaligned span, a span
+ * outside [UBASE_STACK, +V2_STACK_REGION), and a span that overlaps ANOTHER
+ * tid's already-registered span. That is what makes the disjointness the
+ * host test drives a real check instead of an assertion about values the
+ * model stored verbatim; the QEMU cross-thread read proves it end to end.
  */
 #ifndef V2_STACK_LAYOUT_H
 #define V2_STACK_LAYOUT_H
@@ -37,12 +40,15 @@ unsigned long v2_ustack_hi_[V2_CAP_THREADS];
 
 /* vm_ustack_register: record tid's private stack [base, base+len).
  * Returns 0 on success, -1 on a bad tid, a non-page-aligned base, a len
- * that is zero or not a page multiple, or a span that is not wholly inside
- * [UBASE_STACK, UBASE_STACK + V2_STACK_REGION). Re-registering the same
- * tid overwrites (boot calls each tid exactly once). */
+ * that is zero or not a page multiple, a span that is not wholly inside
+ * [UBASE_STACK, UBASE_STACK + V2_STACK_REGION), or a span that overlaps an
+ * already-registered window of a DIFFERENT tid. Re-registering the same tid
+ * overwrites (boot calls each tid exactly once), so a tid may overlap its
+ * own previous span. Every rejection leaves the model unchanged. */
 int vm_ustack_register(int tid, const void *base, unsigned long len)
 {
-    unsigned long lo;
+    unsigned long lo, hi;
+    int o;
     if (tid < 0 || tid >= V2_CAP_THREADS)
         return -1;
     if (len == 0 || (len & 0xFFFUL) != 0)
@@ -54,8 +60,20 @@ int vm_ustack_register(int tid, const void *base, unsigned long len)
         return -1;
     if (len > (UBASE_STACK + V2_STACK_REGION) - lo)
         return -1;
+    hi = lo + len;
+    /* Fail closed on a bad layout: reject an overlap with another tid's
+     * registered window (v2_ustack_lo_[o] == 0 means unregistered; every
+     * registered base is >= UBASE_STACK, so 0 is unambiguous). The same tid
+     * may overwrite its own span, so it is skipped. */
+    for (o = 0; o < V2_CAP_THREADS; o++) /* bound: V2_CAP_THREADS */
+    {
+        if (o == tid || v2_ustack_lo_[o] == 0)
+            continue;
+        if (lo < v2_ustack_hi_[o] && v2_ustack_lo_[o] < hi)
+            return -1;
+    }
     v2_ustack_lo_[tid] = lo;
-    v2_ustack_hi_[tid] = lo + len;
+    v2_ustack_hi_[tid] = hi;
     return 0;
 }
 

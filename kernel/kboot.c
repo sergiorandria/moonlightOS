@@ -30,7 +30,15 @@ void kboot(void)
     initrd_init();
     v2_caps_init(&caps, NTHREADS);
     kputs("[caps] init: thread 0 has root caps to all frames\n");
-    user_stacks_init(); /* pre-MMU: registers each tid's private stack window */
+    /* Register each tid's private window (R1.1), pre-MMU. Fail closed: the
+     * model rejects an overlapping / out-of-region registration, and a
+     * rejected one prints a BAD marker the gate pins ABSENT — so a bad
+     * authored layout can never boot with a silent (vacuous) pass. The
+     * marker literal lives here, not in user.c (which must emit no .rodata). */
+    if (user_stacks_init() != 0)
+        kputs("XREAD: ustack layout BAD\n");
+    else
+        kputs("XREAD: ustack layout ok\n");
     /* Per-tid private stacks (R1.1): the top comes from the registered model,
      * never a hand-maintained table that can drift from kernel/user.c. */
     for (int t = 0; t < NTHREADS; t++)

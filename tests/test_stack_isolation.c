@@ -67,7 +67,9 @@ static void test_register_roundtrip(void)
 }
 
 /* Full layout: one window per tid, all inside the region, pairwise disjoint.
- * This is the R1.1 property the hardware walk then enforces per-thread. */
+ * With the model now failing closed on overlaps, a successful registration
+ * of this 11-window layout is itself the R1.1 property; the pairwise checks
+ * below confirm lo/hi/top stay self-consistent. */
 static void test_layout_disjoint(void)
 {
     reset_model();
@@ -85,6 +87,37 @@ static void test_layout_disjoint(void)
         for (int b = a + 1; b < V2_CAP_THREADS; b++)
             CHECK(vm_ustack_hi(a) <= vm_ustack_lo(b) || vm_ustack_hi(b) <= vm_ustack_lo(a));
     }
+}
+
+/* The model MUST fail closed on a bad layout. This is what makes the
+ * disjointness above a real check: an overlapping window is rejected by the
+ * model, not merely asserted about stored values. Every rejection leaves the
+ * model unchanged, and a same-tid re-registration may overlap its own span. */
+static void test_overlap_rejected(void)
+{
+    reset_model();
+    /* First registration succeeds. tid 0 owns [0x1000, 0x3000). */
+    CHECK(vm_ustack_register(0, (const void *)(UBASE_STACK + 0x1000UL), 0x2000UL) == 0);
+    /* Another tid overlapping the low page. */
+    CHECK(vm_ustack_register(1, (const void *)UBASE_STACK, 0x2000UL) == -1);
+    /* Another tid overlapping the high page. */
+    CHECK(vm_ustack_register(2, (const void *)(UBASE_STACK + 0x2000UL), 0x1000UL) == -1);
+    /* Fully containing the registered span. */
+    CHECK(vm_ustack_register(3, (const void *)UBASE_STACK, 0x4000UL) == -1);
+    /* Contained inside the registered span. */
+    CHECK(vm_ustack_register(4, (const void *)(UBASE_STACK + 0x1800UL), 0x1000UL) == -1);
+    /* No rejected registration left a trace. */
+    CHECK(vm_ustack_lo(1) == 0 && vm_ustack_hi(1) == 0);
+    CHECK(vm_ustack_lo(2) == 0 && vm_ustack_hi(2) == 0);
+    CHECK(vm_ustack_lo(3) == 0 && vm_ustack_hi(3) == 0);
+    CHECK(vm_ustack_lo(4) == 0 && vm_ustack_hi(4) == 0);
+    CHECK(vm_ustack_lo(0) == UBASE_STACK + 0x1000UL && vm_ustack_hi(0) == UBASE_STACK + 0x3000UL);
+    /* Adjacent (touching, non-overlapping) windows are legal. */
+    CHECK(vm_ustack_register(5, (const void *)(UBASE_STACK + 0x3000UL), 0x1000UL) == 0);
+    CHECK(vm_ustack_register(6, (const void *)UBASE_STACK, 0x1000UL) == 0);
+    /* Re-registering the SAME tid may overlap its own old span (overwrite). */
+    CHECK(vm_ustack_register(0, (const void *)(UBASE_STACK + 0x1000UL), 0x1000UL) == 0);
+    CHECK(vm_ustack_lo(0) == UBASE_STACK + 0x1000UL && vm_ustack_hi(0) == UBASE_STACK + 0x2000UL);
 }
 
 /* Every malformed registration fails closed (-1) and leaves no trace. */
@@ -139,6 +172,7 @@ int main(void)
     test_region_geometry();
     test_register_roundtrip();
     test_layout_disjoint();
+    test_overlap_rejected();
     test_bad_args_fail_closed();
     test_unregistered();
     printf("test_stack_isolation: PASS\n");
