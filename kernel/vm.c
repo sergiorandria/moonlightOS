@@ -9,6 +9,14 @@
 #include "kinternal.h"
 #include "platform.h"
 
+/* R1.1 private per-thread stacks. This TU is the single definition site for
+ * the host-testable model (kernel/stack_layout.h): the boot path in kboot.c
+ * registers each tid's window through vm_ustack_register(), pagetable_init()
+ * consumes the model here, and tests/test_stack_isolation.c defines its own
+ * copy of the same functions. */
+#define V2_STACK_LAYOUT_DEFINE
+#include "stack_layout.h"
+
 /* ---- Sv39 ---- */
 
 /* Pool window (Task 4): 32x4K = 128K, trivially inside both the l0_frames
@@ -24,12 +32,16 @@ _Static_assert((unsigned long)V2_FRAMES_MAX * 4096UL <= 512UL * 4096UL,
 _Static_assert(NTHREADS <= V2_CAP_THREADS, "NTHREADS must fit the caps model + page tables");
 
 /* Per-thread Sv39 VSpaces. root_pt_t = root (index VPN[2]), l1_t = level-1
- * (index VPN[1]), l0_u_t = per-thread frame window (VPN[1] of 0x80800000).
- * l1_m (UART), l0_k (kernel image) and l0_frames (frame region) are shared
- * and referenced by every thread's tables. */
+ * (index VPN[1]), l0_u_t = per-thread frame window (VPN[1] of 0x80800000),
+ * l0_stack = per-thread private stack table (VPN[1] of UBASE_STACK, index 8).
+ * Each l0_stack[t] maps ONLY tid t's own registered stack pages (R1.1), so a
+ * thread's hardware walk has no entry for any other thread's stack. l1_m
+ * (UART), l0_k (kernel image) and l0_frames (frame region, index 11) are
+ * shared and referenced by every thread's tables. */
 uint64_t root_pt_t[V2_CAP_THREADS][512] __attribute__((aligned(4096)));
 uint64_t l1_t[V2_CAP_THREADS][512] __attribute__((aligned(4096)));
 uint64_t l0_u_t[V2_CAP_THREADS][512] __attribute__((aligned(4096)));
+uint64_t l0_stack[V2_CAP_THREADS][512] __attribute__((aligned(4096)));
 uint64_t l1_m[512] __attribute__((aligned(4096)));
 uint64_t l0_k[512] __attribute__((aligned(4096)));
 uint64_t l0_frames[512] __attribute__((aligned(4096)));
@@ -106,14 +118,27 @@ void pagetable_init(void)
         l0_guiecam[k] = pte_leaf(GUI_ECAM_PHYS + (unsigned long)k * 4096UL, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
     /* Per-thread VSpaces: shared kernel/leaf/frame/UART regions are wired
      * through each thread's own l1_t; the per-thread frame window
-     * (l0_u_t) stays zero until Task 3 maps frames. */
+     * (l0_u_t) stays zero until Task 3 maps frames. The old .udata megapage
+     * (l1_t[t][3]) is GONE: R1.1 forbids any shared writable region, and
+     * after Task 1.1 .udata holds no thread-reachable data. */
     for (int t = 0; t < NTHREADS; t++)
     { /* bound: NTHREADS */
         l1_t[t][1] = pte_table(l0_k);
         l1_t[t][2] = pte_leaf(0x80400000UL, PTE_R | PTE_X | PTE_U | PTE_A);
-        l1_t[t][3] = pte_leaf(0x80600000UL, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
         l1_t[t][4] = pte_table(l0_u_t[t]);
-        l1_t[t][8] = pte_table(l0_frames);
+        /* Private stack (R1.1): map ONLY tid t's own registered pages into
+         * its l0_stack table; every other entry stays invalid, so another
+         * thread's stack VA has no leaf here and any access faults. */
+        {
+            unsigned long lo = vm_ustack_lo(t);
+            unsigned long hi = vm_ustack_hi(t);
+            for (unsigned long pa = lo; pa < hi; pa += 4096UL)
+            { /* bound: V2_STACK_MAX_PAGES (512) */
+                l0_stack[t][(pa - UBASE_STACK) >> 12] = pte_leaf(pa, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
+            }
+        }
+        l1_t[t][8] = pte_table(l0_stack[t]);
+        l1_t[t][11] = pte_table(l0_frames);
         /* Phase-2 NIC: the transport U-leaf exists ONLY in tid 6's tables
          * (NET_UVA 0x80A00000 = VPN[1] 5). Every other l1_t[t][5] stays 0
          * except tid 8 (RNG leaf: same INDEX, different thread's tables —
@@ -148,6 +173,15 @@ void pagetable_init(void)
         root_pt_t[t][0] = pte_table(l1_m);
         root_pt_t[t][2] = pte_table(l1_t[t]);
     }
+    /* R1.1 anti-vacuity: the QEMU cross-thread probe (tid 1, shell) reads
+     * UBASE_STACK, so that VA MUST be tid 0's stack base (the linker script
+     * anchors ustack_a first at UBASE_STACK). The gate asserts this marker,
+     * so a layout reorder fails the gate instead of silently turning the
+     * probe into a read of unmapped-everywhere memory (a vacuous pass). */
+    if (vm_ustack_lo(0) == UBASE_STACK)
+        kputs("XREAD: tid=0 stack base ok\n");
+    else
+        kputs("XREAD: tid=0 stack base BAD\n");
 }
 
 /* ---- Frame pool (bitmap, 1=free, 0=in-use) ----
@@ -204,8 +238,8 @@ void frame_free(int f)
 }
 
 /* Zero the 4096-byte real physical page backing frame f. Runs in S-mode
- * with Sv39 on: the write hits VA == PA 0x81000000.. via the S-only
- * l0_frames identity map (l1_t[t][8]); volatile so the memset is never
+ * with Sv39 on: the write hits VA == PA 0x81600000.. via the S-only
+ * l0_frames identity map (l1_t[t][11]); volatile so the memset is never
  * optimized away. */
 static void frame_zero(int f)
 {
@@ -266,7 +300,7 @@ void v2_sfence_all(void)
 /* ---- Real frame backing copy (Write-Through Mirror) ----
  * WRITE/READ drive the real 4096-byte frame page at PA
  * V2_FRAME_PHYS_BASE + frame*4096, identity-mapped S-only via l0_frames
- * (l1_t[t][8]). fdata stays the caps.h model shadow: v2_write/v2_read
+ * (l1_t[t][11]). fdata stays the caps.h model shadow: v2_write/v2_read
  * still update it first, so host-side coherence holds. These helpers run
  * ONLY after the model op returned V2_OK (fail closed), never cross the
  * pool region (frame < V2_FRAMES_MAX; len <= V2_WORD_BYTES <= 4096),
@@ -372,9 +406,10 @@ uint64_t v2_satp_of(unsigned long t)
 
 /* Build child VSpace: wire the child's tables exactly like pagetable_init
  * wires each thread's tables (shared kernel image, shared frame window,
- * shared UART; the child's OWN l0_u for its user window), and return the
- * child's satp value (0 on bad tid). The child's l0_u starts zeroed; the
- * caller installs mappings (v2_pte_sync) afterwards.
+ * shared UART; the child's OWN l0_u for its user window and its OWN l0_stack
+ * for a private stack), and return the child's satp value (0 on bad tid).
+ * The child's l0_u starts zeroed; the caller installs mappings (v2_pte_sync)
+ * afterwards.
  * bound: fixed 512-entry table loops. */
 unsigned long build_child_vspace(unsigned long parent_tid, unsigned long child_tid)
 {
@@ -392,9 +427,13 @@ unsigned long build_child_vspace(unsigned long parent_tid, unsigned long child_t
     /* Mirror pagetable_init's per-thread wiring (same indices, same
      * pte_table encoding): root[0] -> shared UART, root[2] -> own l1. */
     l1_t[child_tid][1] = l1_t[parent_tid][1];          /* l0_k: kernel image */
-    l1_t[child_tid][8] = l1_t[parent_tid][8];          /* l0_frames: frame pool */
+    l1_t[child_tid][11] = l1_t[parent_tid][11];        /* l0_frames: frame pool */
     l1_t[child_tid][4] = pte_table(l0_u_t[child_tid]); /* own user window */
-    root_pt_t[child_tid][0] = pte_table(l1_m);         /* shared UART */
+    /* Private stack (R1.1): the child gets its OWN l0_stack table, never the
+     * parent's — copying the parent's stack entry would share the stack.
+     * Task 1.8 wires the child's sp/fork semantics on top of this. */
+    l1_t[child_tid][8] = pte_table(l0_stack[child_tid]);
+    root_pt_t[child_tid][0] = pte_table(l1_m); /* shared UART */
     root_pt_t[child_tid][2] = pte_table(l1_t[child_tid]);
 
     return v2_satp_of(child_tid);

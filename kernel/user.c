@@ -8,9 +8,13 @@
  * Demo (mirrors V2_C ipc_demo_ping/pong/notify): A SENDs ping, B RECVs
  * and prints it, B NOTIFYs A then SENDs pong, A RECVs, prints, WAITs
  * (takes the earlier notify), both park. Message bytes travel only via
- * the kernel endpoint (copy IN + copy OUT); the two threads share no
- * writable memory (separate stacks; text is RX). */
+ * the kernel endpoint (copy IN + copy OUT). The two threads share no
+ * writable memory: each runs on its own private stack (R1.1, one window
+ * per tid at UBASE_STACK) and no shared writable page is mapped into any
+ * thread (the old .udata megapage is gone); .utext is RX. */
 #include <stdint.h>
+
+#include "stack_layout.h" /* vm_ustack_register: R1.1 private stacks */
 
 #define V2_YIELD 0
 #define V2_PUTC 1
@@ -587,27 +591,31 @@ __attribute__((section(".utext"), noinline)) void test_cap_thread(void)
     udie();
 }
 
-static uint8_t ustack_a[4096] __attribute__((section(".ustack"), aligned(16)));
-static uint8_t ustack_b[4096] __attribute__((section(".ustack"), aligned(16)));
-static uint8_t ustack_m[4096] __attribute__((section(".ustack"), aligned(16)));
-static uint8_t ustack_cap[4096] __attribute__((section(".ustack"), aligned(16)));
+/* Private per-thread stacks (R1.1). ustack_a is the .ustack_anchor section
+ * that kernel/linker.ld pins first at UBASE_STACK (tid 0's window base); the
+ * kernel asserts that at boot. Every other array is page-aligned in .ustack
+ * so each tid's window can be mapped on its own. */
+static uint8_t ustack_a[4096] __attribute__((section(".ustack_anchor"), aligned(4096)));
+static uint8_t ustack_b[4096] __attribute__((section(".ustack"), aligned(4096)));
+static uint8_t ustack_m[4096] __attribute__((section(".ustack"), aligned(4096)));
+static uint8_t ustack_cap[4096] __attribute__((section(".ustack"), aligned(4096)));
 /* S2 broker stacks: qrexec holds a v2_qpolicy_t (~4.1KB) plus its service
  * frame on-stack, so it gets an 8KB window; AdminVM's frame is small. */
 /* S3 packet-plane stacks: firewall holds a 16-rule table plus its service
  * frame; net's frame is small. Both 4KB (mirror ustack_adminvm). */
-static uint8_t ustack_fw[4096] __attribute__((section(".ustack"), aligned(16)));
-static uint8_t ustack_net[4096] __attribute__((section(".ustack"), aligned(16)));
-static uint8_t ustack_qrexec[8192] __attribute__((section(".ustack"), aligned(16)));
-static uint8_t ustack_adminvm[4096] __attribute__((section(".ustack"), aligned(16)));
+static uint8_t ustack_fw[4096] __attribute__((section(".ustack"), aligned(4096)));
+static uint8_t ustack_net[4096] __attribute__((section(".ustack"), aligned(4096)));
+static uint8_t ustack_qrexec[8192] __attribute__((section(".ustack"), aligned(4096)));
+static uint8_t ustack_adminvm[4096] __attribute__((section(".ustack"), aligned(4096)));
 /* FDE stacks (Task 3): vault holds a KEK table + VMK slot + service frame
  * on-stack (4KB mirrors the broker small frames); cryptblk holds FS +
  * DMA-adjacent staging on-stack (8KB, qrexec 8K precedent). */
-static uint8_t ustack_vault[4096] __attribute__((section(".ustack"), aligned(16)));
-static uint8_t ustack_crypt[8192] __attribute__((section(".ustack"), aligned(16)));
+static uint8_t ustack_vault[4096] __attribute__((section(".ustack"), aligned(4096)));
+static uint8_t ustack_crypt[8192] __attribute__((section(".ustack"), aligned(4096)));
 /* S4a GUI stack: the display server holds its FILL service frame on-stack
  * (8KB, qrexec/cryptblk 8K precedent — no DMA staging, but the RECV
  * service frame plus bind-time scan locals mirror the broker shape). */
-static uint8_t ustack_gui[8192] __attribute__((section(".ustack"), aligned(16)));
+static uint8_t ustack_gui[8192] __attribute__((section(".ustack"), aligned(4096)));
 
 /* Boot assertion (Task 4 follow-up b): the qrexec U-stack window must fit
  * the policy frame with headroom; a short window fails the build, never
@@ -619,29 +627,20 @@ _Static_assert(sizeof(ustack_crypt) >= 8192, "cryptblk U-stack must be >= 8KB (F
 /* S4a boot assertion: gui service-frame minimum (qrexec 8K precedent). */
 _Static_assert(sizeof(ustack_gui) >= 8192, "gui U-stack must be >= 8KB (FILL service frame)");
 
-uintptr_t ustack_a_top __attribute__((section(".udata"))) = 0;
-uintptr_t ustack_b_top __attribute__((section(".udata"))) = 0;
-uintptr_t ustack_m_top __attribute__((section(".udata"))) = 0;
-uintptr_t ustack_cap_top __attribute__((section(".udata"))) = 0;
-uintptr_t ustack_qrexec_top __attribute__((section(".udata"))) = 0;
-uintptr_t ustack_adminvm_top __attribute__((section(".udata"))) = 0;
-uintptr_t ustack_fw_top __attribute__((section(".udata"))) = 0;
-uintptr_t ustack_net_top __attribute__((section(".udata"))) = 0;
-uintptr_t ustack_vault_top __attribute__((section(".udata"))) = 0;
-uintptr_t ustack_crypt_top __attribute__((section(".udata"))) = 0;
-uintptr_t ustack_gui_top __attribute__((section(".udata"))) = 0;
-
-__attribute__((section(".utext"))) void user_stacks_init(void)
+/* Register each tid's private window with the kernel model BEFORE
+ * pagetable_init() consumes it. kboot.c then reads each top back through
+ * vm_ustack_top(). Runs pre-MMU in S-mode (no SUM games, no paging). */
+__attribute__((section(".utext"), noinline)) void user_stacks_init(void)
 {
-    ustack_a_top = (uintptr_t)(ustack_a + sizeof(ustack_a));
-    ustack_b_top = (uintptr_t)(ustack_b + sizeof(ustack_b));
-    ustack_m_top = (uintptr_t)(ustack_m + sizeof(ustack_m));
-    ustack_cap_top = (uintptr_t)(ustack_cap + sizeof(ustack_cap));
-    ustack_qrexec_top = (uintptr_t)(ustack_qrexec + sizeof(ustack_qrexec));
-    ustack_adminvm_top = (uintptr_t)(ustack_adminvm + sizeof(ustack_adminvm));
-    ustack_fw_top = (uintptr_t)(ustack_fw + sizeof(ustack_fw));
-    ustack_net_top = (uintptr_t)(ustack_net + sizeof(ustack_net));
-    ustack_vault_top = (uintptr_t)(ustack_vault + sizeof(ustack_vault));
-    ustack_crypt_top = (uintptr_t)(ustack_crypt + sizeof(ustack_crypt));
-    ustack_gui_top = (uintptr_t)(ustack_gui + sizeof(ustack_gui));
+    vm_ustack_register(0, ustack_a, sizeof(ustack_a));
+    vm_ustack_register(1, ustack_b, sizeof(ustack_b));
+    vm_ustack_register(2, ustack_m, sizeof(ustack_m));
+    vm_ustack_register(3, ustack_qrexec, sizeof(ustack_qrexec));
+    vm_ustack_register(4, ustack_adminvm, sizeof(ustack_adminvm));
+    vm_ustack_register(5, ustack_fw, sizeof(ustack_fw));
+    vm_ustack_register(6, ustack_net, sizeof(ustack_net));
+    vm_ustack_register(7, ustack_cap, sizeof(ustack_cap));
+    vm_ustack_register(8, ustack_vault, sizeof(ustack_vault));
+    vm_ustack_register(9, ustack_crypt, sizeof(ustack_crypt));
+    vm_ustack_register(10, ustack_gui, sizeof(ustack_gui));
 }

@@ -3,6 +3,7 @@ ENTRY(_start)
 KBASE = 0x80200000;
 UBASE_TEXT = 0x80400000;
 UBASE_DATA = 0x80600000;
+UBASE_STACK = 0x81000000;
 SECTIONS {
     . = KBASE;
     _stext = .;
@@ -19,6 +20,13 @@ SECTIONS {
     . = UBASE_TEXT;
     .utext : { *(.utext*) }
     . = UBASE_DATA;
-    .udata : { *(.udata*) *(.ustack*) }
+    .udata : { *(.udata*) }
+    /* R1.1 private per-thread stacks: one page-aligned window per thread
+     * inside the single 2 MB region at UBASE_STACK (VPN[1] 8 of the user
+     * half). ustack_a is anchored first so tid 0's window base is exactly
+     * UBASE_STACK; the kernel asserts that at boot ("XREAD: tid=0 stack base
+     * ok") and the QEMU cross-thread probe reads UBASE_STACK from tid 1. */
+    . = UBASE_STACK;
+    .ustack : { *(.ustack_anchor) *(.ustack) }
     _user_end = .;
 }

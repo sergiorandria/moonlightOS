@@ -42,7 +42,7 @@
  *   an on-demand moonsh spawn afterwards: the 128 bump is required for
  *   the shell to function, and replaces the reverted lazy-spawn
  *   experiment (single strategy: measured bump, not lazy + bump).
- * 128x4K = 512K fits the 0x81000000 window trivially (_Static_assert in
+ * 128x4K = 512K fits the 0x81600000 window trivially (_Static_assert in
  * kboot.c beside the pool scales with V2_FRAMES_MAX).
  * Cap slots 32 -> 64 alongside: full boot + shell spawn address more
  * live caps (per-thread data-plane + QX grants); 64 keeps every table
@@ -501,9 +501,11 @@ static inline int v2_elf_map(const v2_phdr_t *ph, unsigned long n, unsigned long
 }
 
 /* Physical base of the frame pool (QEMU virt: 256M RAM at 0x80000000, free
- * region above the image). Frame f lives at V2_FRAME_PHYS_BASE + f*4096. */
+ * region above the image). Frame f lives at V2_FRAME_PHYS_BASE + f*4096.
+ * 0x81600000: Task 1.1 moved it off 0x81000000, which is now the private
+ * per-thread stack region (kernel/stack_layout.h). */
 #ifndef V2_FRAME_PHYS_BASE
-#define V2_FRAME_PHYS_BASE 0x81000000UL
+#define V2_FRAME_PHYS_BASE 0x81600000UL
 #endif
 
 /* Frame pool hooks implemented by the kernel (kboot.c), consumed by the

@@ -57,9 +57,11 @@ _Static_assert(V2_NEP <= NTHREADS, "every endpoint needs an owning thread slot")
 #define PTE_D (1UL << 7)
 
 /* Real physical backing for v2 frames: QEMU virt 256M RAM (base 0x80000000),
- * free region above the image (< 0x80800000). S-only identity map via
- * l0_frames, wired at l1_t[t][8] (VPN[1] of 0x81000000) in every VSpace. */
-#define V2_FRAME_PHYS_BASE 0x81000000UL
+ * free region above the image. S-only identity map via l0_frames, wired at
+ * l1_t[t][11] (VPN[1] of 0x81600000) in every VSpace. Task 1.1 moved this
+ * off VPN[1] 8 (0x81000000), which now holds the private per-thread stacks
+ * (kernel/stack_layout.h); PA == VA stays true, only the base moved. */
+#define V2_FRAME_PHYS_BASE 0x81600000UL
 
 /* V2_INV_WRITE/READ move exactly one 64-bit word: the caps.h model is
  * word-per-frame (fdata[f] = val), so the real store/load mirrors exactly

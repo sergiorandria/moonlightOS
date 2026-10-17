@@ -14,6 +14,7 @@
 #include "irq.h"
 #include "kinternal.h"
 #include "qube.h"
+#include "stack_layout.h"
 #include "uentry.h"
 
 void kboot(void)
@@ -29,18 +30,13 @@ void kboot(void)
     initrd_init();
     v2_caps_init(&caps, NTHREADS);
     kputs("[caps] init: thread 0 has root caps to all frames\n");
-    user_stacks_init(); /* pre-MMU: U stacks need no SUM games */
-    u_sp[0] = (uint64_t)ustack_a_top;
-    u_sp[1] = (uint64_t)ustack_b_top;
-    u_sp[2] = (uint64_t)ustack_m_top;
-    u_sp[3] = (uint64_t)ustack_qrexec_top; /* 8KB: policy frame (user.c) */
-    u_sp[4] = (uint64_t)ustack_adminvm_top;
-    u_sp[5] = (uint64_t)ustack_fw_top;
-    u_sp[6] = (uint64_t)ustack_net_top;
-    u_sp[7] = (uint64_t)ustack_cap_top;
-    u_sp[8] = (uint64_t)ustack_vault_top;
-    u_sp[9] = (uint64_t)ustack_crypt_top; /* Task 4 spawn reads it */
-    u_sp[10] = (uint64_t)ustack_gui_top;  /* S4a spawn reads it */
+    user_stacks_init(); /* pre-MMU: registers each tid's private stack window */
+    /* Per-tid private stacks (R1.1): the top comes from the registered model,
+     * never a hand-maintained table that can drift from kernel/user.c. */
+    for (int t = 0; t < NTHREADS; t++)
+    { /* bound: NTHREADS */
+        u_sp[t] = (uint64_t)vm_ustack_top(t);
+    }
     pagetable_init();
     uintptr_t root = (uintptr_t)root_pt_t[0];
     uint64_t satp = (8UL << 60) | ((root >> 12) & 0xFFFFFFFFFFFUL);

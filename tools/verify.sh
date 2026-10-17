@@ -160,6 +160,9 @@ run_test test_ipc_integration bash -c "gcc -O2 $SHIPINC -o /tmp/test_ipc_integra
 run_test test_qube_destroy_auth bash -c "gcc -O2 $SHIPINC -o /tmp/test_qube_destroy_auth tests/test_qube_destroy_auth.c 2>&1 && /tmp/test_qube_destroy_auth"
 run_test test_blk_hal bash -c "gcc -O2 $SHIPINC -o /tmp/test_blk_hal tests/test_blk_hal.c 2>&1 && /tmp/test_blk_hal"
 run_test test_console_gui_layout bash -c "gcc -O2 $SHIPINC -o /tmp/test_console_gui_layout tests/test_console_gui_layout.c 2>&1 && /tmp/test_console_gui_layout"
+# R1.1 private per-thread stacks: host model for kernel/stack_layout.h
+# (register/top/lo/hi bounds + pairwise-disjoint layout inside UBASE_STACK).
+run_test test_stack_isolation bash -c "clang -Wall -Wextra -Werror -o /tmp/test_stack_isolation tests/test_stack_isolation.c 2>&1 && /tmp/test_stack_isolation"
 # Delete the kernel artifact before building so a failed `make -C kernel` cannot
 # be masked by a stale ELF from an earlier successful run: with no ELF, §1g's
 # linker/rodata gates SKIP and §4 (QEMU) refuses to boot a binary this run never
@@ -364,8 +367,16 @@ if [ -f kernel/build/moonlight.elf ]; then
     # (rather than a fixed sleep) exits as soon as boot reaches steady
     # state, so the common path stays fast while a loaded host gets real
     # headroom instead of flaking on an arbitrary 4s line.
+    # Wait for the R1.1 cross-thread probe's terminal event — the kernel fault
+    # ("[fault] tcb=1 ...") when isolation holds, or the userspace success
+    # marker when it does not — or a bounded ceiling. Polling the probe (not
+    # the earlier "[ipc] send tcb=1 -> 4") avoids killing QEMU in the window
+    # between that IPC marker and the trap, when the fault may not be logged
+    # yet. A boot that never reaches the probe falls through to the ceiling and
+    # then fails the markers below.
     for _ in $(seq 1 40); do
-      if grep -qF "[ipc] send tcb=1 -> 4" /tmp/v2_qemu.log 2>/dev/null; then break; fi
+      if grep -qF "[fault] tcb=1 cause=" /tmp/v2_qemu.log 2>/dev/null; then break; fi
+      if grep -qF "XREAD: tid=1 read tid=0 stack" /tmp/v2_qemu.log 2>/dev/null; then break; fi
       if ! kill -0 $QPID 2>/dev/null; then break; fi
       sleep 0.5
     done
@@ -463,6 +474,22 @@ if [ -f kernel/build/moonlight.elf ]; then
       echo "v2 smoke: cryptblk known-dead (pinned absent — see docs/PRODUCTION_READINESS.md S10)"
     fi
     echo "$V2LOG" | grep -qxF "[ipc] send tcb=1 -> 4" && echo "v2 smoke: shell->tty live IPC" || { echo "v2 smoke: FAIL (no live IPC)"; QEMU_FAIL=1; }
+    # R1.1 private per-thread stacks. Three-way pin:
+    #   (1) the boot check pins tid 0's window at the region base, so the
+    #       probe target below is really another thread's stack (not
+    #       unmapped-everywhere memory, which would fault vacuously);
+    #   (2) tid 1's cross-read of that VA MUST fault (kernel parks tid 1 and
+    #       logs "[fault] tcb=1 ...") — proof the hardware walk has no leaf;
+    #   (3) the userspace success marker MUST be absent — if it appears, tid 0's
+    #       stack was reachable from tid 1 and isolation regressed.
+    echo "$V2LOG" | grep -qxF "XREAD: tid=0 stack base ok" && echo "v2 smoke: R1.1 tid0 stack base" || { echo "v2 smoke: FAIL (tid0 stack not at region base; probe would be vacuous)"; QEMU_FAIL=1; }
+    echo "$V2LOG" | grep -qF "[fault] tcb=1 cause=" && echo "v2 smoke: R1.1 cross-thread read faulted" || { echo "v2 smoke: FAIL (no cross-thread fault; per-thread stacks not enforced)"; QEMU_FAIL=1; }
+    if echo "$V2LOG" | grep -qxF "XREAD: tid=1 read tid=0 stack"; then
+      echo "v2 smoke: FAIL (tid1 read tid0 stack — per-thread stacks NOT isolated)"
+      QEMU_FAIL=1
+    else
+      echo "v2 smoke: R1.1 cross-thread read absent"
+    fi
     if [ "$QEMU_FAIL" = "0" ]; then
       QEMU_STATUS="PASS"
     else
