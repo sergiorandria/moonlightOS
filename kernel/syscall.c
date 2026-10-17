@@ -53,8 +53,8 @@ void u_copy_out(uintptr_t ud, const uint64_t *ks, unsigned long n)
 void u_copy_out_to(unsigned long tid, uintptr_t ud, const uint64_t *ks, unsigned long n)
 {
     uint64_t saved_satp, saved_sstatus;
-    if (tid >= (unsigned long)NTHREADS)
-        return;
+    if (tid >= (unsigned long)NTHREADS || threads[tid].vspace_root_ppn == 0)
+        return; /* fail closed: a zero satp would write to physical `ud` */
     asm volatile("csrr %0, sstatus" : "=r"(saved_sstatus));
     asm volatile("csrc sstatus, %0" ::"r"(1UL << 1) : "memory"); /* SIE off */
     asm volatile("csrr %0, satp" : "=r"(saved_satp));
