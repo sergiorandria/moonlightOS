@@ -12,13 +12,15 @@ begin
    delivers stored bytes, and every C-bounded frame/qube configuration is
    spec-bounded. All functions total and executable. Zero axioms.
    Model notes (binding ledger, Task 4 review):
-   - IRQ source is DATA 1..8: the NIC is found by scanning 8 transports
-     (kernel/kboot.c scan, net_find ranges j < 8); transport-0/IRQ-1
+   - IRQ source is DATA 1..8: the kernel scans 8 transports to DISCOVER the
+     NIC index (kernel/device.c scan); the userspace net_find then confirms
+     the one page vm_wire_device_leaves mapped (R1.2). transport-0/IRQ-1
      hardcoding is false, so irq is irq_of_index ti with ti < 8 and the
      only claim is irq_of_index_valid. No lemma states irq = 1.
-   - Net MMIO reach is 8 pages: mmio_page_ok p = (p < 8), and the U-leaf
-     exists only for tid 6 (mmio_allowed tid = (tid = 6)), preserving the
-     tid-6-only isolation.
+   - Net MMIO reach is ONE page: mmio_page_ok p = (p = 0) (the single
+     discovered transport at leaf slot 0), and the U-leaf exists only for
+     tid 6 (mmio_allowed tid = (tid = 6)), preserving the tid-6-only
+     isolation.
    - qsnd is kernel-stamped (RECV returns sender tid in a1 and sender qube
      in a2; U-mode cannot forge it). stamp_ok ties the tid to its label;
      net_step additionally requires the firewall qube, so a spoofed or
@@ -491,18 +493,25 @@ lemma irq_scan_ex:
   "valid_irq (irq_of_index 4)"
   by eval
 
-(* ---- Net MMIO reach is 8 pages, tid 6 only ---- *)
+(* ---- Net MMIO reach is ONE page (the discovered transport), tid 6 only ----
+   R1.2: vm_wire_device_leaves maps exactly the page named by the index the
+   kernel discovered for net at slot 0 of tid 6's leaf; no other slot is
+   valid, so the driver's old 8-page scan is gone. *)
 
 definition mmio_page_ok :: "nat \<Rightarrow> bool" where
-  "mmio_page_ok p = (p < 8)"
+  "mmio_page_ok p = (p = 0)"
 
 lemma mmio_reach_exact:
-  "mmio_page_ok p = (p \<in> {0..<8})"
+  "mmio_page_ok p = (p = 0)"
   by (simp add: mmio_page_ok_def)
 
-(* The driver scan covers exactly the reachable pages. *)
-lemma mmio_scan_covers:
-  "j < 8 \<Longrightarrow> mmio_page_ok j"
+(* The leaf holds exactly the one mapped page, at slot 0. *)
+lemma mmio_single_page:
+  "mmio_page_ok 0"
+  by eval
+
+lemma mmio_page_bad:
+  "\<not> mmio_page_ok 1"
   by (simp add: mmio_page_ok_def)
 
 (* The transport U-leaf exists only in tid 6's table. *)
@@ -520,10 +529,6 @@ lemma demo_mmio_tid6:
 lemma demo_mmio_tid5:
   "\<not> mmio_allowed 5"
   by eval
-
-lemma mmio_page_bad:
-  "\<not> mmio_page_ok 8"
-  by (simp add: mmio_page_ok_def)
 
 (* ---- Mutants: every invariant can fail ---- *)
 

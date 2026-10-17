@@ -1164,61 +1164,88 @@ lemma pci_invariants_nontrivial:
    (\<exists>off. pci_bus0_window \<le> off)"
   using pci_mutant_miss_bad pci_mutant_big_bad pci_mutant_bus1_bad by blast
 
-(* ---- RNG-scan bounds (vault virtio-rng: rng_scan.h + kboot tid-8 leaf) ----
-   The vault ELF scans the 8 virtio-mmio transports (VIRTIO_NTRANSPORTS 8):
-   rng_scan n is the covered prefix (capped at 8, so index 8 is the OOB
-   sentinel, never a transport). The transport U-leaf exists ONLY in tid
-   8's tables (l1_t[8][5], boot-asserted "RNGMMIO: tid=8 only"): rng_leaf
-   pins the owner, and the tid-6 mutant pin rejects the NET alias.
+(* ---- R1.2 per-device MMIO bounds (all five live virtio owners) ----
+   After R1.2 each live virtio owner maps EXACTLY ONE transport page: the
+   page named by the index the kernel discovered at boot (dev_leaf_pa), so
+   the five discovered indices must be pairwise distinct
+   (dev_leaf_indices_distinct). Equal indices are the R1.2 defect - two
+   owners then share one device page. The C mirror is kernel/dev_leaves.h
+   (dev_leaf_page_pa + dev_leaf_indices_distinct), consumed by kernel/vm.c
+   and tests/test_dev_leaves.c. Zero axioms. *)
+
+definition virtio0_base :: nat where
+  "virtio0_base = 0x10001000"
+
+(* The kernel scans VIRTIO_NTRANSPORTS transports; index 8 is off the end. *)
+definition dev_transports :: nat where
+  "dev_transports = 8"
+
+(* "no transport discovered" sentinel (kernel DEV_LEAF_ABSENT). *)
+definition dev_absent :: nat where
+  "dev_absent = 0xFFFFFFFF"
+
+(* The one transport page a discovered index names: base + i*0x1000, or 0
+   (no page) when the index names no transport. *)
+definition dev_leaf_pa :: "nat \<Rightarrow> nat" where
+  "dev_leaf_pa i = (if i < dev_transports then virtio0_base + i * 0x1000 else 0)"
+
+(* The whole-window R1.2 invariant: at most five owners, every present index
+   names a real transport, and present indices are pairwise distinct. Absent
+   owners (dev_absent) are skipped - they hold no page. *)
+definition dev_index_ok :: "nat \<Rightarrow> bool" where
+  "dev_index_ok i = (i = dev_absent \<or> i < dev_transports)"
+
+definition dev_leaf_indices_distinct :: "nat list \<Rightarrow> bool" where
+  "dev_leaf_indices_distinct xs =
+     (length xs \<le> 5 \<and>
+      list_all dev_index_ok xs \<and>
+      distinct (filter (\<lambda>i. i \<noteq> dev_absent) xs))"
+
+(* The isolation R1.2 buys: distinct in-range indices map DIFFERENT pages. *)
+lemma dev_leaf_pa_injective:
+  assumes "i < dev_transports" and "j < dev_transports" and "i \<noteq> j"
+  shows "dev_leaf_pa i \<noteq> dev_leaf_pa j"
+  using assms unfolding dev_leaf_pa_def dev_transports_def by simp
+
+lemma dev_leaf_pa_absent: "dev_leaf_pa dev_absent = 0"
+  unfolding dev_leaf_pa_def dev_absent_def dev_transports_def by simp
+
+lemma dev_leaf_pa_oob: "dev_leaf_pa dev_transports = 0"
+  unfolding dev_leaf_pa_def dev_transports_def by simp
+
+lemma dev_leaf_distinct_ok:
+  "dev_leaf_indices_distinct [7, 6, 5, 4, 3]"
+  unfolding dev_leaf_indices_distinct_def dev_index_ok_def dev_absent_def dev_transports_def by simp
+
+(* The R1.2 mutant: two owners naming the same index is rejected. *)
+lemma dev_leaf_distinct_alias_rejected:
+  "\<not> dev_leaf_indices_distinct [7, 6, 5, 4, 5]"
+  unfolding dev_leaf_indices_distinct_def dev_index_ok_def dev_absent_def dev_transports_def by simp
+
+lemma dev_leaf_distinct_oob_rejected:
+  "\<not> dev_leaf_indices_distinct [0, 1, 2, 3, dev_transports]"
+  unfolding dev_leaf_indices_distinct_def dev_index_ok_def dev_absent_def dev_transports_def by simp
+
+lemma dev_leaf_distinct_absent_ok:
+  "dev_leaf_indices_distinct [dev_absent, dev_absent, 2, 3, 4]"
+  unfolding dev_leaf_indices_distinct_def dev_index_ok_def dev_absent_def dev_transports_def by simp
+
+(* ---- GUI input windows (gui virtio-kbd/mouse) ----
+   R1.2 covers the gui pair too: kbd and mouse each map exactly one page in
+   their OWN window (KBD_MMIO_UVA / MOUSE_MMIO_UVA, l1_t[10][9] and
+   l1_t[10][10]) instead of an 8-page scan, so the two windows are simply
+   two more entries of the distinctness vector above (the discovery takes
+   the first dev-18 as mouse and the second as kbd, cmdline order).
    Zero axioms. *)
 
-definition rng_scan :: "nat \<Rightarrow> nat" where
-  "rng_scan n = (if n \<le> 8 then n else 8)"
-
-definition rng_leaf :: "nat \<Rightarrow> bool" where
-  "rng_leaf t = (t = 8)"
-
-lemma rng_mmio_covers: "rng_scan 8 = 8"
-  by (simp add: rng_scan_def)
-lemma rng_tid8_only: "rng_leaf t \<Longrightarrow> t = 8"
-  by (simp add: rng_leaf_def)
-lemma rng_mutant_leak_rejected: "rng_leaf 6 = False"
-  by (simp add: rng_leaf_def)
-
-(* ---- Input-transport scan bounds (gui virtio-kbd/mouse: v2_main.c
-   KBD/MOUSE_MMIO_UVA + kboot tid-10 leaves + dev-18 discovery) ----
-   The gui ELF probes the 8 virtio-mmio transports (VIRTIO_NTRANSPORTS
-   8): input_scan n is the covered prefix (capped at 8, so index 8 is
-   the OOB sentinel, never a transport). Both U-leaves exist ONLY in
-   tid 10's tables (l1_t[10][9] kbd, l1_t[10][10] mouse, boot-asserted
-   "GUIMMIO: tid=10 only"): input_leaf pins the owner, and the tid-9
-   mutant pin rejects the BLK-neighbor alias. Discovery takes the
-   first dev-18 as mouse and the second as kbd (cmdline order).
-   Zero axioms. *)
-
-definition input_scan :: "nat \<Rightarrow> nat" where
-  "input_scan n = (if n \<le> 8 then n else 8)"
-
-definition input_leaf :: "nat \<Rightarrow> bool" where
-  "input_leaf t = (t = 10)"
-
-lemma input_mmio_covers: "input_scan 8 = 8"
-  by (simp add: input_scan_def)
-lemma input_tid10_only: "input_leaf t \<Longrightarrow> t = 10"
-  by (simp add: input_leaf_def)
-lemma input_mutant_leak_rejected: "input_leaf 9 = False"
-  by (simp add: input_leaf_def)
-
-(* Falsifiability: the new invariants can fail (a foreign bit is not
-   the kbd bit; a non-gui thread does not own the input leaf). *)
-lemma input_invariants_nontrivial:
-  "(\<exists>b. b \<noteq> kbd_irq_bit) \<and> (\<exists>t. \<not> input_leaf t)"
-proof -
-  have w1: "mouse_irq_bit \<noteq> kbd_irq_bit"
-    by (simp add: kbd_irq_bit_def mouse_irq_bit_def)
-  have w2: "\<not> input_leaf 9"
-    by (simp add: input_leaf_def)
-  from w1 w2 show ?thesis by blast
-qed
+(* Falsifiability: the R1.2 invariant is neither vacuous nor always-false -
+   a distinct vector holds, the equal-index mutant does not; and the kbd /
+   mouse IRQ bits remain distinct. *)
+lemma dev_leaf_invariants_nontrivial:
+  "dev_leaf_indices_distinct [7, 6, 5, 4, 3] \<and>
+   \<not> dev_leaf_indices_distinct [7, 6, 5, 4, 5] \<and>
+   mouse_irq_bit \<noteq> kbd_irq_bit"
+  using dev_leaf_distinct_ok dev_leaf_distinct_alias_rejected
+        mouse_irq_bit_def kbd_irq_bit_def by simp
 
 end
