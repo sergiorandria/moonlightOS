@@ -41,6 +41,31 @@ void u_copy_out(uintptr_t ud, const uint64_t *ks, unsigned long n)
     sum_off();
 }
 
+/* Cross-VSpace variant of u_copy_out: write `n` words into thread `tid`'s
+ * buffer `ud` while the CALLER's address space is active. The direct IPC
+ * handoff delivers into the RECEIVER's buffer, which after R1.1 lives in the
+ * receiver's PRIVATE stack — a VA the sender's page table does not map. Copy
+ * under the receiver's satp, then restore. Safe because every VSpace maps the
+ * kernel image + trap stack through the same l1_t[t][1] -> l0_k (so S-mode
+ * keeps executing across the switch); SIE is masked so no trap can reschedule
+ * with a satp that disagrees with `cur`. Mirrors seL4's switch-to-receiver
+ * IPC copy; fail-closed on a bad tid (no write). */
+void u_copy_out_to(unsigned long tid, uintptr_t ud, const uint64_t *ks, unsigned long n)
+{
+    uint64_t saved_satp, saved_sstatus;
+    if (tid >= (unsigned long)NTHREADS)
+        return;
+    asm volatile("csrr %0, sstatus" : "=r"(saved_sstatus));
+    asm volatile("csrc sstatus, %0" ::"r"(1UL << 1) : "memory"); /* SIE off */
+    asm volatile("csrr %0, satp" : "=r"(saved_satp));
+    asm volatile("csrw satp, %0" ::"r"(threads[tid].vspace_root_ppn) : "memory");
+    asm volatile("sfence.vma" ::: "memory");
+    u_copy_out(ud, ks, n);
+    asm volatile("csrw satp, %0" ::"r"(saved_satp) : "memory");
+    asm volatile("sfence.vma" ::: "memory");
+    asm volatile("csrw sstatus, %0" ::"r"(saved_sstatus) : "memory");
+}
+
 /* QX grant check: does tid hold any valid cap carrying V2_RIGHT_QX?
  * Bounded scan of the thread's own cap table; fail-closed (bad tid = 0). */
 int qube_has_qx(unsigned long tid)
@@ -248,12 +273,14 @@ void s_trap_handler(uint64_t cause, uctx_t *ctx)
         kputs(" cause=");
         sbi_putchar('0' + (char)(code & 0xF));
         kputs(" epc=");
-        for (int b = 60; b >= 0; b -= 4) {
+        for (int b = 60; b >= 0; b -= 4)
+        {
             uint8_t d = (threads[cur].sepc >> b) & 0xF;
             sbi_putchar(d < 10 ? '0' + d : 'a' + d - 10);
         }
         kputs(" addr=");
-        for (int b = 60; b >= 0; b -= 4) {
+        for (int b = 60; b >= 0; b -= 4)
+        {
             uint8_t d = (fva >> b) & 0xF;
             sbi_putchar(d < 10 ? '0' + d : 'a' + d - 10);
         }

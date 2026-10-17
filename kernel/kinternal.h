@@ -241,6 +241,7 @@ __attribute__((noreturn)) void u_enter(uctx_t *ctx); /* trap.S */
 /* ---- Syscalls (syscall.c) ---- */
 void u_copy_in(uint64_t *kd, uintptr_t us, unsigned long len);
 void u_copy_out(uintptr_t ud, const uint64_t *ks, unsigned long n);
+void u_copy_out_to(unsigned long tid, uintptr_t ud, const uint64_t *ks, unsigned long n);
 int qube_has_qx(unsigned long tid);
 void v2_pte_sync(unsigned long t);
 uint64_t v2_satp_of(unsigned long t);

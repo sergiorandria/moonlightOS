@@ -64,7 +64,7 @@ void sys_asend(void)
         unsigned long cap = (unsigned long)threads[r].ipc_cap;
         unsigned long nw = ln < cap ? ln : cap;
         unsigned long ovf = ln > cap ? 1 : 0;
-        u_copy_out(threads[r].ipc_ptr, kb, nw);
+        u_copy_out_to(r, threads[r].ipc_ptr, kb, nw);
         threads[r].regs[10] = (uint64_t)nw;
         threads[r].regs[11] = (uint64_t)cur; /* kernel-stamped */
         threads[r].regs[12] = (uint64_t)qube_of[cur];
