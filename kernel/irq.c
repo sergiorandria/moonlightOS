@@ -1,4 +1,11 @@
-/* kernel/irq.c - PLIC enable + IRQ route table. No device logic.
+/* kernel/irq.c - PLIC enable/disable + IRQ route table. No device logic.
+ *
+ * Teardown revocation (R1.3): a destroyed tid must keep no IRQ authority, so
+ * this TU owns both the route table (irq_bind/irq_unbind/irq_lookup/
+ * irq_release_tid) and the PLIC enable bits (irq_plic_enable/
+ * irq_plic_disable). QDESTROY calls irq_release_tid(t) per dying tid; the
+ * enable bits are also mirrored in a host-visible shadow so the host tests
+ * drive the real bit math (there is ONE enable model, see irq_enable_shadow).
  *
  * Upstream refs:
  * - RISC-V Privileged Spec Ch.4 (sie: SSIE=bit1, STIE=bit5, SEIE=bit9).
@@ -51,6 +58,14 @@ static inline void irq_fence_on(void)
 
 static irq_route_t irq_routes[IRQ_ROUTES_MAX];
 
+/* R1.3 host-visible PLIC enable shadow: the SINGLE enable model. irq_plic_enable
+ * and irq_plic_disable both update it, and on the target the MMIO RMW writes
+ * this word (not a fresh MMIO read), so the host tests observe exactly the
+ * state the hardware gets — a second, drifting model cannot appear.
+ * irq_enable_word/irq_enable_bit stay the single source for the bit position.
+ * One 32-bit word per 32 PLIC sources; zeroed by irq_init (and by start.S). */
+static uint32_t irq_enable_shadow[PLIC_MAX_IRQ / 32u];
+
 /* Host-testable PLIC helpers (also used by the target MMIO path). */
 int irq_is_valid_source(uint32_t irq)
 {
@@ -89,6 +104,10 @@ void irq_init(void)
         irq_routes[i].tid = 0;
         irq_routes[i].kind = IRQ_KIND_NONE;
         irq_routes[i].bits = 0;
+    }
+    for (i = 0; i < (int)(PLIC_MAX_IRQ / 32u); i++)
+    { /* bound: PLIC_MAX_IRQ/32 words (2) */
+        irq_enable_shadow[i] = 0;
     }
 }
 
@@ -144,6 +163,59 @@ int irq_lookup(uint32_t irq, uint8_t *tid, uint8_t *kind, uint64_t *bits)
     return 0;
 }
 
+/* R1.3: drop the route for `irq` only when its owner is `tid`. Fail closed
+ * (non-zero, no change) on an invalid irq, an invalid tid, an empty slot, or a
+ * route owned by a DIFFERENT tid (never steal another tid's route). */
+int irq_unbind(uint32_t irq, int tid)
+{
+    int i;
+    if (!irq_is_valid_source(irq))
+        return -1;
+    if (tid < 0 || tid >= NTHREADS)
+        return -1;
+    for (i = 0; i < IRQ_ROUTES_MAX; i++)
+    { /* bound: IRQ_ROUTES_MAX */
+        if (irq_routes[i].irq == irq)
+        {
+            if (irq_routes[i].tid != (uint8_t)tid)
+                return -1; /* another tid's route: never steal it */
+            irq_routes[i].irq = VIRTIO_IRQ_NOT_FOUND;
+            irq_routes[i].tid = 0;
+            irq_routes[i].kind = IRQ_KIND_NONE;
+            irq_routes[i].bits = 0;
+            return 0;
+        }
+    }
+    return -1; /* empty slot: nothing bound */
+}
+
+/* R2 composition: one bounded scan of the route table that releases every
+ * route a tid owns — irq_unbind (so irq_lookup can no longer wake it) plus
+ * irq_plic_disable (so the line stops delivering). QDESTROY cannot scan the
+ * private table itself, so the composition lives here with the primitives.
+ * Returns the number of routes released (0 for an invalid tid / no routes). */
+int irq_release_tid(int tid)
+{
+    int i;
+    int n = 0;
+    if (tid < 0 || tid >= NTHREADS)
+        return 0;
+    for (i = 0; i < IRQ_ROUTES_MAX; i++)
+    { /* bound: IRQ_ROUTES_MAX */
+        uint32_t irq = irq_routes[i].irq;
+        if (irq == VIRTIO_IRQ_NOT_FOUND)
+            continue;
+        if (irq_routes[i].tid != (uint8_t)tid)
+            continue;
+        if (irq_unbind(irq, tid) == 0)
+        {
+            (void)irq_plic_disable(irq);
+            n++;
+        }
+    }
+    return n;
+}
+
 #ifdef __riscv
 /* MMIO single swap point. Stock: integer-derived pointer (QEMU virt PLIC
  * is identity-mapped for S-mode). Purecap TODO: replace the casts below
@@ -162,39 +234,72 @@ static inline volatile uint32_t *irq_plic_reg(uintptr_t addr)
 }
 #endif
 
+#if defined(__riscv)
+/* Write one enable word to BOTH hart-0 PLIC contexts (M + S), mirroring
+ * irq_plic_enable. The value is the R1.3 shadow, so hardware and the
+ * host-observable model share one source and cannot diverge. */
+static void irq_plic_store_enable(uint32_t word, uint32_t val)
+{
+    volatile uint32_t *en_m = irq_plic_reg((uintptr_t)PLIC_ENABLE_M + (uintptr_t)word * 4u);
+    volatile uint32_t *en_s = irq_plic_reg((uintptr_t)PLIC_ENABLE_S + (uintptr_t)word * 4u);
+    *en_m = val;
+    *en_s = val;
+}
+#endif
+
+int irq_plic_is_enabled(uint32_t irq)
+{
+    if (!irq_is_valid_source(irq))
+        return 0;
+    return (irq_enable_shadow[irq_enable_word(irq)] & irq_enable_bit(irq)) != 0;
+}
+
 void irq_plic_enable(uint32_t irq)
 {
-#if defined(__riscv)
-    volatile uint32_t *prio;
-    volatile uint32_t *en_m;
-    volatile uint32_t *en_s;
-    volatile uint32_t *th_m;
-    volatile uint32_t *th_s;
     uint32_t w;
     uint32_t b;
-    uint32_t v;
     if (!irq_is_valid_source(irq))
         return;
     w = irq_enable_word(irq);
     b = irq_enable_bit(irq);
-    /* Boot-only: called from device_init before SIE is enabled (single
-     * hart). The |= RMW is safe there; SMP configuration needs a lock. */
-    prio = irq_plic_reg((uintptr_t)PLIC_BASE + (uintptr_t)4u * (uintptr_t)irq);
-    en_m = irq_plic_reg((uintptr_t)PLIC_ENABLE_M + (uintptr_t)w * 4u);
-    en_s = irq_plic_reg((uintptr_t)PLIC_ENABLE_S + (uintptr_t)w * 4u);
-    th_m = irq_plic_reg((uintptr_t)PLIC_THRESH_M);
-    th_s = irq_plic_reg((uintptr_t)PLIC_THRESH_S);
-    *prio = 1;
-    v = *en_m;
-    *en_m = v | b;
-    v = *en_s;
-    *en_s = v | b;
-    *th_m = 0;
-    *th_s = 0;
-    asm volatile("fence iorw,iorw" ::: "memory"); /* order MMIO before SIE on */
-#else
-    (void)irq;
+    irq_enable_shadow[w] |= b; /* single enable model (host-visible) */
+#if defined(__riscv)
+    {
+        volatile uint32_t *prio;
+        volatile uint32_t *th_m;
+        volatile uint32_t *th_s;
+        /* Boot-only: called from device_init before SIE is enabled (single
+         * hart). irq_plic_disable writes the same word from the QDESTROY trap
+         * path (SIE already clear on trap entry); SMP configuration would
+         * need a lock around the shadow RMW. */
+        prio = irq_plic_reg((uintptr_t)PLIC_BASE + (uintptr_t)4u * (uintptr_t)irq);
+        th_m = irq_plic_reg((uintptr_t)PLIC_THRESH_M);
+        th_s = irq_plic_reg((uintptr_t)PLIC_THRESH_S);
+        *prio = 1;
+        irq_plic_store_enable(w, irq_enable_shadow[w]);
+        *th_m = 0;
+        *th_s = 0;
+        asm volatile("fence iorw,iorw" ::: "memory"); /* order MMIO before SIE on */
+    }
 #endif
+}
+
+/* R1.3: clear irq's PLIC enable bit in both hart-0 contexts. Fail closed on an
+ * invalid irq (returns -1, no state change); 0 on success. */
+int irq_plic_disable(uint32_t irq)
+{
+    uint32_t w;
+    uint32_t b;
+    if (!irq_is_valid_source(irq))
+        return -1;
+    w = irq_enable_word(irq);
+    b = irq_enable_bit(irq);
+    irq_enable_shadow[w] &= ~b; /* single enable model (host-visible) */
+#if defined(__riscv)
+    irq_plic_store_enable(w, irq_enable_shadow[w]);
+    asm volatile("fence iorw,iorw" ::: "memory");
+#endif
+    return 0;
 }
 
 #ifdef __riscv /* target-only: PLIC MMIO + thread table (host test covers the route table above) */
@@ -205,8 +310,9 @@ void irq_plic_enable(uint32_t irq)
  * irq_lookup, never from hardcoded thread indices. No device logic here
  * (kernel.h irq.c contract).
  *
- * Single-hart assumption: route writes happen at boot (device_init, SIE
- * off); trap reads are race-free while sstatus.SIE is clear on entry.
+ * Single-hart assumption: route writes happen at boot (device_init, SIE off)
+ * and in the QDESTROY teardown path (irq_release_tid, also SIE clear on trap
+ * entry); trap reads are race-free while sstatus.SIE is clear.
  * SMP needs atomics/locks around threads[].notify/state. */
 void irq_trap(void)
 {

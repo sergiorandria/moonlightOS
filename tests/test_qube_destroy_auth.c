@@ -1,11 +1,20 @@
-/* tests/test_qube_destroy_auth.c - QDESTROY caller authority (C1).
- * Cross-qube destroy without membership or QX must fail closed; the
- * owner (same-qube member, or any QX holder) still succeeds. */
+/* tests/test_qube_destroy_auth.c - QDESTROY caller authority (C1) and the
+ * R1.3 teardown revocation (a destroyed tid keeps no IRQ route, no enabled
+ * PLIC bit, no device leaves).
+ *
+ * Host-only: syscall_qube.c and irq.c both host-compile (irq.c's MMIO/trap
+ * paths are __riscv-guarded, test_irq.c precedent), so the QDESTROY path here
+ * drives the REAL route/PLIC code. vm.c does not host-compile (CSR
+ * intrinsics), so vm_clear_device_leaves is stubbed and its invocation is
+ * asserted; the device-leaf policy itself is covered by dev_leaves.h's
+ * pure helper (tests/test_dev_leaves.c). */
 #include <stdint.h>
 #include <stdio.h>
 
 #include "../kernel/kinternal.h"
 #include "../kernel/syscall_qube.c"
+#include "../kernel/irq.c"
+#include "../kernel/dev_leaves.h"
 
 #define CHECK(c)                                                                                                       \
     do                                                                                                                 \
@@ -50,6 +59,17 @@ void v2_pte_sync(unsigned long t)
 }
 void v2_sfence_all(void)
 {
+}
+/* R1.3 device-leaf revocation: vm.c does not host-compile, so record every
+ * call and assert it happened once per dying tid. The leaf-set policy it
+ * consumes is dev_leaves.h's pure helper (tests/test_dev_leaves.c). */
+static int vm_clear_calls[NTHREADS];
+static int vm_clear_total;
+void vm_clear_device_leaves(int tid)
+{
+    if (tid >= 0 && tid < NTHREADS)
+        vm_clear_calls[tid]++;
+    vm_clear_total++;
 }
 int initrd_lookup(uint32_t idx, const uint8_t **out_ptr, uint32_t *out_size)
 {
@@ -115,25 +135,68 @@ static void reset_state(void)
 
 int main(void)
 {
+    uint8_t tid = 0, kind = 0;
+    uint64_t bits = 0;
+
     /* Attacker in qube 3, no caps, destroys qube 2 -> must fail closed. */
     reset_state();
+    irq_init();
+    for (int t = 0; t < NTHREADS; t++)
+        vm_clear_calls[t] = 0;
+    vm_clear_total = 0;
     qube_of[1] = 2;
     threads[1].state = T_RUNNABLE;
     qube_of[2] = 3;
     threads[2].state = T_RUNNABLE;
     cur = 2;
+    /* The victim owns an IRQ route + an enabled PLIC line. */
+    CHECK(irq_bind(5, 1, IRQ_KIND_NET, NET_IRQ_BIT) == 0);
+    irq_plic_enable(5);
     CHECK(syscall_qube_invoke(V2_INV_QDESTROY, 2, 0, 0) == V2_ERR_INVALID);
     CHECK(threads[1].state == T_RUNNABLE); /* victim untouched */
+    /* Fail closed: a rejected destroy revokes NOTHING. */
+    CHECK(irq_lookup(5, &tid, &kind, &bits));
+    CHECK(tid == 1 && kind == IRQ_KIND_NET && bits == NET_IRQ_BIT);
+    CHECK(irq_plic_is_enabled(5));
+    CHECK(vm_clear_calls[1] == 0);
 
     /* Owner (same-qube member) destroys own qube -> succeeds. */
     reset_state();
+    irq_init();
+    for (int t = 0; t < NTHREADS; t++)
+        vm_clear_calls[t] = 0;
+    vm_clear_total = 0;
     qube_of[1] = 2;
     threads[1].state = T_RUNNABLE;
     qube_of[2] = 2;
     threads[2].state = T_RUNNABLE;
     cur = 2;
+    /* Dying tid 1 owns a net route; dying tid 2 (the caller) owns an input
+     * route; both lines are PLIC-enabled. Survivor tid 3 (base qube 0) owns a
+     * route + line that teardown must leave alone. */
+    CHECK(irq_bind(5, 1, IRQ_KIND_NET, NET_IRQ_BIT) == 0);
+    CHECK(irq_bind(9, 2, IRQ_KIND_INPUT, KBD_IRQ_BIT) == 0);
+    CHECK(irq_bind(3, 3, IRQ_KIND_NET, NET_IRQ_BIT) == 0);
+    irq_plic_enable(5);
+    irq_plic_enable(9);
+    irq_plic_enable(3);
     CHECK(syscall_qube_invoke(V2_INV_QDESTROY, 2, 0, 0) == V2_OK);
     CHECK(threads[1].state == T_DEAD && threads[2].state == T_DEAD);
+    /* (a) each dying tid's route is unbound (irq_lookup finds none). */
+    CHECK(!irq_lookup(5, &tid, &kind, &bits));
+    CHECK(!irq_lookup(9, &tid, &kind, &bits));
+    /* (b) each dying tid's PLIC enable bit is clear. */
+    CHECK(!irq_plic_is_enabled(5));
+    CHECK(!irq_plic_is_enabled(9));
+    /* (c) device leaves are cleared, once per dying tid, and not for a
+     * surviving tid. */
+    CHECK(vm_clear_calls[1] == 1);
+    CHECK(vm_clear_calls[2] == 1);
+    CHECK(vm_clear_calls[3] == 0);
+    /* The survivor's route + line are untouched. */
+    CHECK(irq_lookup(3, &tid, &kind, &bits));
+    CHECK(tid == 3);
+    CHECK(irq_plic_is_enabled(3));
 
     /* QX holder in qube 3 destroys qube 2 -> succeeds. */
     reset_state();

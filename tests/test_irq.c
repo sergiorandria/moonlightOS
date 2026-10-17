@@ -68,6 +68,70 @@ int main(void)
     CHECK(SIE_MASK_SEIE == (1UL << 9));
     CHECK(SIE_MASK_STIE_SEIE == ((1UL << 5) | (1UL << 9)));
 
+    /* R1.3 teardown revocation: unbind a route and clear its PLIC enable.
+     * The R1 host-visible enable shadow is the SAME state the target MMIO
+     * path writes (kernel/irq.c), so these vectors drive the real code path,
+     * never a parallel model. */
+    irq_init();
+    CHECK(!irq_plic_is_enabled(1)); /* nothing enabled after irq_init */
+    irq_plic_enable(1);
+    CHECK(irq_plic_is_enabled(1));
+    /* Source 32 lives in the second enable word: irq_enable_word/bit stay the
+     * single source for the shadow position, and the words track independently. */
+    irq_plic_enable(32);
+    CHECK(irq_plic_is_enabled(32));
+    CHECK(!irq_plic_is_enabled(33));
+    CHECK(irq_plic_disable(32) == 0);
+    CHECK(!irq_plic_is_enabled(32));
+    CHECK(irq_plic_is_enabled(1)); /* disable is per-source, not per-word */
+    CHECK(irq_plic_disable(1) == 0);
+    CHECK(!irq_plic_is_enabled(1));
+    /* Fail closed on an invalid source: non-zero return, no state change. */
+    CHECK(irq_plic_disable(0) != 0);
+    CHECK(irq_plic_disable(VIRTIO_IRQ_NOT_FOUND) != 0);
+    CHECK(irq_plic_disable(PLIC_MAX_IRQ) != 0);
+    CHECK(!irq_plic_is_enabled(0));
+    CHECK(!irq_plic_is_enabled(VIRTIO_IRQ_NOT_FOUND));
+    CHECK(!irq_plic_is_enabled(PLIC_MAX_IRQ));
+
+    /* irq_unbind: fail closed on an empty slot, an invalid irq/tid, or a route
+     * owned by a DIFFERENT tid (never steal another tid's route); on success
+     * the slot returns to empty. */
+    irq_init();
+    CHECK(irq_unbind(1, T_NET) != 0); /* empty slot -> failure */
+    CHECK(irq_bind(1, T_NET, IRQ_KIND_NET, NET_IRQ_BIT) == 0);
+    CHECK(irq_unbind(1, T_GUI) != 0); /* owned by another tid -> no steal */
+    CHECK(irq_lookup(1, &tid, &kind, &bits)); /* route intact */
+    CHECK(tid == T_NET && kind == IRQ_KIND_NET && bits == NET_IRQ_BIT);
+    CHECK(irq_unbind(1, T_NET) == 0);
+    CHECK(!irq_lookup(1, &tid, &kind, &bits)); /* slot empty again */
+    CHECK(irq_unbind(1, T_NET) != 0);          /* already empty */
+    CHECK(irq_unbind(PLIC_MAX_IRQ, T_NET) != 0);
+    CHECK(irq_unbind(VIRTIO_IRQ_NOT_FOUND, T_NET) != 0);
+    CHECK(irq_unbind(1, -1) != 0);
+    CHECK(irq_unbind(1, NTHREADS) != 0);
+
+    /* irq_release_tid (R2 composition): release every route a tid owns and
+     * disable each line; another owner's route and line stay untouched. */
+    irq_init();
+    CHECK(irq_bind(1, T_GUI, IRQ_KIND_INPUT, KBD_IRQ_BIT) == 0);
+    CHECK(irq_bind(2, T_GUI, IRQ_KIND_INPUT, MOUSE_IRQ_BIT) == 0);
+    CHECK(irq_bind(3, T_NET, IRQ_KIND_NET, NET_IRQ_BIT) == 0);
+    irq_plic_enable(1);
+    irq_plic_enable(2);
+    irq_plic_enable(3);
+    CHECK(irq_release_tid(T_GUI) == 2); /* kbd + mouse: both of tid 10's routes */
+    CHECK(!irq_lookup(1, &tid, &kind, &bits));
+    CHECK(!irq_lookup(2, &tid, &kind, &bits));
+    CHECK(!irq_plic_is_enabled(1));
+    CHECK(!irq_plic_is_enabled(2));
+    CHECK(irq_lookup(3, &tid, &kind, &bits)); /* other owner intact */
+    CHECK(tid == T_NET);
+    CHECK(irq_plic_is_enabled(3));      /* other line intact */
+    CHECK(irq_release_tid(T_GUI) == 0); /* nothing left to release */
+    CHECK(irq_release_tid(-1) == 0);
+    CHECK(irq_release_tid(NTHREADS) == 0);
+
     puts("PASS: test_irq");
     return 0;
 }

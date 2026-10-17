@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "caps.h"
+#include "dev_leaves.h"
 #include "kinternal.h"
 #include "platform.h"
 
@@ -154,6 +155,27 @@ void pagetable_init(void)
  * is entered. pagetable_init() runs pre-MMU and pre-discovery, so it cannot
  * wire the virtio transport leaves (their contents depend on the discovered
  * indices); it wires only the fixed LFB/ECAM display leaves above. */
+
+/* ---- R1.3 device-leaf teardown ----
+ * vm_clear_device_leaves(t) removes tid t's device-leaf wiring: it zeroes
+ * exactly the l1 entries the catalog says t owns (dev_leaf_owned_windows(),
+ * the one home for the set - never a hardcoded index list) and fences, so a
+ * reused slot inherits no device window. QDESTROY calls it for each dying tid;
+ * the Task 1.6 fatal-fault path will call it too. */
+void vm_clear_device_leaves(int tid)
+{
+    unsigned char vpns[DEV_LEAVES_MAX];
+    int n;
+    int i;
+    if (tid < 0 || tid >= NTHREADS)
+        return;
+    n = dev_leaf_owned_windows(tid, vpns, DEV_LEAVES_MAX);
+    for (i = 0; i < n; i++)
+    { /* bound: DEV_LEAVES_MAX (vpn1 is < 256, inside the 512-entry l1) */
+        l1_t[tid][vpns[i]] = 0;
+    }
+    v2_sfence_all();
+}
 
 /* ---- Frame pool (bitmap, 1=free, 0=in-use) ----
  * Frame 0 stays kernel-reserved (its page tables live in kernel RAM, not

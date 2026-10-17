@@ -19,6 +19,11 @@
  * and dev_leaf_indices_distinct() are the SAME pure helpers the kernel TU
  * (dev_wire.c) consumes to build the leaves, so the host test drives the real
  * mapping + fill policy (including the aliasing mutant), never a parallel copy.
+ *
+ * Teardown (R1.3): dev_leaf_owned_windows() is the one home for "which l1
+ * rows does tid own". vm_clear_device_leaves() (kernel/vm.c) consumes it to
+ * zero exactly those rows on QDESTROY, so a reused slot inherits no device
+ * window and no index list is hardcoded in a second place.
  */
 #ifndef V2_DEV_LEAVES_H
 #define V2_DEV_LEAVES_H
@@ -124,6 +129,28 @@ static const dev_leaf_desc_t v2_dev_leaves[DEV_LEAVES_MAX] = {
     {DEV_LEAF_UNOWNED, 0, 0, VIRTIO_DEV_FS},
     {DEV_LEAF_UNOWNED, 0, 0, 0}, /* USB xHCI: USB_XHCI_PHYS_RESERVED */
 };
+
+/* The l1 indices of the device windows tid owns, written to out[] (at most
+ * max entries). Returns how many were written, or 0 for a tid with no device
+ * window / a bad tid / a NULL out / max <= 0. Pure catalog scan: the single
+ * home for the owned set, consumed by vm_clear_device_leaves() on teardown so
+ * the clearing site never hardcodes an index list. */
+static inline int dev_leaf_owned_windows(int tid, unsigned char *out, int max)
+{
+    int i, n = 0;
+    if (!out || tid < 0 || tid > (int)T_GUI || max <= 0)
+        return 0;
+    for (i = 0; i < DEV_LEAVES_MAX; i++)
+    { /* bound: DEV_LEAVES_MAX */
+        const dev_leaf_desc_t *d = &v2_dev_leaves[i];
+        if (d->owner != (uint8_t)tid || d->vpn1 == 0)
+            continue;
+        if (n >= max)
+            break;
+        out[n++] = d->vpn1;
+    }
+    return n;
+}
 
 static inline int v2_dev_leaf_mapped(const dev_leaf_desc_t *d)
 {

@@ -209,6 +209,10 @@ uint64_t rdtime(void);
 /* ---- VM helpers (kboot.c) ---- */
 void pagetable_init(void);
 void vm_wire_device_leaves(void); /* R1.2: after device_init, before U-mode */
+/* R1.3: drop tid's device-leaf wiring (zero the l1 rows v2_dev_leaves[]
+ * says it owns) and fence. QDESTROY calls it per dying tid; the Task 1.6
+ * fatal-fault path will call it too. */
+void vm_clear_device_leaves(int tid);
 /* Sv39 PTE builders (defined in vm.c; shared with dev_wire.c). */
 uint64_t pte_leaf(uint64_t paddr, uint64_t flags);
 uint64_t pte_table(uint64_t *tab);

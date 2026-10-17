@@ -8,6 +8,7 @@
 #include "caps.h"
 #include "elf.h"
 #include "initrd.h"
+#include "irq.h"
 #include "kinternal.h"
 #include "qube.h"
 
@@ -136,8 +137,11 @@ long syscall_qube_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
     case V2_INV_QDESTROY: {
         /* QDESTROY (a1=label, a2/a3 reserved=0): park every thread
          * in the qube, drop their queued IPC, revoke-drain their
-         * caps + clear hardware PTEs, reclaim unshared frames.
-         * Label 0 (base system) can never be destroyed. FAIL CLOSED.
+         * caps + clear hardware PTEs, reclaim unshared frames, and
+         * revoke their device authority (R1.3): unbind each dying
+         * tid's IRQ routes + disable their PLIC lines, and clear
+         * their device leaves. Label 0 (base system) can never be
+         * destroyed. FAIL CLOSED.
          * POLICY: destroy requires membership or admin capability.
          * The caller must run in the target qube, or hold any QX cap
          * (same gate as cross-qube IPC in sys_send). Without this, any
@@ -244,6 +248,12 @@ long syscall_qube_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
                 frame_teardown_owned((unsigned long)t, dying_frames[i]);
             for (int vpn = 0; vpn < V2_VPN_SLOTS; vpn++) /* bound: V2_VPN_SLOTS */
                 v2_pte_clear((unsigned long)t, (unsigned long)vpn);
+            /* R1.3 teardown revocation: a destroyed tid must keep no
+             * authority. Release every IRQ route it owns (unbind +
+             * PLIC disable) and drop its device-leaf wiring, so a
+             * reused slot cannot inherit the old route/PLIC/leaves. */
+            (void)irq_release_tid(t);
+            vm_clear_device_leaves(t);
             threads[t].state = T_DEAD;
             threads[t].wait_kind = V2_WK_NONE;
             threads[t].ipc_ptr = 0;

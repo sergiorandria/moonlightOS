@@ -112,6 +112,29 @@ static int test_fill_policy(void)
     return 0;
 }
 
+/* dev_leaf_owned_windows (R1.3): the exact set of l1 rows a tid owns, which
+ * vm_clear_device_leaves() zeroes on teardown. One home for "which device
+ * windows does tid own", so teardown clears real leaves and nothing else. */
+static int test_owned_windows(void)
+{
+    unsigned char w[DEV_LEAVES_MAX];
+    /* GUI (tid 10) owns its LFB/ECAM plus the kbd + mouse transports. */
+    CHECK(dev_leaf_owned_windows(T_GUI, w, DEV_LEAVES_MAX) == 4);
+    /* NET owns exactly one window (its discovered transport). */
+    CHECK(dev_leaf_owned_windows(T_NET, w, DEV_LEAVES_MAX) == 1);
+    CHECK(w[0] == 5);
+    /* A tid with no device window (mem_server, tid 2) owns none. */
+    CHECK(dev_leaf_owned_windows(T_MEM, w, DEV_LEAVES_MAX) == 0);
+    /* Fail closed: bad tid / NULL out / non-positive max own nothing. */
+    CHECK(dev_leaf_owned_windows(-1, w, DEV_LEAVES_MAX) == 0);
+    CHECK(dev_leaf_owned_windows(T_GUI + 1, w, DEV_LEAVES_MAX) == 0);
+    CHECK(dev_leaf_owned_windows(T_GUI, 0, DEV_LEAVES_MAX) == 0);
+    CHECK(dev_leaf_owned_windows(T_GUI, w, 0) == 0);
+    /* Bounded output: never writes past max. */
+    CHECK(dev_leaf_owned_windows(T_GUI, w, 2) == 2);
+    return 0;
+}
+
 static int test_catalog(void)
 {
     int i;
@@ -147,6 +170,8 @@ int main(void)
     if (test_fill_policy() != 0)
         return 1;
     if (test_distinctness() != 0)
+        return 1;
+    if (test_owned_windows() != 0)
         return 1;
     puts("PASS: test_dev_leaves");
     return 0;

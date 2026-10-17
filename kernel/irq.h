@@ -6,7 +6,14 @@
  * (IRQ_KIND_STUB) complete the IRQ without waking anyone — reserved
  * for devices that exist on the bus before a driver thread exists.
  *
- * Host-testable: table ops have no MMIO. irq_plic_* is target-only.
+ * Teardown revocation (R1.3): irq_unbind() drops one route owned by a tid,
+ * irq_plic_disable() clears its PLIC enable bit, and irq_release_tid() is the
+ * bounded composition QDESTROY calls to release every route a dying tid owns.
+ *
+ * Host-testable: table ops have no MMIO, and irq_plic_is_enabled() reads a
+ * host-visible enable shadow maintained by irq_plic_enable/disable (the same
+ * word the target MMIO path writes), so the host tests drive the real enable
+ * state rather than a parallel model.
  */
 #ifndef V2_IRQ_H
 #define V2_IRQ_H
@@ -33,8 +40,23 @@ typedef struct
 
 void irq_init(void);
 int irq_bind(uint32_t irq, uint8_t tid, uint8_t kind, uint64_t bits);
+/* Unbind ONLY the route for `irq` whose owner is `tid`. Fail closed (returns
+ * non-zero, changes nothing) on an invalid irq, an invalid tid, an empty slot,
+ * or a route owned by a DIFFERENT tid — never steal another tid's route. On
+ * success the slot returns to empty (irq = VIRTIO_IRQ_NOT_FOUND). */
+int irq_unbind(uint32_t irq, int tid);
 int irq_lookup(uint32_t irq, uint8_t *tid, uint8_t *kind, uint64_t *bits);
+/* Release every route `tid` owns: unbind it and disable its PLIC line. The
+ * bounded composition QDESTROY calls per dying tid. Returns the number of
+ * routes released (0 for a tid with no routes). */
+int irq_release_tid(int tid);
 void irq_plic_enable(uint32_t irq);
+/* Clear the PLIC enable bit for `irq` in both hart-0 contexts (mirroring
+ * irq_plic_enable). Fail closed (non-zero) on an invalid irq. 0 on success. */
+int irq_plic_disable(uint32_t irq);
+/* Host-visible PLIC enable state (the R1.3 shadow): 1 if `irq`'s enable bit is
+ * set, 0 if clear or `irq` is invalid. Same word the target MMIO path writes. */
+int irq_plic_is_enabled(uint32_t irq);
 
 /* Host-testable PLIC helpers (SiFive PLIC enable array; PLIC 0 reserved).
  * irq_is_valid_source gates bind/enable/claim-match; word/bit compute the
