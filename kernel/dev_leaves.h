@@ -15,10 +15,10 @@
  * kboot MUST NOT map a leaf whose owner is DEV_LEAF_UNOWNED (no tid until a
  * proof bump of V2_CAP_THREADS).
  *
- * Host-testable: no MMIO, no page tables. dev_leaf_page_pa() and
- * dev_leaf_indices_distinct() are the SAME pure helpers the kernel TU
- * (dev_wire.c) consumes to build the leaves, so the host test drives the
- * real mapping policy (including the aliasing mutant), never a parallel copy.
+ * Host-testable: no MMIO, no page tables. dev_leaf_page_pa(), dev_leaf_fill()
+ * and dev_leaf_indices_distinct() are the SAME pure helpers the kernel TU
+ * (dev_wire.c) consumes to build the leaves, so the host test drives the real
+ * mapping + fill policy (including the aliasing mutant), never a parallel copy.
  */
 #ifndef V2_DEV_LEAVES_H
 #define V2_DEV_LEAVES_H
@@ -52,6 +52,29 @@ static inline unsigned long dev_leaf_page_pa(unsigned idx)
     if (idx >= (unsigned)VIRTIO_NTRANSPORTS)
         return 0;
     return VIRTIO0_BASE + (unsigned long)idx * DEV_LEAF_STRIDE;
+}
+
+/* Fill one owner leaf with the page the owner may reach: slot 0 is the SINGLE
+ * valid entry - the discovered transport page dev_leaf_page_pa(idx) - and
+ * every other slot stays 0 (invalid). A discovered index writes EXACTLY one
+ * mapping (slot 0); an index that names no transport (DEV_LEAF_ABSENT or out
+ * of range) writes NO valid entry - the kernel then maps its read-only zero
+ * page at slot 0 itself, so a device page the owner does not own is never
+ * mapped. Returns the slot-0 device PA (0 = none). leaf is one Sv39 l0 table
+ * (512 entries); dev_wire.c wraps the returned PA in a PTE and the host test
+ * asserts this slot policy directly. */
+static inline unsigned long dev_leaf_fill(uint64_t *leaf, unsigned idx)
+{
+    unsigned long pa = dev_leaf_page_pa(idx); /* 0 for absent/out-of-range */
+    int k;
+    for (k = 0; k < 512; k++) /* bound: one Sv39 l0 table */
+        leaf[k] = 0;
+    if (pa != 0)
+    {
+        leaf[0] = (uint64_t)pa;
+        return pa;
+    }
+    return 0;
 }
 
 /* True iff every index names a real transport and all are pairwise distinct.

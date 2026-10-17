@@ -10,8 +10,8 @@
  * transports and before the first thread is entered; nothing reaches a
  * device window in between (no thread runs until kboot's enter_thread), and
  * the function fences at the end. The policy helpers (dev_leaf_page_pa,
- * dev_leaf_indices_distinct) live in kernel/dev_leaves.h and are the same
- * ones tests/test_dev_leaves.c drives. */
+ * dev_leaf_fill, dev_leaf_indices_distinct) live in kernel/dev_leaves.h and
+ * are the same ones tests/test_dev_leaves.c drives. */
 #include <stdint.h>
 
 #include "dev_leaves.h"
@@ -26,17 +26,19 @@
  * written. VA==PA because l0_k identity-maps the kernel image region. */
 static uint8_t dev_absent_zero_page[4096] __attribute__((aligned(4096)));
 
-/* Fill one owner leaf: slot 0 = the discovered transport page (RW, U), or
- * the read-only zero page when the device is absent; all other slots invalid. */
-static void dev_leaf_fill(uint64_t *leaf, unsigned idx)
+/* Install one owner leaf from the header's slot policy (dev_leaf_fill): the
+ * discovered transport page at slot 0 (RW, U), or - when no transport was
+ * discovered - the kernel's read-only zero page at slot 0, so the owner's
+ * single identity probe reads zeros and parks without faulting. dev_leaf_fill
+ * zeroes every other slot, so slot 0 is the ONLY valid entry: the policy is
+ * shared with tests/test_dev_leaves.c (never a TU-local copy). */
+static void dev_leaf_install(uint64_t *leaf, unsigned idx)
 {
-    unsigned long pa = dev_leaf_page_pa(idx); /* 0 for absent/out-of-range */
-    for (int k = 0; k < 512; k++)             /* bound: one Sv39 l0 table */
-        leaf[k] = 0;
+    unsigned long pa = dev_leaf_fill(leaf, idx); /* 0 = no device discovered */
     if (pa != 0)
-        leaf[0] = pte_leaf(pa, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
+        leaf[0] = pte_leaf((uint64_t)pa, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
     else
-        leaf[0] = pte_leaf((unsigned long)(uintptr_t)dev_absent_zero_page, PTE_R | PTE_U | PTE_A);
+        leaf[0] = pte_leaf((uint64_t)(uintptr_t)dev_absent_zero_page, PTE_R | PTE_U | PTE_A);
 }
 
 static unsigned dev_transport_idx(const char *name)
@@ -80,11 +82,11 @@ void vm_wire_device_leaves(void)
         for (int i = 0; i < DEV_LEAF_WINDOWS_MAX; i++) /* bound: 5 */
             idx[i] = (unsigned)DEV_LEAF_ABSENT;
     }
-    dev_leaf_fill(l0_netmmio, idx[0]);
-    dev_leaf_fill(l0_blkmmio, idx[1]);
-    dev_leaf_fill(l0_rngmmio, idx[2]);
-    dev_leaf_fill(l0_kbdmmio, idx[3]);
-    dev_leaf_fill(l0_mousemmio, idx[4]);
+    dev_leaf_install(l0_netmmio, idx[0]);
+    dev_leaf_install(l0_blkmmio, idx[1]);
+    dev_leaf_install(l0_rngmmio, idx[2]);
+    dev_leaf_install(l0_kbdmmio, idx[3]);
+    dev_leaf_install(l0_mousemmio, idx[4]);
     /* Wire each leaf into its owner's tables (VPN[1] 5 net/rng, 6 blk,
      * 9 kbd, 10 mouse; each index is otherwise unused in that thread). */
     l1_t[T_NET][5] = pte_table(l0_netmmio);

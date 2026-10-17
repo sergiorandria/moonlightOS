@@ -5,9 +5,9 @@
  * exactly ONE transport page - the device the kernel discovered at boot -
  * at slot 0 of its window; two owners with distinct discovered indices never
  * map the same page, and the equal-index mutant IS detected. The helpers
- * exercised here (dev_leaf_page_pa / dev_leaf_indices_distinct) are the same
- * ones vm_wire_device_leaves() consumes to build the leaves, so this is the
- * real policy, not a parallel copy.
+ * exercised here (dev_leaf_page_pa / dev_leaf_fill / dev_leaf_indices_distinct)
+ * are the same ones vm_wire_device_leaves() consumes to build the leaves, so
+ * this is the real policy, not a parallel copy.
  *
  * Run: gcc -Wall -Wextra -Werror -o /tmp/test_dev_leaves \
  *          tests/test_dev_leaves.c && /tmp/test_dev_leaves
@@ -86,6 +86,32 @@ static int test_distinctness(void)
     return 0;
 }
 
+/* dev_leaf_fill (the shared slot policy): a live index writes EXACTLY slot 0
+ * and leaves slots 1..511 invalid; the absent sentinel and an out-of-range
+ * index write NO valid entry - the kernel then maps its read-only zero page
+ * at slot 0 (never a device page it does not own). This is the code path that
+ * builds every owner leaf, so a regression that maps more than slot 0 fails
+ * here. */
+static int test_fill_policy(void)
+{
+    uint64_t leaf[512];
+    int k;
+    /* Live index: slot 0 = the discovered transport page, nothing else. */
+    CHECK(dev_leaf_fill(leaf, 7) == dev_leaf_page_pa(7));
+    CHECK(leaf[0] == (uint64_t)dev_leaf_page_pa(7));
+    for (k = 1; k < 512; k++) /* bound: one Sv39 l0 table */
+        CHECK(leaf[k] == 0);
+    /* Absent sentinel: NO valid entry at all (the kernel adds the zero page). */
+    CHECK(dev_leaf_fill(leaf, DEV_LEAF_ABSENT) == 0);
+    for (k = 0; k < 512; k++)
+        CHECK(leaf[k] == 0);
+    /* Out-of-range index: no valid entry either. */
+    CHECK(dev_leaf_fill(leaf, VIRTIO_NTRANSPORTS) == 0);
+    for (k = 0; k < 512; k++)
+        CHECK(leaf[k] == 0);
+    return 0;
+}
+
 static int test_catalog(void)
 {
     int i;
@@ -117,6 +143,8 @@ int main(void)
     if (test_live_virtio_one_page() != 0)
         return 1;
     if (test_page_pa() != 0)
+        return 1;
+    if (test_fill_policy() != 0)
         return 1;
     if (test_distinctness() != 0)
         return 1;
