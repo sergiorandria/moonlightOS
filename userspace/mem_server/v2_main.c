@@ -12,7 +12,8 @@
  * Service loop mirrors the in-kernel stub (kernel/user.c mem_server_main):
  * REQ_ALLOC -> V2_INV_PT_ALLOC in our own table, REQ_MAP/UNMAP forwarded.
  * String literals are fine here (private rodata, U-mapped); stack buffers
- * live in the shared .udata stacks (0x806xxxxx, inside the IPC data range).
+ * live on our own private .ustack window (tid 2 @ 0x81002xxx, inside the
+ * IPC data range) — the shared .udata stacks are gone (R1.1).
  * No globals: everything is stack-local so the image stays stateless.
  */
 #include <stdint.h>
