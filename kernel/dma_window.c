@@ -11,13 +11,15 @@
  * OWN VSpace (kernel/dma_window.h). No caller-supplied address reaches a
  * device.
  *
- * Submit handoff (R-C): a3 names the caller-owned ring frame's vpn. The rings
- * stay in the CALLER's own frames - the driver keeps polling its own used
- * ring - so no new VA region and no linker.ld change are needed. The kernel
- * writes the descriptor chain and the available entry into that frame (S-mode
- * identity map of the frame pool), programs the queue registers from its own
- * records, and kicks. Ring layout: kernel/dma_window.h (desc[16] @0, avail
- * @256, used @512; driver headers from 1024).
+ * Submit handoff (R-C): a3 packs the caller-owned ring frame's vpn (low 16
+ * bits) and, for a two-transport owner (gui), the chosen transport's l1 index
+ * above bit 16 (0 = infer the single transport). The rings stay in the
+ * CALLER's own frames - the driver keeps polling its own used ring - so no new
+ * VA region and no linker.ld change are needed. The kernel writes the
+ * descriptor chain and the available entry into that frame (S-mode identity
+ * map of the frame pool), programs the queue registers from its own records,
+ * and kicks. Ring layout: kernel/dma_window.h (desc[16] @0, avail @256, used
+ * @512; driver headers/buffers from 1024).
  *
  * One outstanding request per queue: the kernel records the avail index it
  * last published and reads the frame's used index; a submit while the previous
@@ -51,19 +53,40 @@
 #include "dma_window.h"
 #include "kinternal.h"
 
-/* Per-owner queue record: the kernel's own view of the one ring it programmed.
- * ring_vpn == 0 => no ring yet. Kept kernel-side: the frame only carries what
- * the device must see. */
+/* Per-(owner, transport) queue record: the kernel's own view of the one ring
+ * it programmed for one device. ring_vpn == 0 => no ring yet. Kept
+ * kernel-side: the frame only carries what the device must see. An owner with
+ * two live transports (gui: kbd + mouse) uses two records; transport_vpn1
+ * names which (0 = the owner's single inferred transport). */
 typedef struct
 {
     unsigned long ring_vpn;
+    uint8_t transport_vpn1; /* 0 = single-transport owner (inferred) */
     int have;
     int ready;          /* one-time bring-up done (negotiate + queue setup) */
     uint32_t qnum;      /* programmed queue length = min(DESC_MAX, NUM_MAX) */
     uint16_t avail_idx; /* the avail index the kernel last published */
 } v2_dma_q_t;
 
-static v2_dma_q_t dma_q[NTHREADS];
+static v2_dma_q_t dma_q[NTHREADS][V2_DMA_Q_SLOTS];
+
+/* The queue record for (tid, transport_vpn1): the existing one if this
+ * transport already has a ring, else the first free slot (NULL when a
+ * non-converted owner somehow names a third transport - fail closed). */
+static v2_dma_q_t *dma_q_for(unsigned long tid, unsigned long transport_vpn1)
+{
+    v2_dma_q_t *free_slot = 0;
+    int i;
+    for (i = 0; i < V2_DMA_Q_SLOTS; i++)
+    { /* bound: V2_DMA_Q_SLOTS */
+        v2_dma_q_t *q = &dma_q[tid][i];
+        if (q->have && (unsigned long)q->transport_vpn1 == transport_vpn1)
+            return q;
+        if (!q->have && free_slot == 0)
+            free_slot = q;
+    }
+    return free_slot;
+}
 
 /* Frame-pool memory is identity-mapped S-only via l0_frames, so a frame PA is
  * directly addressable here (same pattern as frame_zero/v2_real_write). */
@@ -157,13 +180,15 @@ long syscall_dma_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
     uint64_t kd[V2_DMA_DESC_MAX * V2_DMA_WORDS_PER_DESC];
     v2_dma_ring_entry_t ent[V2_DMA_DESC_MAX];
     v2_dma_ring_pa_t rpa;
+    v2_dma_q_t *q;
     unsigned long tid = (unsigned long)cur;
-    unsigned long ring_vpn = (unsigned long)a3;
+    unsigned long ring_vpn = v2_dma_a3_ring_vpn(a3);
+    unsigned long want_vpn1 = v2_dma_a3_transport_vpn1(a3);
     unsigned long nwords;
     unsigned long i;
     uint16_t avail;
     uint16_t used;
-    unsigned long tr;
+    unsigned long tr = 0;
     uint32_t qnum;
     volatile uint32_t *regs;
     if (op != V2_INV_DMA_SUBMIT)
@@ -177,36 +202,49 @@ long syscall_dma_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
     u_copy_in(kd, (uintptr_t)a1, nwords);
     if (v2_dma_prepare(&caps, tid, ring_vpn, (const v2_dma_desc *)kd, (unsigned long)a2, ent, &rpa) != V2_DMA_OK)
         return V2_ERR_INVALID;
-    if (dma_q[tid].have && dma_q[tid].ring_vpn != ring_vpn)
-        return V2_ERR_INVALID; /* one queue per owner */
+    /* Resolve WHICH transport this submit programs. An owner with one live
+     * transport infers it; an owner with two (gui) must name the l1 index, or
+     * the submit fails closed - it must never silently program the other
+     * device. The kernel is the only writer of that transport's registers. */
+    if (want_vpn1 == 0)
+    {
+        tr = dev_leaf_transport_for(v2_dev_leaf_pa, (int)tid);
+        if (tr == 0)
+            return V2_ERR_INVALID; /* no/ambiguous transport: fail closed */
+    }
+    else
+    {
+        if (!dev_leaf_transport_lookup(v2_dev_leaf_pa, (int)tid, (int)want_vpn1, &tr) || tr == 0)
+            return V2_ERR_INVALID; /* not this owner's live transport: fail closed */
+    }
+    q = dma_q_for(tid, want_vpn1);
+    if (q == 0)
+        return V2_ERR_INVALID; /* no free queue slot: fail closed */
+    if (q->have && q->ring_vpn != ring_vpn)
+        return V2_ERR_INVALID; /* one ring per transport */
     /* One outstanding per queue, fail closed: the device must have consumed
      * the chain the kernel last published (its used index reaches the avail
      * index) before a new one may be posted. */
-    if (dma_q[tid].have)
+    if (q->have)
     {
         used = dma_rd16(rpa.used_pa + 2u);
-        if (v2_dma_busy(dma_q[tid].avail_idx, used))
+        if (v2_dma_busy(q->avail_idx, used))
             return V2_ERR_INVALID;
     }
-    avail = dma_q[tid].have ? dma_q[tid].avail_idx : 0u;
-    /* The transport page is the one Task 1.2 wired into this owner's leaf.
-     * An owner with no transport, or with two (gui: kbd+mouse) that the
-     * caller cannot disambiguate here, fails closed. The kernel performs the
-     * one-time bring-up (negotiation + queue setup, learning the real queue
-     * length) on the FIRST submit, then only rings the doorbell: the owner's
-     * leaf is READ-ONLY and it never programs the device. */
-    tr = dev_leaf_transport_for(v2_dev_leaf_pa, (int)tid);
-    if (tr == 0)
-        return V2_ERR_INVALID; /* no/ambiguous discovered transport: fail closed */
+    avail = q->have ? q->avail_idx : 0u;
+    /* The kernel performs the one-time bring-up (negotiation + queue setup,
+     * learning the real queue length) on the FIRST submit, then only rings
+     * the doorbell: the owner's leaf is READ-ONLY and it never programs the
+     * device. */
     regs = (volatile uint32_t *)(uintptr_t)tr;
-    if (!dma_q[tid].ready)
+    if (!q->ready)
     {
         if (!dma_device_bringup(regs, &rpa, &qnum))
             return V2_ERR_INVALID; /* device refused the handshake: fail closed */
-        dma_q[tid].qnum = qnum;
-        dma_q[tid].ready = 1;
+        q->qnum = qnum;
+        q->ready = 1;
     }
-    qnum = dma_q[tid].qnum;
+    qnum = q->qnum;
     if ((unsigned long)a2 > (unsigned long)qnum)
         return V2_ERR_INVALID; /* chain longer than the device queue: fail closed */
     /* Descriptor chain + available entry, written into the caller's frame.
@@ -219,9 +257,10 @@ long syscall_dma_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
     asm volatile("fence iorw,iorw" ::: "memory");
     dma_wr16(rpa.avail_pa + 2u, (uint16_t)(avail + 1u));
     asm volatile("fence iorw,iorw" ::: "memory");
-    dma_q[tid].ring_vpn = ring_vpn;
-    dma_q[tid].have = 1;
-    dma_q[tid].avail_idx = (uint16_t)(avail + 1u);
+    q->ring_vpn = ring_vpn;
+    q->transport_vpn1 = (uint8_t)want_vpn1;
+    q->have = 1;
+    q->avail_idx = (uint16_t)(avail + 1u);
     asm volatile("fence iorw,iorw" ::: "memory");
     regs[V2_MMIO_QUEUE_NOTIFY / 4u] = 0u; /* kick queue 0 */
     asm volatile("fence iorw,iorw" ::: "memory");

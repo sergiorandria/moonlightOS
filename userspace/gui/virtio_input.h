@@ -2,7 +2,18 @@
  * Minimal VirtIO-input driver for keyboard and mouse (S4c). Covers MMIO
  * register layout, event structures (Linux input_event), and virtqueue
  * basics. No full virtio library: this is a single-purpose implementation
- * for the GUI server (tid 10) only. */
+ * for the GUI server (tid 10) only.
+ *
+ * R1.4 (Task 1.11): the gui no longer programs its queue registers. Both
+ * input transports are wired READ-ONLY (kernel/dma_window.h
+ * dev_leaf_readonly_owner) and the kernel is the only writer. The driver
+ * publishes one device-writable event buffer per V2_INV_DMA_SUBMIT to the
+ * kernel DMA window; the kernel validates the buffer, writes the descriptor
+ * chain + available entry into the driver's OWN ring page (in the kernel's
+ * layout), programs the queue registers and kicks. The driver only polls its
+ * own used ring. Because the window posts ONE outstanding chain at a time,
+ * the driver keeps exactly one event buffer in flight and re-arms it after
+ * every completion (input events that arrive meanwhile queue in the device). */
 
 #ifndef VIRTIO_INPUT_H
 #define VIRTIO_INPUT_H
@@ -180,72 +191,96 @@ typedef struct {
  * MOUSE_MMIO_UVA the discovered mouse transport. Each maps EXACTLY one
  * transport page (the discovered index, R1.2), so the driver confirms each
  * with a single identity read at the base rather than scanning. The
- * transport index depends on QEMU's device attachment order. */
+ * transport index depends on QEMU's device attachment order. R1.4: both are
+ * wired READ-ONLY, so the driver only reads them (probe + queue geometry)
+ * and its stores land only on QUEUE_NOTIFY (kick) / INTERRUPT_ACK (acked by
+ * the kernel). */
 #define KBD_MMIO_UVA 0x81200000UL   /* l1_t[10][9] = VPN[1] index 9 */
 #define MOUSE_MMIO_UVA 0x81400000UL /* l1_t[10][10] = VPN[1] index 10 */
 
-/* VirtIO eventq ring state (kbd and mouse each have independent rings).
- * S4c uses statically allocated flat rings with 16 slots each. */
+/* The transport's l1 index (VPN[1]) - the "which device" selector the kernel's
+ * DMA window expects in a3's high bits for a two-transport owner. */
+#define KBD_L1_INDEX 9UL
+#define MOUSE_L1_INDEX 10UL
+
+/* ---- Ring page (kernel/dma_window.h owns this layout). The kernel writes
+ * the descriptor chain + available entry into [0, 1024); the device writes
+ * the used ring @512 and the buffers the driver names (events[0] @1024). The
+ * driver-private tail (>= 1152) is never named to the kernel and never written
+ * by the device, so it is safe in the same page. One event buffer is in
+ * flight at a time (the window's one-outstanding-chain rule): the buffer we
+ * name is events[0] at V2_DMA_RING_RESERVED (1024), past the ring metadata. */
+#define VI_USED_OFF 512
+#define VI_BUF_OFF 1024
+#define VI_SLOTS 16 /* V2_DMA_DESC_MAX (kernel/dma_window.h) */
+
 typedef struct {
-    virtq_desc_t desc[16];  /* Descriptor ring (16 slots) */
-    virtq_avail_t avail;    /* Available ring (driver→device) */
-    volatile virtq_used_t used; /* Device-written ring */
-    volatile struct virtio_input_event events[16]; /* Device-written buffers */
-    uint16_t last_used_idx; /* Last processed used.idx (for polling) */
-} virtio_input_ring_t;
+    uint8_t meta[VI_USED_OFF];          /* desc[16] @0 + avail @256, kernel-written */
+    volatile virtq_used_t used;         /* @512, device-written */
+    uint8_t gap[VI_BUF_OFF - VI_USED_OFF - sizeof(virtq_used_t)];
+    volatile struct virtio_input_event events[VI_SLOTS]; /* @1024, device-written */
+    uint16_t last_used_idx;             /* driver-private tail (>= 1152) */
+    uint16_t qnum;                      /* programmed queue length (min(16, NUM_MAX)) */
+    unsigned long ring_vpn;             /* this page's vpn (a3 low bits) */
+    unsigned long transport_vpn1;       /* which transport (a3 high bits) */
+    volatile uint32_t *transport;       /* the READ-ONLY transport page */
+} virtio_input_ring_t __attribute__((aligned(4096)));
 
 /* VirtIO input device initialization and polling functions.
- * These must be provided by the GUI implementation (virtio_input.c or inline).
+ * These must be provided by the GUI implementation (virtio_input.c).
  * Forward declarations for input state types (defined in input.h). */
 struct kbd_modifiers;
 struct mouse_state;
 
-int virtio_input_init(volatile uint32_t *mmio, virtio_input_ring_t *ring, int queue_size);
-void virtio_input_ack(volatile uint32_t *mmio);
-void virtio_input_notify(volatile uint32_t *mmio);
-/* Return 1 with a validated completion, 0 if empty, or -1 on corrupt state. */
-static inline int virtio_input_next(virtio_input_ring_t *ring, uint16_t queue_size,
-                                    uint16_t *desc_id)
+int virtio_input_init(virtio_input_ring_t *ring, volatile uint32_t *transport,
+                      unsigned long transport_vpn1);
+int virtio_input_recycle(virtio_input_ring_t *ring, uint16_t queue_size,
+                         uint16_t desc_id);
+void virtio_input_ack(virtio_input_ring_t *ring);
+void virtio_input_notify(virtio_input_ring_t *ring);
+/* Publish exactly one device-writable event buffer through the DMA window.
+ * Returns 1 if the kernel accepted the submit, 0 otherwise. */
+int virtio_input_arm(virtio_input_ring_t *ring);
+
+/* Return 1 iff exactly one completion is pending and it is well formed: the
+ * window keeps one chain in flight, so a gap of more than one, a foreign
+ * descriptor id, or a short completion is corrupt state (fail closed). */
+static inline int virtio_input_pending(virtio_input_ring_t *ring)
 {
     uint16_t pending;
     uint16_t used_slot;
-    uint32_t id;
-    if (!ring || !desc_id || queue_size == 0 || queue_size > 16 ||
-        (queue_size & (queue_size - 1u)) != 0)
+    if (!ring || ring->qnum == 0 || ring->qnum > VI_SLOTS)
         return -1;
     pending = (uint16_t)(ring->used.idx - ring->last_used_idx);
     if (pending == 0)
         return 0;
-    if (pending > queue_size)
+    if (pending != 1)
         return -1;
-    used_slot = (uint16_t)(ring->last_used_idx % queue_size);
-    id = ring->used.ring[used_slot].id;
-    if (id >= queue_size ||
-        ring->used.ring[used_slot].len < sizeof(struct virtio_input_event) ||
-        ring->desc[id].len < sizeof(struct virtio_input_event) ||
-        !(ring->desc[id].flags & VIRTQ_DESC_F_WRITE))
+    used_slot = (uint16_t)(ring->last_used_idx % ring->qnum);
+    if (ring->used.ring[used_slot].id != 0u ||
+        ring->used.ring[used_slot].len < sizeof(struct virtio_input_event))
         return -1;
-    *desc_id = (uint16_t)id;
     return 1;
 }
 
-/* Recycle exactly the current completion after the event has been consumed. */
-static inline int virtio_input_recycle(virtio_input_ring_t *ring, uint16_t queue_size,
-                                       uint16_t desc_id)
+/* Return 1 with the completed descriptor (always slot 0), 0 if empty, -1 on
+ * corrupt state. */
+static inline int virtio_input_next(virtio_input_ring_t *ring, uint16_t queue_size,
+                                    uint16_t *desc_id)
 {
-    uint16_t pending;
-    uint16_t used_slot;
-    if (!ring || queue_size == 0 || queue_size > 16 ||
-        (queue_size & (queue_size - 1u)) != 0 || desc_id >= queue_size)
+    int s = virtio_input_pending(ring);
+    (void)queue_size;
+    if (s == 1 && desc_id)
+        *desc_id = 0u;
+    return s;
+}
+
+/* Consume the current completion (advance last_used_idx). Pure: the caller
+ * re-arms with virtio_input_arm()/virtio_input_recycle(). */
+static inline int virtio_input_complete(virtio_input_ring_t *ring, uint16_t desc_id)
+{
+    if (!ring || desc_id != 0u || virtio_input_pending(ring) != 1)
         return 0;
-    pending = (uint16_t)(ring->used.idx - ring->last_used_idx);
-    if (pending == 0 || pending > queue_size)
-        return 0;
-    used_slot = (uint16_t)(ring->last_used_idx % queue_size);
-    if (ring->used.ring[used_slot].id != desc_id)
-        return 0;
-    ring->avail.ring[ring->avail.idx % queue_size] = desc_id;
-    ring->avail.idx++;
     ring->last_used_idx++;
     return 1;
 }

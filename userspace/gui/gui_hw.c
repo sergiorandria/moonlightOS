@@ -662,7 +662,7 @@ void gui_main(void)
 
     if (kbd_mmio_ptr)
     {
-        kbd_ok = virtio_input_init(kbd_mmio_ptr, &kbd_ring, 16);
+        kbd_ok = virtio_input_init(&kbd_ring, kbd_mmio_ptr, KBD_L1_INDEX);
         if (kbd_ok)
             u_puts("GUI: keyboard ready\n");
         else
@@ -675,7 +675,7 @@ void gui_main(void)
 
     if (mouse_mmio_ptr)
     {
-        mouse_ok = virtio_input_init(mouse_mmio_ptr, &mouse_ring, 16);
+        mouse_ok = virtio_input_init(&mouse_ring, mouse_mmio_ptr, MOUSE_L1_INDEX);
         if (mouse_ok)
             u_puts("GUI: mouse ready\n");
         else
@@ -730,16 +730,17 @@ void gui_main(void)
             __asm__ volatile("fence iorw,iorw" ::: "memory");
             if (queue_error)
             {
-                kbd_mmio_ptr[VIRTIO_MMIO_STATUS / 4] |= VIRTIO_STATUS_FAILED;
+                /* R1.4: the leaf is READ-ONLY, so we cannot write STATUS here
+                 * (that store would fault and park us). Just stop polling. */
                 kbd_ok = 0;
             }
             else if (recycled)
             {
-                virtio_input_notify(kbd_mmio_ptr);
+                virtio_input_notify(&kbd_ring);
             }
             else
             {
-                virtio_input_ack(kbd_mmio_ptr);
+                virtio_input_ack(&kbd_ring);
             }
         }
 
@@ -781,16 +782,16 @@ void gui_main(void)
             __asm__ volatile("fence iorw,iorw" ::: "memory");
             if (queue_error)
             {
-                mouse_mmio_ptr[VIRTIO_MMIO_STATUS / 4] |= VIRTIO_STATUS_FAILED;
+                /* R1.4: READ-ONLY leaf - no STATUS write (would park us). */
                 mouse_ok = 0;
             }
             else if (recycled)
             {
-                virtio_input_notify(mouse_mmio_ptr);
+                virtio_input_notify(&mouse_ring);
             }
             else
             {
-                virtio_input_ack(mouse_mmio_ptr);
+                virtio_input_ack(&mouse_ring);
             }
         }
         /* Render drain: console posts FILL/PUTC/PUTS/CURSOR/SCROLL here and

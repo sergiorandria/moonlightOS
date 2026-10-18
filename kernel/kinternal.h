@@ -104,17 +104,20 @@ _Static_assert(V2_NEP <= NTHREADS, "every endpoint needs an owning thread slot")
  * V2_INV_QDESTROY); kept there with the raw-gate policy they enforce.
  * Do not reuse 14/15 here. */
 #define V2_INV_FRAME_PA 16   /* (vpn,0,0,0): PA of the frame mapped at vpn; reserved!=0 -> INVALID */
-#define V2_INV_DMA_SUBMIT 17 /* (a1=VA of caller v2_dma_desc[], a2=count, a3=ring vpn) -> OK/INVALID */
+#define V2_INV_DMA_SUBMIT 17 /* (a1=VA of caller v2_dma_desc[], a2=count, a3=ring vpn|vpn1<<16) -> OK/INVALID */
 
 /* R1.4 validated DMA submit (V2_INV_DMA_SUBMIT): the caller names each
  * device-visible buffer as a tuple in ITS OWN VSpace - no caller-supplied
  * address reaches the device. The kernel range-checks a1, copies the array
  * in, validates each entry against the caller's mappings, writes the split
- * ring into the caller's ring frame (a3), programs the queue registers from
- * its own records, and kicks. a3 names the caller-owned ring frame's vpn
- * (the handoff is per R-C; the ring frame stays in the caller's own frames so
- * no new VA region is needed). Mirrored in userspace/cryptblk/v2_main.c
- * (the driver builds v2_dma_desc[] for its ring + data frames). */
+ * ring into the caller's ring frame, programs the queue registers from its
+ * own records, and kicks. a3 packs the caller-owned ring frame's vpn in its
+ * low 16 bits (the handoff is per R-C; the ring frame stays in the caller's
+ * own frames so no new VA region is needed) and, for an owner with two live
+ * transports (gui: kbd + mouse), the chosen transport's l1 index above bit 16
+ * (0 = infer the single transport). Mirrored in userspace/cryptblk/v2_main.c
+ * and userspace/gui/virtio_input.c (the drivers build v2_dma_desc[] for their
+ * ring + data frames). */
 typedef struct
 {
     uint32_t vpn; /* caller's vpn of the buffer frame (must be in caller VSpace) */

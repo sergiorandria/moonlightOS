@@ -59,9 +59,10 @@
 
 /* ---- Ring geometry. The kernel OWNS this layout: a converted driver names
  * only its ring frame's vpn and polls its own used ring. The split is
- * desc[V2_DMA_DESC_MAX] @0, avail @256, used @512, driver headers from 1024.
+ * desc[V2_DMA_DESC_MAX] @0, avail @256, used @512, driver buffers from 1024.
  * Bytes [0, V2_DMA_RING_RESERVED) are ring metadata and may NOT be named by a
- * descriptor; [1024, 4096) is free for the driver's own headers.
+ * descriptor; [1024, 4096) is free for the driver's own headers AND for the
+ * device-writable buffers it names (off >= 1024).
  *
  * The real queue length is qnum = min(V2_DMA_DESC_MAX, QUEUE_NUM_MAX): a
  * device may cap its queue below our bound (QEMU's virtio-rng caps at 8), so
@@ -76,6 +77,29 @@
 #define V2_DMA_AVAIL_OFF 256u
 #define V2_DMA_USED_OFF 512u
 #define V2_DMA_RING_RESERVED 1024u
+
+/* ---- Transport selection (submit argument a3). An owner with ONE live
+ * transport (cryptblk, vault) names only its ring frame's vpn; the kernel
+ * resolves the single transport itself. An owner with TWO live transports
+ * (gui: kbd vpn1 9, mouse vpn1 10) must say WHICH one, or a submit could
+ * silently program the wrong device: a3 packs the transport's l1 index above
+ * the ring vpn. vpn1 == 0 keeps the single-transport fallback, so the
+ * converted single-device drivers are unchanged. ---- */
+#define V2_DMA_A3_VPN1_SHIFT 16u
+#define V2_DMA_VPN1_MASK 0x1FFUL
+#define V2_DMA_Q_SLOTS 2 /* at most two live transports per owner (gui) */
+
+/* a3 -> the caller's ring frame vpn (low bits). */
+static inline unsigned long v2_dma_a3_ring_vpn(uint64_t a3)
+{
+    return (unsigned long)(a3 & 0xFFFFu);
+}
+
+/* a3 -> the transport's l1 index (0 = "infer the single live transport"). */
+static inline unsigned long v2_dma_a3_transport_vpn1(uint64_t a3)
+{
+    return (unsigned long)((a3 >> V2_DMA_A3_VPN1_SHIFT) & V2_DMA_VPN1_MASK);
+}
 
 /* split-ring descriptor flags (VirtIO 1.x sec. 2.7.9) */
 #define V2_DMA_F_NEXT 1u
@@ -130,15 +154,16 @@ static inline int v2_dma_busy(uint16_t avail_idx, uint16_t used_idx)
 }
 
 /* dev_leaf_readonly_owner: per-owner read-only transport leaf (R-A). An owner
- * whose driver no longer programs its own queue maps its single transport
- * page READ-ONLY, so any store faults to the kernel - the only writer of
+ * whose driver no longer programs its own queue maps its transport
+ * page(s) READ-ONLY, so any store faults to the kernel - the only writer of
  * queue registers (V2_INV_DMA_SUBMIT) - and a store to the queue-notify
  * register (V2_MMIO_QUEUE_NOTIFY) is served as a kick. Owners converted to
- * the DMA window: cryptblk (Task 1.5) and vault (Task 1.11). gui (two live
- * transports) and net keep RW leaves until their own conversion lands. */
+ * the DMA window: cryptblk (Task 1.5), vault and gui (Task 1.11). gui maps
+ * BOTH its input transports (kbd vpn1 9, mouse vpn1 10) read-only. net keeps
+ * a RW leaf until its own conversion lands. */
 static inline int dev_leaf_readonly_owner(int tid)
 {
-    return tid == T_CRYPTBLK || tid == T_VAULT;
+    return tid == T_CRYPTBLK || tid == T_VAULT || tid == T_GUI;
 }
 
 /* v2_dma_prepare: the R1.4 validator + ring builder. Resolves the caller's

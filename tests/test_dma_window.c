@@ -252,15 +252,15 @@ static int test_one_outstanding(void)
 }
 
 /* Per-owner read-only leaf capability (R-A): an owner whose driver no longer
- * programs its own queue maps its transport page read-only. After Task 1.11
- * that is cryptblk (1.5) and vault (1.11); gui (two live transports) and net
- * stay RW until their own conversion lands, so their live boot writes keep
- * working. */
+ * programs its own queue maps its transport page(s) read-only. After Task
+ * 1.11 that is cryptblk (1.5), vault (1.11) and gui (1.11, both input
+ * transports); net stays RW until its own conversion lands, so its live boot
+ * writes keep working. */
 static int test_readonly_policy(void)
 {
     CHECK(dev_leaf_readonly_owner(T_CRYPTBLK) == 1);
     CHECK(dev_leaf_readonly_owner(T_VAULT) == 1);
-    CHECK(dev_leaf_readonly_owner(T_GUI) == 0);
+    CHECK(dev_leaf_readonly_owner(T_GUI) == 1);
     CHECK(dev_leaf_readonly_owner(T_NET) == 0);
     CHECK(dev_leaf_readonly_owner(T_MEM) == 0);
     CHECK(dev_leaf_readonly_owner(T_DEMO_A) == 0);
@@ -293,6 +293,44 @@ static int test_vault_shape(void)
     return 0;
 }
 
+/* a3 packs the ring vpn in the low 16 bits and the chosen transport's l1 index
+ * above bit 16; vpn1 0 means "infer the single live transport". The gui (kbd
+ * vpn1 9, mouse vpn1 10) must be able to name either. */
+static int test_a3_transport(void)
+{
+    CHECK(v2_dma_a3_ring_vpn(16u) == 16UL);
+    CHECK(v2_dma_a3_transport_vpn1(16u) == 0UL); /* vault/cryptblk fallback */
+    CHECK(v2_dma_a3_ring_vpn((9UL << V2_DMA_A3_VPN1_SHIFT) | 16UL) == 16UL);
+    CHECK(v2_dma_a3_transport_vpn1((9UL << V2_DMA_A3_VPN1_SHIFT) | 16UL) == 9UL);
+    CHECK(v2_dma_a3_transport_vpn1((10UL << V2_DMA_A3_VPN1_SHIFT) | 17UL) == 10UL);
+    return 0;
+}
+
+/* Gui's converted submission (Task 1.11): one FROM_DEV descriptor on the
+ * driver's own ring frame at offset 1024 (the first device-writable event
+ * buffer, past V2_DMA_RING_RESERVED). The NEGATIVE vector is the same
+ * descriptor at offset 0, naming the ring frame's own metadata. */
+static int test_gui_shape(void)
+{
+    v2_caps_t c;
+    v2_dma_desc d[1];
+    v2_dma_ring_entry_t ent[V2_DMA_DESC_MAX];
+    v2_dma_ring_pa_t rpa;
+    v2_caps_init(&c, V2_CAP_THREADS);
+    addmap(&c, T_GUI, RING_VPN, RING_FRAME, V2_RIGHT_RW); /* gui's input ring page */
+    d[0].vpn = (uint32_t)RING_VPN;
+    d[0].off = 1024; /* the 8B event buffer */
+    d[0].len = 8;
+    d[0].dir = V2_DMA_DIR_FROM_DEV;
+    CHECK(v2_dma_prepare(&c, T_GUI, RING_VPN, d, 1, ent, &rpa) == V2_DMA_OK);
+    CHECK(ent[0].flags == V2_DMA_F_WRITE); /* FROM_DEV -> device-writable */
+    CHECK(ent[0].len == 8);
+    CHECK(ent[0].addr == (uint64_t)V2_FRAME_PHYS_BASE + RING_FRAME * V2_DMA_PAGE + 1024);
+    d[0].off = 0; /* the negative: ring metadata, not a device buffer */
+    CHECK(v2_dma_prepare(&c, T_GUI, RING_VPN, d, 1, ent, &rpa) == V2_DMA_ERR);
+    return 0;
+}
+
 int main(void)
 {
     if (test_op_number() != 0)
@@ -314,6 +352,10 @@ int main(void)
     if (test_readonly_policy() != 0)
         return 1;
     if (test_vault_shape() != 0)
+        return 1;
+    if (test_a3_transport() != 0)
+        return 1;
+    if (test_gui_shape() != 0)
         return 1;
     puts("PASS: test_dma_window");
     return 0;
