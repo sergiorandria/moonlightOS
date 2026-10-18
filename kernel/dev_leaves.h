@@ -115,10 +115,10 @@ static const dev_leaf_desc_t v2_dev_leaves[DEV_LEAVES_MAX] = {
     {T_NET, 5, 1, VIRTIO_DEV_NET},
     {T_CRYPTBLK, 6, 1, VIRTIO_DEV_BLK},
     {T_VAULT, 5, 1, VIRTIO_DEV_RNG},
-    {T_GUI, 6, 512, 0},                  /* LFB (PCI BAR0), not virtio */
-    {T_GUI, 7, 16, 0},                   /* ECAM */
-    {T_GUI, 9, 1, VIRTIO_DEV_INPUT},     /* keyboard transport */
-    {T_GUI, 10, 1, VIRTIO_DEV_INPUT},    /* mouse transport */
+    {T_GUI, 6, 512, 0},               /* LFB (PCI BAR0), not virtio */
+    {T_GUI, 7, 16, 0},                /* ECAM */
+    {T_GUI, 9, 1, VIRTIO_DEV_INPUT},  /* keyboard transport */
+    {T_GUI, 10, 1, VIRTIO_DEV_INPUT}, /* mouse transport */
     {DEV_LEAF_UNOWNED, 0, 0, VIRTIO_DEV_GPU},
     {DEV_LEAF_UNOWNED, 0, 0, VIRTIO_DEV_SOUND},
     {DEV_LEAF_UNOWNED, 0, 0, VIRTIO_DEV_9P},
@@ -150,6 +150,79 @@ static inline int dev_leaf_owned_windows(int tid, unsigned char *out, int max)
         out[n++] = d->vpn1;
     }
     return n;
+}
+
+/* R1.4: the live transport page each owner's leaf holds, keyed by the owner
+ * and the l1 index the page is wired at. vm_wire_device_leaves() fills one
+ * entry per live virtio row; the kick/submit paths scan this table instead of
+ * a per-tid slot, so an owner with TWO live transports (gui) is
+ * disambiguated by the faulting vpn1 rather than silently overwritten. */
+typedef struct
+{
+    uint8_t owner;    /* tid, or DEV_LEAF_UNOWNED */
+    uint8_t vpn1;     /* l1 index the transport page is wired at */
+    unsigned long pa; /* the transport page PA, 0 = absent/no device */
+} v2_dev_leaf_pa_t;
+
+#define V2_DEV_LEAF_PA_MAX DEV_LEAVES_MAX
+
+/* One live transport page for (owner, vpn1)? Sets *pa and returns 1, else 0.
+ * Pure catalog-scan over the recorded table: the one lookup the kick and
+ * submit paths share. bound: V2_DEV_LEAF_PA_MAX. */
+static inline int dev_leaf_transport_lookup(const v2_dev_leaf_pa_t *m, int owner, int vpn1, unsigned long *pa)
+{
+    int i;
+    if (!m || owner < 0 || owner > (int)T_GUI || vpn1 <= 0 || !pa)
+        return 0;
+    for (i = 0; i < V2_DEV_LEAF_PA_MAX; i++)
+    { /* bound: V2_DEV_LEAF_PA_MAX */
+        if (m[i].owner == (uint8_t)owner && m[i].vpn1 == (uint8_t)vpn1 && m[i].pa != 0)
+        {
+            *pa = m[i].pa;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* How many live transport pages `owner` holds. The submit path needs exactly
+ * one: a caller with two (gui: kbd+mouse) cannot name which queue to program
+ * without a further argument, so it fails closed. bound: V2_DEV_LEAF_PA_MAX. */
+static inline int dev_leaf_transport_count_for(const v2_dev_leaf_pa_t *m, int owner)
+{
+    int i, n = 0;
+    if (!m || owner < 0 || owner > (int)T_GUI)
+        return 0;
+    for (i = 0; i < V2_DEV_LEAF_PA_MAX; i++)
+    { /* bound: V2_DEV_LEAF_PA_MAX */
+        if (m[i].owner == (uint8_t)owner && m[i].pa != 0)
+            n++;
+    }
+    return n;
+}
+
+/* The one table vm_wire_device_leaves() fills and the kick/submit paths scan.
+ * Defined in dev_wire.c; declared here so the pure lookup helpers above are
+ * its one documented consumer contract. */
+extern v2_dev_leaf_pa_t v2_dev_leaf_pa[V2_DEV_LEAF_PA_MAX];
+
+/* Resolve the single live transport page of `owner`, or 0 when it has none or
+ * more than one (ambiguous: fail closed). */
+static inline unsigned long dev_leaf_transport_for(const v2_dev_leaf_pa_t *m, int owner)
+{
+    int i, n = 0;
+    unsigned long pa = 0;
+    if (!m || owner < 0 || owner > (int)T_GUI)
+        return 0;
+    for (i = 0; i < V2_DEV_LEAF_PA_MAX; i++)
+    { /* bound: V2_DEV_LEAF_PA_MAX */
+        if (m[i].owner == (uint8_t)owner && m[i].pa != 0)
+        {
+            pa = m[i].pa;
+            n++;
+        }
+    }
+    return (n == 1) ? pa : 0;
 }
 
 static inline int v2_dev_leaf_mapped(const dev_leaf_desc_t *d)

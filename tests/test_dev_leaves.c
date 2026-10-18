@@ -135,6 +135,61 @@ static int test_owned_windows(void)
     return 0;
 }
 
+/* R1.4: the (owner, vpn1) -> transport-page table the read-only-leaf kick and
+ * the DMA submit path share (dev_leaves.h). gui owns TWO live transports
+ * (kbd vpn1 9, mouse vpn1 10), so a lookup keyed by the faulting vpn1 must
+ * disambiguate them; an owner with zero or two live transports cannot be
+ * resolved from a single submit and fails closed. */
+static int test_transport_table(void)
+{
+    v2_dev_leaf_pa_t t[V2_DEV_LEAF_PA_MAX];
+    unsigned long pa = 0;
+    int i;
+    for (i = 0; i < V2_DEV_LEAF_PA_MAX; i++)
+    { /* bound: V2_DEV_LEAF_PA_MAX */
+        t[i].owner = (uint8_t)DEV_LEAF_UNOWNED;
+        t[i].vpn1 = 0;
+        t[i].pa = 0;
+    }
+    /* gui: kbd (vpn1 9) + mouse (vpn1 10), both live. */
+    t[0].owner = (uint8_t)T_GUI;
+    t[0].vpn1 = 9;
+    t[0].pa = 0x90000000UL;
+    t[1].owner = (uint8_t)T_GUI;
+    t[1].vpn1 = 10;
+    t[1].pa = 0xA0000000UL;
+    /* an owner whose device was not discovered records no live page (pa 0). */
+    t[2].owner = (uint8_t)T_CRYPTBLK;
+    t[2].vpn1 = 6;
+    t[2].pa = 0;
+
+    CHECK(dev_leaf_transport_lookup(t, T_GUI, 9, &pa) == 1 && pa == 0x90000000UL);
+    CHECK(dev_leaf_transport_lookup(t, T_GUI, 10, &pa) == 1 && pa == 0xA0000000UL);
+    CHECK(dev_leaf_transport_lookup(t, T_GUI, 6, &pa) == 0);      /* wrong vpn1 */
+    CHECK(dev_leaf_transport_lookup(t, T_CRYPTBLK, 6, &pa) == 0); /* pa 0 = absent */
+    CHECK(dev_leaf_transport_count_for(t, T_GUI) == 2);
+    CHECK(dev_leaf_transport_count_for(t, T_CRYPTBLK) == 0);
+    CHECK(dev_leaf_transport_count_for(t, T_NET) == 0);
+    /* Two live transports: a single submit cannot name the queue, fail closed. */
+    CHECK(dev_leaf_transport_for(t, T_GUI) == 0);
+    /* Drop the mouse entry: exactly one live transport resolves. */
+    t[1].pa = 0;
+    CHECK(dev_leaf_transport_count_for(t, T_GUI) == 1);
+    CHECK(dev_leaf_transport_for(t, T_GUI) == 0x90000000UL);
+    CHECK(dev_leaf_transport_for(t, T_NET) == 0); /* none */
+    /* Fail closed: NULL, bad owner, non-positive vpn1, NULL out. */
+    CHECK(dev_leaf_transport_lookup(0, T_GUI, 9, &pa) == 0);
+    CHECK(dev_leaf_transport_lookup(t, -1, 9, &pa) == 0);
+    CHECK(dev_leaf_transport_lookup(t, T_GUI + 1, 9, &pa) == 0);
+    CHECK(dev_leaf_transport_lookup(t, T_GUI, 0, &pa) == 0);
+    CHECK(dev_leaf_transport_lookup(t, T_GUI, 9, 0) == 0);
+    CHECK(dev_leaf_transport_count_for(0, T_GUI) == 0);
+    CHECK(dev_leaf_transport_count_for(t, T_GUI + 1) == 0);
+    CHECK(dev_leaf_transport_for(0, T_GUI) == 0);
+    CHECK(dev_leaf_transport_for(t, T_GUI + 1) == 0);
+    return 0;
+}
+
 static int test_catalog(void)
 {
     int i;
@@ -172,6 +227,8 @@ int main(void)
     if (test_distinctness() != 0)
         return 1;
     if (test_owned_windows() != 0)
+        return 1;
+    if (test_transport_table() != 0)
         return 1;
     puts("PASS: test_dev_leaves");
     return 0;
