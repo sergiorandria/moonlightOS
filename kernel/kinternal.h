@@ -261,6 +261,10 @@ int syscall_proc_handles(uint64_t op);
 long syscall_proc_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3);
 int syscall_qube_handles(uint64_t op);
 long syscall_qube_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3);
+/* R1.5: full per-tid teardown (frames + caps + PTEs + IRQ route + device
+ * leaves, slot left T_DEAD). QDESTROY calls it per dying tid; the fatal-fault
+ * path in syscall.c calls it for the offender. Returns frames reclaimed. */
+unsigned long v2_tid_reclaim(unsigned long t);
 int frame_alloc(void);
 void frame_free(int f);
 void v2_pte_install(unsigned long t, unsigned long vpn, unsigned long frame, unsigned long rights);

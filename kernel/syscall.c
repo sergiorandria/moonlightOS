@@ -282,7 +282,7 @@ void s_trap_handler(uint64_t cause, uctx_t *ctx)
             /* Not a COW share (or no frame left) - fall through to default */
         }
     } /* close case 15 block: execution falls through to default */
-    default: { /* fault: park the offender, keep the rest running */
+    default: { /* fault: reclaim the offender, keep the rest running */
         uint64_t fva;
         asm volatile("csrr %0, stval" : "=r"(fva));
         kputs("[fault] tcb=");
@@ -301,8 +301,12 @@ void s_trap_handler(uint64_t cause, uctx_t *ctx)
             uint8_t d = (fva >> b) & 0xF;
             sbi_putchar(d < 10 ? '0' + d : 'a' + d - 10);
         }
-        kputs("\n parked; others continue\n");
-        threads[cur].state = T_PARKED;
+        kputs("\n reclaimed; others continue\n");
+        /* R1.5: a fatal fault must not merely park the offender — that
+         * leaks its frames and caps until something else reuses the slot,
+         * so ~10 faults exhaust the pool. Reclaim it here (same teardown
+         * QDESTROY uses) and leave the slot T_DEAD/reusable. */
+        (void)v2_tid_reclaim((unsigned long)cur);
         int n = pick_next();
         if (n < 0)
             halt_no_runnable();

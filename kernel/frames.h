@@ -106,4 +106,27 @@ static inline unsigned long v2_frames_free_count(const v2_frames_t *p)
     return n;
 }
 
+/* The one home for "which frames does tid t name": every valid mapping,
+ * then every valid non-root cap (roots are allocator authority, not
+ * ownership — mirror v2_revoke). Fills out[0..cap) and returns the count,
+ * which never exceeds V2_VPN_SLOTS + V2_CAP_SLOTS (callers pass that exact
+ * maximum). Consumed by the QDESTROY reclaim, the process slot-reuse paths
+ * and the R1.5 fatal-fault reclaim (kernel/syscall_qube.c v2_tid_reclaim)
+ * so the tid's footprint is computed in exactly one place. Fail closed:
+ * a bad argument yields 0 (no writes). */
+static inline int v2_frames_of_tid(const v2_caps_t *st, unsigned long tid,
+                                   unsigned long *out, int cap)
+{
+    int n = 0, i;
+    if (!st || !out || cap <= 0 || tid >= (unsigned long)V2_CAP_THREADS)
+        return 0;
+    for (i = 0; i < V2_VPN_SLOTS && n < cap; i++) /* bound: V2_VPN_SLOTS */
+        if (st->vm[tid][i].valid)
+            out[n++] = st->vm[tid][i].frame;
+    for (i = 0; i < V2_CAP_SLOTS && n < cap; i++) /* bound: V2_CAP_SLOTS */
+        if (st->caps[tid][i].valid && !st->caps[tid][i].root)
+            out[n++] = st->caps[tid][i].obj;
+    return n;
+}
+
 #endif /* V2_FRAMES_H */

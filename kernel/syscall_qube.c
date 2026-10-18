@@ -7,10 +7,44 @@
 
 #include "caps.h"
 #include "elf.h"
+#include "frames.h"
 #include "initrd.h"
 #include "irq.h"
 #include "kinternal.h"
 #include "qube.h"
+
+/* v2_tid_reclaim: the full per-tid teardown (R1.5). Drops every frame the
+ * tid names (shared frames are spared by frame_teardown_owned), clears its
+ * hardware PTEs, revokes its device authority (every IRQ route it owns +
+ * the PLIC line + its device leaves), and marks the slot T_DEAD so a later
+ * SPAWN/FORK/QCREATE can reuse it. This is the one home for the teardown
+ * QDESTROY used inline and the fatal-fault path now needs: without it a
+ * fatal fault only parked the offender, leaking its frames and caps until
+ * something else reused the slot (~10 faults exhausted the 128-frame pool).
+ * Fail closed: a bad tid is a no-op returning 0. Returns the number of
+ * frames named/reclaimed. */
+unsigned long v2_tid_reclaim(unsigned long t)
+{
+    unsigned long frames[V2_VPN_SLOTS + V2_CAP_SLOTS];
+    int n, i;
+    if (t >= (unsigned long)NTHREADS)
+        return 0;
+    n = v2_frames_of_tid(&caps, t, frames, (int)(V2_VPN_SLOTS + V2_CAP_SLOTS));
+    for (i = 0; i < n; i++) /* bound: V2_VPN_SLOTS + V2_CAP_SLOTS */
+        frame_teardown_owned(t, frames[i]);
+    for (i = 0; i < V2_VPN_SLOTS; i++) /* bound: V2_VPN_SLOTS */
+        v2_pte_clear(t, (unsigned long)i);
+    (void)irq_release_tid((int)t);
+    vm_clear_device_leaves((int)t);
+    threads[t].state = T_DEAD;
+    threads[t].wait_kind = V2_WK_NONE;
+    threads[t].ipc_ptr = 0;
+    threads[t].ipc_cap = 0;
+    threads[t].notify = 0;
+    qube_of[t] = 0;
+    v2_sfence_all();
+    return (unsigned long)n;
+}
 
 int syscall_qube_handles(uint64_t op)
 {
@@ -224,42 +258,14 @@ long syscall_qube_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
          * mappings before the live-check could see them (then freed
          * under their stale PTEs). UNSHARED frames are fully
          * revoked + scrubbed + freed (no QCREATE/QDESTROY pool
-         * leak). Dead co-owners resolve by processing order. */
+         * leak). Dead co-owners resolve by processing order. The
+         * teardown body lives in v2_tid_reclaim(), shared with the
+         * R1.5 fatal-fault path. */
         for (int t = 0; t < NTHREADS; t++)
         { /* bound: NTHREADS */
-            unsigned long dying_frames[V2_VPN_SLOTS + V2_CAP_SLOTS];
-            int dying_n = 0;
-            int s;
             if (qube_of[t] != (uint8_t)label)
                 continue;
-            /* Snapshot every frame this thread names (mappings +
-             * caps; teardown is idempotent so no dedupe needed). */
-            for (int i = 0; i < V2_VPN_SLOTS; i++)
-            { /* bound: V2_VPN_SLOTS */
-                if (caps.vm[t][i].valid)
-                    dying_frames[dying_n++] = caps.vm[t][i].frame;
-            }
-            for (s = 0; s < V2_CAP_SLOTS; s++)
-            { /* bound: V2_CAP_SLOTS */
-                if (caps.caps[t][s].valid && !caps.caps[t][s].root)
-                    dying_frames[dying_n++] = caps.caps[t][s].obj;
-            }
-            for (int i = 0; i < dying_n; i++)
-                frame_teardown_owned((unsigned long)t, dying_frames[i]);
-            for (int vpn = 0; vpn < V2_VPN_SLOTS; vpn++) /* bound: V2_VPN_SLOTS */
-                v2_pte_clear((unsigned long)t, (unsigned long)vpn);
-            /* R1.3 teardown revocation: a destroyed tid must keep no
-             * authority. Release every IRQ route it owns (unbind +
-             * PLIC disable) and drop its device-leaf wiring, so a
-             * reused slot cannot inherit the old route/PLIC/leaves. */
-            (void)irq_release_tid(t);
-            vm_clear_device_leaves(t);
-            threads[t].state = T_DEAD;
-            threads[t].wait_kind = V2_WK_NONE;
-            threads[t].ipc_ptr = 0;
-            threads[t].ipc_cap = 0;
-            threads[t].notify = 0;
-            qube_of[t] = 0;
+            (void)v2_tid_reclaim((unsigned long)t);
         }
         v2_sfence_all();
         kputs("QUB: qube");

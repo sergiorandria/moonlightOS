@@ -163,12 +163,59 @@ static void test_destroy_cycle(void)
     printf("destroy cycle x100 (no pool shrink): PASS\n");
 }
 
+/* R1.5: a fatal fault reclaims the thread's frames — it must not merely
+ * park it (which leaks the pool). Model the reclaim core the fault path
+ * calls: v2_frames_of_tid() names every frame the tid holds (mappings AND
+ * cap-only references), and draining that set returns the pool to its
+ * baseline every round. The pre-1.6 code had no such call at all; a
+ * snapshot that reads only the mapping table drops the cap-only frame and
+ * the CHECK(n == 3) below trips. */
+static void test_fault_reclaim(void)
+{
+    v2_frames_t p;
+    v2_caps_t st;
+    unsigned long frames[V2_VPN_SLOTS + V2_CAP_SLOTS];
+    unsigned long baseline;
+    int round, n, i;
+
+    v2_frames_init(&p);
+    v2_caps_init(&st, 4);
+    baseline = v2_frames_free_count(&p);
+
+    for (round = 0; round < 50; round++) {
+        int a, b, c;
+        a = v2_frames_alloc(&p, 2);
+        b = v2_frames_alloc(&p, 2);
+        c = v2_frames_alloc(&p, 2);
+        CHECK(a > 0 && b > 0 && c > 0);
+        /* Two mapped frames... */
+        st.vm[2][0].valid = 1; st.vm[2][0].vpn = 0;
+        st.vm[2][0].frame = (unsigned long)a; st.vm[2][0].rights = V2_RIGHT_RW;
+        st.vm[2][1].valid = 1; st.vm[2][1].vpn = 1;
+        st.vm[2][1].frame = (unsigned long)b; st.vm[2][1].rights = V2_RIGHT_R;
+        /* ...and one named only by a non-root cap. */
+        st.caps[2][0].valid = 1; st.caps[2][0].obj = (unsigned long)c;
+        st.caps[2][0].rights = V2_RIGHT_RW; st.caps[2][0].root = 0;
+
+        n = v2_frames_of_tid(&st, 2, frames, (int)(V2_VPN_SLOTS + V2_CAP_SLOTS));
+        CHECK(n == 3);
+        for (i = 0; i < n; i++) {
+            v2_revoke_frame(&st, frames[i]);
+            CHECK(v2_frames_release(&p, frames[i]) == V2_OK);
+        }
+        CHECK(v2_frames_free_count(&p) == baseline);
+        CHECK(v2_frames_of_tid(&st, 2, frames, (int)(V2_VPN_SLOTS + V2_CAP_SLOTS)) == 0);
+    }
+    printf("fault reclaim x50 (pool returns to baseline): PASS\n");
+}
+
 int main(void)
 {
     test_pool();
     test_owners();
     test_revoke_frame();
     test_destroy_cycle();
+    test_fault_reclaim();
     printf("test_frames: ALL PASS\n");
     return 0;
 }

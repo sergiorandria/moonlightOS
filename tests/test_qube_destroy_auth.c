@@ -43,10 +43,15 @@ void kputdec(unsigned long v)
 {
     (void)v;
 }
+/* R1.5: the reclaim core calls frame_teardown_owned once per frame the tid
+ * names (mappings + non-root caps); record it so the v2_tid_reclaim vector
+ * can assert the footprint was really torn down. */
+static int teardown_calls[NTHREADS];
 void frame_teardown_owned(unsigned long t, unsigned long f)
 {
-    (void)t;
     (void)f;
+    if (t < (unsigned long)NTHREADS)
+        teardown_calls[t]++;
 }
 void v2_pte_clear(unsigned long t, unsigned long vpn)
 {
@@ -209,6 +214,44 @@ int main(void)
     cur = 2;
     CHECK(syscall_qube_invoke(V2_INV_QDESTROY, 2, 0, 0) == V2_OK);
     CHECK(threads[1].state == T_DEAD);
+
+    /* R1.5 fatal-fault reclaim: the fault path calls v2_tid_reclaim(), which
+     * QDESTROY now also uses. Drive it directly on a live tid that names two
+     * frames (one mapping, one cap-only) and owns an IRQ route + enabled
+     * line: everything must be released and the slot left T_DEAD so a later
+     * SPAWN can reuse it. This is the assertion that goes RED if the reclaim
+     * call is disabled (frames park-leak instead of being reclaimed). */
+    reset_state();
+    irq_init();
+    vm_clear_total = 0;
+    for (int t = 0; t < NTHREADS; t++)
+    {
+        vm_clear_calls[t] = 0;
+        teardown_calls[t] = 0;
+    }
+    threads[1].state = T_RUNNABLE;
+    qube_of[1] = 3;
+    caps.vm[1][0].valid = 1;
+    caps.vm[1][0].vpn = 0;
+    caps.vm[1][0].frame = 7;
+    caps.vm[1][0].rights = V2_RIGHT_RW;
+    caps.caps[1][0].valid = 1;
+    caps.caps[1][0].obj = 8;
+    caps.caps[1][0].rights = V2_RIGHT_RW;
+    caps.caps[1][0].root = 0;
+    CHECK(irq_bind(5, 1, IRQ_KIND_NET, NET_IRQ_BIT) == 0);
+    irq_plic_enable(5);
+    CHECK(v2_tid_reclaim(1) == 2); /* mapping frame 7 + cap frame 8 */
+    CHECK(threads[1].state == T_DEAD);
+    CHECK(qube_of[1] == 0);
+    /* Both frames this tid named were submitted to the teardown (the stub
+     * records the calls; the real frame_teardown_owned drops the caps). */
+    CHECK(teardown_calls[1] == 2);
+    CHECK(vm_clear_calls[1] == 1);
+    CHECK(!irq_lookup(5, &tid, &kind, &bits));
+    CHECK(!irq_plic_is_enabled(5));
+    /* A bad tid is a fail-closed no-op. */
+    CHECK(v2_tid_reclaim((unsigned long)NTHREADS) == 0);
 
     /* Label 0 still rejected (existing behavior preserved). */
     reset_state();
