@@ -9,10 +9,13 @@
 #include "../kernel/caps.h"
 
 /* frame_alloc_slot: host-sim copy (mirrors kernel kboot.c) */
-int frame_alloc_slot(v2_caps_t *caps, unsigned long tid) {
+int frame_alloc_slot(v2_caps_t *caps, unsigned long tid)
+{
     /* For host testing, skip actual frame bitmap — just find empty slot */
-    for (int i = 0; i < V2_CAP_SLOTS; i++) {
-        if (!caps->caps[tid][i].valid) {
+    for (int i = 0; i < V2_CAP_SLOTS; i++)
+    {
+        if (!caps->caps[tid][i].valid)
+        {
             caps->caps[tid][i].valid = 1;
             caps->caps[tid][i].obj = (unsigned long)i % V2_FRAMES_MAX;
             caps->caps[tid][i].rights = V2_RIGHT_RW;
@@ -23,18 +26,24 @@ int frame_alloc_slot(v2_caps_t *caps, unsigned long tid) {
     return V2_ERR_OVERFLOW;
 }
 
-#define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (0)
+#define CHECK(c)                                                                                                       \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        if (!(c))                                                                                                      \
+        {                                                                                                              \
+            printf("FAIL line %d: %s\n", __LINE__, #c);                                                                \
+            return 1;                                                                                                  \
+        }                                                                                                              \
+    } while (0)
 
-static int caps_equal_slot(const v2_caps_t *a, const v2_caps_t *b,
-                           unsigned long t, unsigned long s)
+static int caps_equal_slot(const v2_caps_t *a, const v2_caps_t *b, unsigned long t, unsigned long s)
 {
-    return a->caps[t][s].valid == b->caps[t][s].valid &&
-           a->caps[t][s].obj == b->caps[t][s].obj &&
-           a->caps[t][s].rights == b->caps[t][s].rights &&
-           a->caps[t][s].root == b->caps[t][s].root;
+    return a->caps[t][s].valid == b->caps[t][s].valid && a->caps[t][s].obj == b->caps[t][s].obj &&
+           a->caps[t][s].rights == b->caps[t][s].rights && a->caps[t][s].root == b->caps[t][s].root;
 }
 
-int main(void) {
+int main(void)
+{
     v2_caps_t st, snap;
     uint64_t v;
     unsigned long i;
@@ -49,7 +58,8 @@ int main(void) {
      * rest empty. */
     v2_caps_init(&st, 2);
     CHECK(st.nthreads == 2);
-    for (i = 0; i < (unsigned long)V2_CAP_SLOTS; i++) {
+    for (i = 0; i < (unsigned long)V2_CAP_SLOTS; i++)
+    {
         CHECK(v2_has_cap(&st, 0, i));
         CHECK(st.caps[0][i].root);
         CHECK(st.caps[0][i].obj == i);
@@ -57,7 +67,7 @@ int main(void) {
     }
     for (i = 0; i < (unsigned long)V2_FRAMES_MAX; i++)
         CHECK(!v2_has_cap(&st, 1, i));
-    CHECK(!v2_has_cap(&st, 2, 0)); /* beyond live count: fail-closed */
+    CHECK(!v2_has_cap(&st, 2, 0));            /* beyond live count: fail-closed */
     CHECK(!v2_has_cap(&st, 0, V2_CAP_SLOTS)); /* slot OOB: fail-closed */
 
     /* No access before any grant/map (mirrors d_init_noaccess). */
@@ -82,23 +92,23 @@ int main(void) {
     CHECK(v2_write(&st, 1, 9, 7) == V2_ERR_INVALID);
     CHECK(v2_read(&st, 1, 9, &v) == V2_ERR_INVALID && v == 0);
     CHECK(v2_unmap(&st, 1, 9) == V2_ERR_INVALID); /* already gone */
-    CHECK(v2_map(&st, 1, 0, 9) == V2_OK); /* re-map for revoke test */
+    CHECK(v2_map(&st, 1, 0, 9) == V2_OK);         /* re-map for revoke test */
 
     /* Mint attenuation: R-only copy in slot 1, RW kept in slot 0. */
     CHECK(v2_mint(&st, 1, 0, V2_RIGHT_R, 1) == V2_OK);
     CHECK(st.caps[1][1].rights == V2_RIGHT_R && !st.caps[1][1].root);
-    CHECK(v2_map(&st, 1, 1, 10) == V2_OK); /* R-only mapping */
-    CHECK(v2_write(&st, 1, 10, 7) == V2_ERR_INVALID); /* mapping lacks W */
+    CHECK(v2_map(&st, 1, 1, 10) == V2_OK);              /* R-only mapping */
+    CHECK(v2_write(&st, 1, 10, 7) == V2_ERR_INVALID);   /* mapping lacks W */
     CHECK(v2_read(&st, 1, 10, &v) == V2_OK && v == 42); /* R works */
     /* Escalation attempts fail closed (d_mint_rejects_escalation/exec). */
-    CHECK(v2_mint(&st, 1, 0, V2_RIGHT_RW, 2) == V2_OK); /* RW copy is fine */
+    CHECK(v2_mint(&st, 1, 0, V2_RIGHT_RW, 2) == V2_OK);          /* RW copy is fine */
     CHECK(v2_mint(&st, 1, 1, V2_RIGHT_RW, 3) == V2_ERR_INVALID); /* R->RW no */
-    CHECK(v2_mint(&st, 1, 0, V2_RIGHT_X, 3) == V2_ERR_INVALID); /* X never */
+    CHECK(v2_mint(&st, 1, 0, V2_RIGHT_X, 3) == V2_ERR_INVALID);  /* X never */
     CHECK(v2_mint(&st, 1, 0, V2_RIGHT_RW | V2_RIGHT_X, 3) == V2_ERR_INVALID);
     CHECK(v2_mint(&st, 1, 9, V2_RIGHT_R, 3) == V2_ERR_INVALID); /* no slot */
     CHECK(v2_mint(&st, 0, 0, V2_RIGHT_R, 0) == V2_ERR_INVALID); /* occupied */
-    CHECK(v2_grant(&st, 1, 9, 0, 4) == V2_ERR_INVALID); /* non-holder */
-    CHECK(v2_grant(&st, 0, 0, 9, 0) == V2_ERR_INVALID); /* bad target */
+    CHECK(v2_grant(&st, 1, 9, 0, 4) == V2_ERR_INVALID);         /* non-holder */
+    CHECK(v2_grant(&st, 0, 0, 9, 0) == V2_ERR_INVALID);         /* bad target */
     CHECK(v2_vm_noexec(&st));
 
     /* Revoke clears granted caps + mappings; roots survive
@@ -137,17 +147,25 @@ int main(void) {
     CHECK(v2_vm_noexec(&st));
 
     /* ELF validation (elf_ok mutants + mapping). */
-    ph[0].vpn = 5; ph[0].len = 1; ph[0].write = 0; ph[0].exec = 1;
-    ph[1].vpn = 6; ph[1].len = 2; ph[1].write = 1; ph[1].exec = 0;
+    ph[0].vpn = 5;
+    ph[0].len = 1;
+    ph[0].write = 0;
+    ph[0].exec = 1;
+    ph[1].vpn = 6;
+    ph[1].len = 2;
+    ph[1].write = 1;
+    ph[1].exec = 0;
     CHECK(v2_elf_ok(1, ph, 2));
     CHECK(v2_elf_map_count(ph, 2) == 3);
     CHECK(v2_elf_map(ph, 2, vpns, ws, 8, &n) == V2_OK && n == 3);
     CHECK(vpns[0] == 5 && ws[0] == 0);
     CHECK(vpns[1] == 6 && ws[1] == 1 && vpns[2] == 7 && ws[2] == 1);
     CHECK(v2_elf_map(ph, 2, vpns, ws, 2, &n) == V2_ERR_OVERFLOW); /* too small */
-    ph[0].write = 1; ph[0].exec = 1;
+    ph[0].write = 1;
+    ph[0].exec = 1;
     CHECK(!v2_elf_ok(1, ph, 2)); /* RWX rejected (d_mutant_rwx) */
-    ph[0].write = 0; ph[0].exec = 1;
+    ph[0].write = 0;
+    ph[0].exec = 1;
     CHECK(!v2_elf_ok(0, ph, 2)); /* bad magic */
     CHECK(!v2_elf_ok(1, ph, 0)); /* no segments */
     CHECK(!v2_elf_ok(1, ph, 5)); /* too many */
@@ -164,7 +182,7 @@ int main(void) {
     CHECK(v2_map(&st, 1, 0, 9) == V2_OK);
 
     /* bad thread: tid > nthreads (nthreads=2, tid=2 is out of range) */
-    CHECK(v2_has_cap(&st, 2, 0) == 0);  /* fail-closed: beyond live count */
+    CHECK(v2_has_cap(&st, 2, 0) == 0); /* fail-closed: beyond live count */
     CHECK(v2_write(&st, 2, 9, 42) == V2_ERR_INVALID);
     CHECK(v2_read(&st, 2, 9, &v) == V2_ERR_INVALID);
 
@@ -174,7 +192,7 @@ int main(void) {
 
     /* rights-with-X: X alone now allowed (for ELF code caps), but W+X rejected (W^X) */
     /* Note: X can't be minted from RW (attenuation only). Test negative W^X cases with existing RW caps. */
-    CHECK(v2_mint(&st, 1, 0, V2_RIGHT_W | V2_RIGHT_X, 3) == V2_ERR_INVALID); /* W+X rejected */
+    CHECK(v2_mint(&st, 1, 0, V2_RIGHT_W | V2_RIGHT_X, 3) == V2_ERR_INVALID);              /* W+X rejected */
     CHECK(v2_mint(&st, 1, 0, V2_RIGHT_R | V2_RIGHT_W | V2_RIGHT_X, 4) == V2_ERR_INVALID); /* RWX rejected */
 
     /* cap_ok rejects W+X */
@@ -182,6 +200,14 @@ int main(void) {
     CHECK(v2_cap_ok(0, V2_RIGHT_W | V2_RIGHT_X) == 0);
     CHECK(v2_cap_ok(0, V2_RIGHT_X) == 1);
     CHECK(v2_cap_ok(0, V2_RIGHT_R | V2_RIGHT_X) == 1);
+
+    /* R1.9/S10: a QX-only cap names no frame (V2_QX_OBJ) and is a valid
+     * capability; every other out-of-range obj is still rejected. */
+    CHECK(v2_cap_ok(V2_QX_OBJ, V2_RIGHT_QX) == 1);
+    CHECK(v2_cap_ok(V2_QX_OBJ, V2_RIGHT_QX | V2_RIGHT_W) == 0); /* not QX-only */
+    CHECK(v2_cap_ok(V2_QX_OBJ, V2_RIGHT_QX | V2_RIGHT_R) == 0); /* not QX-only */
+    CHECK(v2_cap_ok(V2_FRAMES_MAX, 0) == 0);                    /* no rights, out of range */
+    CHECK(v2_cap_ok(V2_FRAMES_MAX - 1, V2_RIGHT_R) == 1);       /* last real frame */
 
     /* write / read / unmap unmapped vpn */
     CHECK(v2_write(&st, 1, 31, 42) == V2_ERR_INVALID); /* vpn 31 has no mapping */
@@ -225,8 +251,10 @@ int main(void) {
         rc = frame_alloc_slot(&st, 1);
         assert(rc == V2_OK);
         int allocated_slot = -1;
-        for (int i = 0; i < V2_CAP_SLOTS; i++) { /* bound: V2_CAP_SLOTS */
-            if (st.caps[1][i].valid && !st.caps[1][i].root) {
+        for (int i = 0; i < V2_CAP_SLOTS; i++)
+        { /* bound: V2_CAP_SLOTS */
+            if (st.caps[1][i].valid && !st.caps[1][i].root)
+            {
                 allocated_slot = i;
                 break;
             }

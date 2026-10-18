@@ -56,6 +56,11 @@
  * The LFB is MMIO-leaf range (l0_guifb, never pool frames). */
 #define V2_FRAMES_MAX 128
 #define V2_CAP_SLOTS 64
+/* R1.9/S10: a QX-only capability (the qube-cross gate bit) names NO frame.
+ * v2_cap_ok accepts this sentinel obj only for a QX-only cap, so a boot-granted
+ * QX right is a valid capability rather than a frame reference. Never used as
+ * a frame id anywhere (frame_teardown_owned already no-ops on obj >= TOTAL). */
+#define V2_QX_OBJ ((unsigned long)V2_FRAMES_MAX)
 /* FDE growth (Task 3): 8 -> 10 threads (vault tid 8, cryptblk tid 9).
  * S4a growth: 10 -> 11 threads (gui tid 10).
  * Page tables (kboot root_pt_t/l1_t/l0_u_t), qube_of[], u_sp[] and the
@@ -129,12 +134,16 @@ typedef struct
 
 static inline int v2_cap_ok(unsigned long obj, unsigned long rights)
 {
-    if (obj >= (unsigned long)V2_FRAMES_MAX)
-        return 0;
     if (rights & ~(V2_RIGHT_R | V2_RIGHT_W | V2_RIGHT_X | V2_RIGHT_QX))
         return 0;
     if ((rights & V2_RIGHT_W) && (rights & V2_RIGHT_X))
         return 0; /* W^X: never both write and execute */
+    if (obj >= (unsigned long)V2_FRAMES_MAX)
+    {
+        /* Only a QX-only cap may carry the no-frame sentinel; every other
+         * out-of-range obj is not a capability (the frame-id path). */
+        return (rights & (V2_RIGHT_R | V2_RIGHT_W | V2_RIGHT_X)) == 0 && (rights & V2_RIGHT_QX) != 0 ? 1 : 0;
+    }
     return 1;
 }
 

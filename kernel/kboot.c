@@ -17,6 +17,30 @@
 #include "stack_layout.h"
 #include "uentry.h"
 
+/* R1.9/S10: grant one QX capability (the qube-cross IPC gate bit) to `tid`.
+ * The IPC raw gate (qube_raw_ok) denies a cross-qube delivery unless the
+ * SENDER holds QX, so a service placed in a non-zero qube needs QX both to
+ * reach its peer and to be reached by it. QX is an IPC gate bit only, never a
+ * memory right (caps.h): the cap names no frame (V2_QX_OBJ) and carries no
+ * R/W/X. Fails silently (no free slot) rather than corrupting a frame cap. */
+static void qube_grant_qx(int tid)
+{
+    int s;
+    if (tid < 0 || tid >= NTHREADS)
+        return;
+    for (s = 0; s < V2_CAP_SLOTS; s++)
+    { /* bound: V2_CAP_SLOTS */
+        if (!caps.caps[tid][s].valid)
+        {
+            caps.caps[tid][s].valid = 1;
+            caps.caps[tid][s].obj = V2_QX_OBJ;
+            caps.caps[tid][s].rights = V2_RIGHT_QX;
+            caps.caps[tid][s].root = 0;
+            return;
+        }
+    }
+}
+
 void kboot(void)
 {
     irq_init();
@@ -121,26 +145,35 @@ void kboot(void)
     int sp_gui = elf_loader_spawn("gui", 10, 10, "FAIL; parked");
     int services_up = sp_mem && sp_shell && sp_console && sp_tty && sp_vault && sp_cryptblk && sp_gui;
 
-    /* Qube assignments (production microkernel - all services in qube 0):
-     * For the production microkernel, all services run in qube 0 (system qube)
-     * to allow free IPC communication without qube security barriers.
+    /* Qube assignments (R1.9 / S10): the vault<->cryptblk seed handoff checks
+     * the peer's qube (cryptblk requires the reply's sqb == 6; vault's RANDOM
+     * arm requires the request's req_qb == 7), so those two services sit in the
+     * qubes their own protocol requires. Every other service stays in qube 0.
+     * qube_next stays 1: boot consumes no QCREATE label.
      * - Thread 0: kernel (qube 0)
-     * - Thread 1: shell/moonsh (qube 0)
+     * - Thread 1: shell/moonsh (qube 0, QX: the liveness prober pings every
+     *   service, so it must cross into qube 6/7)
      * - Thread 2: mem_server (qube 0)
      * - Thread 3: console (qube 0)
      * - Thread 4: tty (qube 0)
-     * - Thread 8: vault (qube 0)
-     * - Thread 9: cryptblk (qube 0)
+     * - Thread 8: vault (qube 6, QX: replies to qube-7 cryptblk)
+     * - Thread 9: cryptblk (qube 7, QX: requests the qube-6 seed)
      * - Thread 10: gui (qube 0)
      */
     qube_of[1] = 0;  /* Shell */
     qube_of[2] = 0;  /* mem_server */
     qube_of[3] = 0;  /* console */
     qube_of[4] = 0;  /* tty */
-    qube_of[8] = 0;  /* vault */
-    qube_of[9] = 0;  /* cryptblk */
+    qube_of[8] = 6;  /* vault */
+    qube_of[9] = 7;  /* cryptblk */
     qube_of[10] = 0; /* gui */
     qube_next = 1;   /* Next available qube for future isolation */
+    /* QX grants (see qube_grant_qx): the IPC raw gate denies a cross-qube
+     * delivery unless the sender holds QX, so the prober and both ends of the
+     * vault<->cryptblk rendezvous are granted QX at boot. */
+    qube_grant_qx(1);
+    qube_grant_qx(8);
+    qube_grant_qx(9);
 
     /* Honest boot marker: the gate asserts this exact whole line. If any
      * spawn above failed, print a clearly-not-passing alternative so the

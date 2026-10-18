@@ -123,33 +123,25 @@ static void shell_live_marker(uint32_t tid)
  * "[spawn] X ELF ok" marker cannot.
  *
  * Pinged targets: mem_server (2), console (3), tty (4), vault (8), and
- * cryptblk (9). Expected to answer: the first four. cryptblk parks in its
- * boot-time vault-seed handoff before ever reaching its service loop, so it
- * is currently expected to stay silent (root cause + evidence: tracked
- * finding S10 in docs/PRODUCTION_READINESS.md; pre-existing defect, not
- * introduced here). Its load is still asserted via "[spawn] cryptblk ELF ok".
- *   - cryptblk (9) is pinged anyway, but is NOT part of the drain's
- *     completion set: a silent tid 9 must never block this prober or
- *     deadlock boot. If it answers within the drain window, its PONG is
- *     printed and tools/verify.sh fails the gate (that pin asserts
- *     "LIVE: tid=9 ok" ABSENT). V2 has no timer-armed receive, so a PONG
- *     that arrives after the four expected replies is not observed this
- *     boot; in that case the pin lags by one boot rather than failing
- *     immediately.
+ * cryptblk (9) — all five are expected to answer, and all five are part of
+ * the drain's completion set. cryptblk (9) reaches its service loop after the
+ * R1.9/S10 fix (qube 6/7 + QX, see kernel/kboot.c); while it is still in its
+ * one-time vault-seed handoff it answers a probe that lands on endpoint 9 and
+ * keeps waiting for the vault (userspace/cryptblk/v2_main.c crypt_get_seed),
+ * so the marker is deterministic rather than timing-dependent.
  *   - gui (10): not an IPC server (no receive loop); covered by its three
  *     readiness markers.
  *
  * All pings are sent before the first wait so a service that never answers
- * leaves only its OWN marker missing. The wait is bounded by the four
+ * leaves only its OWN marker missing. The wait is bounded by the five
  * expected replies; a wedged service is bounded by the gate's QEMU timeout,
  * since V2 has no timer-armed receive. */
 static void shell_probe_services(void)
 {
     static const uint32_t targets[] = {SERVICE_MEM, SERVICE_CONSOLE, SERVICE_TTY, SERVICE_VAULT, SERVICE_CRYPTBLK};
-    /* targets[0 .. n_expected-1] are the ones we drain for. SERVICE_CRYPTBLK
-     * (last) is deliberately outside the completion set. */
     const uint32_t n = (uint32_t)(sizeof(targets) / sizeof(targets[0]));
-    const uint32_t n_expected = 4;
+    /* Every pinged service is expected to answer (targets[0 .. n_expected-1]). */
+    const uint32_t n_expected = n;
     const uint32_t want = (1u << n_expected) - 1u;
     ipc_msg_header_t ping = {.msg_type = MSG_PING, .msg_id = 0};
     uint32_t seen = 0;

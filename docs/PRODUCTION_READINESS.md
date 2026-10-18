@@ -110,7 +110,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 | S7 | **Med** | `vault key_release` can block forever holding the VMK frame + grant (blocking `u_recv` despite a "tick-bounded" claim). | `vault/v2_main.c:598-619` |
 | S8 | **Med** | `ipc_helpers` reply matching ignores `msg_id` and permanently discards non-matching traffic; `ipc_check_flow_control` is `return 0`. | `lib/ipc_helpers.c:63-64,95-101,197-200` |
 | S9 | **Med** | `vfs_server`/`sched_server`/`qrexec`/`firewall`/`adminvm` are not built/spawned; AdminVM auto-approves. | `userspace/Makefile:56`, `mkinitrd.sh:34-46` |
-| S10 | **High** | cryptblk (tid 9) never reaches its service loop in the shipped boot, so it is a **dead service behind a green gate**: `crypt_get_seed` accepts only a seed reply stamped from qube 6, and vault's RANDOM arm accepts only a request stamped from qube 7, but the shipped boot places every service in qube 0, so vault replies `R_DENY` and cryptblk parks before it can receive. The gate pings it but pins it ABSENT (fail-closed inverse assertion), which is the durable record of this gap. | `userspace/cryptblk/v2_main.c:383`, `userspace/vault/v2_main.c:713`, `kernel/kboot.c:126-132`; pin `tools/verify.sh:449-464` |
+| S10 | **High** | **FIXED 2026-10-18 (Task 1.10 / R1.9); pin promoted to positive.** cryptblk (tid 9) did not reach its service loop in the shipped boot, making it a **dead service behind a green gate**: `crypt_get_seed` accepts only a seed reply stamped from qube 6, and vault's RANDOM arm accepts only a request stamped from qube 7, but the shipped boot placed every service in qube 0, so vault replied `R_DENY` and cryptblk parked before it could receive. The boot now assigns vault qube 6 and cryptblk qube 7 (`qube_of[]`, `kernel/kboot.c`) and grants QX to the cross-qube pair, cryptblk's boot seed fetch answers the liveness ping and keeps waiting for the vault reply, and the gate asserts `LIVE: tid=9 ok` plus a `CRYPT: rw ok` round-trip. | `userspace/cryptblk/v2_main.c:383`, `userspace/vault/v2_main.c:713`, `kernel/kboot.c:126-132`; pins `tools/verify.sh` (live cryptblk + rw round-trip) |
 
 ### D. Network stack + libc
 
@@ -148,7 +148,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 - **R0.2** `verify.sh` MUST exit non-zero if the kernel build or Isabelle build fails.
 - **R0.3** `verify.sh` MUST gate the shipping shell engine (`shell_core.h`) and the 11 ungated real tests; it MUST NOT rely on the dead `shell.c`.
 - **R0.4** QEMU markers MUST be exact-line anchored, and "Services … up" MUST print only if every spawn succeeded.
-- **R0.5** The gate MUST prove at least one live IPC round-trip per IPC-serving service. Delivered: mem_server (2), console (3), tty (4) and vault (8) answer a boot MSG_PING with MSG_PONG. gui (10) is excluded by design — it is a driver with no receive loop, covered by its `GUI:` readiness markers. cryptblk (9) is pinged but pinned ABSENT by a fail-closed inverse assertion because it parks before its service loop (S10); that pin is the gate's record of the gap and MUST become a positive assertion once R1.9 is fixed.
+- **R0.5** The gate MUST prove at least one live IPC round-trip per IPC-serving service. Delivered: mem_server (2), console (3), tty (4), vault (8) and cryptblk (9) answer a boot MSG_PING with MSG_PONG. gui (10) is excluded by design — it is a driver with no receive loop, covered by its `GUI:` readiness markers. cryptblk's pin is a positive assertion as of Task 1.10 (it no longer parks); the boot seed fetch answers a stray ping and keeps waiting for the vault reply, so the marker is deterministic.
 - **R0.6** `initrd_data.c` MUST be regenerated from the current ELFs before the kernel build, and the gate MUST fail if it is stale.
 - **R0.7** The gate MUST delete kernel build artifacts before building (no stale-ELF pass).
 
@@ -161,7 +161,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 - **R1.6** `SPAWN` slot reuse MUST reclaim cap-referenced frames. (K7)
 - **R1.7** `FORK` MUST map the child stack and resume at the correct `sepc`. (K5)
 - **R1.8** `V2_INV_ELF_CHECK` MUST validate the user pointer before dereference. (K4)
-- **R1.9** The shipped boot MUST place each service in the qube its boot handoff requires (or the handoffs MUST use the shipped qube assignment), so cryptblk reaches its service loop; once it does, the gate's `LIVE: tid=9 ok` inverse pin MUST be promoted to a positive assertion. (S10)
+- **R1.9** The shipped boot MUST place each service in the qube its boot handoff requires (or the handoffs MUST use the shipped qube assignment), so cryptblk reaches its service loop; once it does, the gate's `LIVE: tid=9 ok` inverse pin MUST be promoted to a positive assertion. (S10) — **Satisfied 2026-10-18 (Task 1.10):** `qube_of[8]=6`/`qube_of[9]=7` with QX granted to tids 1/8/9 (`kernel/kboot.c`); the pin is positive and a `CRYPT: rw ok` functional pin was added to close the message-ordering hole.
 
 ### Phase 2 — Security model
 - **R2.1** A QX capability MUST be mintable so cross-qube IPC is possible.

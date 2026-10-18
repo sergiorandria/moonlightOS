@@ -365,20 +365,26 @@ if [ -f kernel/build/moonlight.elf ]; then
       -device virtio-blk-device,drive=hd0 -device bochs-display -device virtio-keyboard-device \
       -device virtio-mouse-device > /tmp/v2_qemu.log 2>&1 &
     QPID=$!
-    # Wait for the terminal liveness marker or a bounded ceiling. Polling
-    # (rather than a fixed sleep) exits as soon as boot reaches steady
-    # state, so the common path stays fast while a loaded host gets real
-    # headroom instead of flaking on an arbitrary 4s line.
-    # Wait for the R1.1 cross-thread probe's terminal event — the kernel fault
-    # ("[fault] tcb=1 ...") when isolation holds, or the userspace success
-    # marker when it does not — or a bounded ceiling. Polling the probe (not
-    # the earlier "[ipc] send tcb=1 -> 4") avoids killing QEMU in the window
-    # between that IPC marker and the trap, when the fault may not be logged
-    # yet. A boot that never reaches the probe falls through to the ceiling and
-    # then fails the markers below.
-    for _ in $(seq 1 40); do
-      if grep -qF "[fault] tcb=1 cause=" /tmp/v2_qemu.log 2>/dev/null; then break; fi
-      if grep -qF "XREAD: tid=1 read tid=0 stack" /tmp/v2_qemu.log 2>/dev/null; then break; fi
+    # Wait for the boot to reach steady state or a bounded ceiling. Two
+    # terminal events are proven before exiting:
+    #   (1) the R1.1 cross-thread probe resolved — the kernel fault
+    #       ("[fault] tcb=1 ...") when isolation holds, or the userspace
+    #       success marker when it does not; and
+    #   (2) cryptblk's boot demo resolved, which runs AFTER that probe:
+    #       "CRYPT: rw ok" on success, or "no runnable left" when the whole
+    #       system idles out (cryptblk parked). Without (2) the kill below
+    #       races the demo and the "CRYPT: rw ok" pin could never pass.
+    # Polling an explicit pair of conditions (not a fixed sleep) exits as soon
+    # as both are met, so the common path stays fast while a loaded host gets
+    # real headroom instead of flaking on an arbitrary ceiling.
+    for _ in $(seq 1 60); do
+      faulted=0
+      grep -qF "[fault] tcb=1 cause=" /tmp/v2_qemu.log 2>/dev/null && faulted=1
+      grep -qF "XREAD: tid=1 read tid=0 stack" /tmp/v2_qemu.log 2>/dev/null && faulted=1
+      settled=0
+      grep -qF "CRYPT: rw ok" /tmp/v2_qemu.log 2>/dev/null && settled=1
+      grep -qF "no runnable left" /tmp/v2_qemu.log 2>/dev/null && settled=1
+      if [ "$faulted" = 1 ] && [ "$settled" = 1 ]; then break; fi
       if ! kill -0 $QPID 2>/dev/null; then break; fi
       sleep 0.5
     done
@@ -452,41 +458,35 @@ if [ -f kernel/build/moonlight.elf ]; then
     # boot MSG_PING with MSG_PONG (the shell prober prints one whole line
     # per answer). This proves the service RUNS and SERVES IPC; the
     # "[spawn] ... ELF ok" markers above only prove it LOADED.
-    #   Covered positively: mem_server (2), console (3), tty (4), vault (8).
-    #   cryptblk (9) is PINGED but pinned ABSENT below: it parks in its
-    #   boot-time vault-seed handoff before reaching its service loop, so it
-    #   cannot answer a ping (pre-existing defect; the handoff expects vault
-    #   qube 6 / cryptblk qube 7 while the shipped boot puts every service in
-    #   qube 0; tracked finding S10 in docs/PRODUCTION_READINESS.md). The pin
-    #   exists so a change to cryptblk's liveness fails this gate instead of
-    #   silently passing (bounded by the one-boot lag noted below). Its LOAD is
-    #   still asserted via "[spawn] cryptblk ELF ok" above. gui (tid 10) has
-    #   no receive loop and stays covered by its GUI: readiness markers.
+    #   Covered positively: mem_server (2), console (3), tty (4), vault (8),
+    #   cryptblk (9). cryptblk reaches its service loop now that R1.9/S10
+    #   places it in qube 7 (vault qube 6) and the prober drains all five
+    #   expected replies (userspace/sh/shell_tty.c).
+    #   gui (tid 10) has no receive loop and stays covered by its GUI:
+    #   readiness markers.
     #
-    #   Known limitation: V2 has no timer-armed receive, so the prober drains
-    #   only the four expected replies. If cryptblk were fixed, its PONG
-    #   might arrive after that drain completes, in which case this pin lags
-    #   by one boot rather than tripping immediately.
+    #   The LIVE pin alone is not sufficient to catch a cryptblk that dies
+    #   during its boot seam: if the vault's R_DENY raced ahead of the prober's
+    #   ping, a parked cryptblk would still have answered that ping from inside
+    #   crypt_get_seed before parking. The "CRYPT: rw ok" pin below closes that
+    #   ordering hole — it can only print after a real read+write round-trip
+    #   through the kernel DMA window following a successful seed handoff.
     echo "$V2LOG" | grep -qxF "LIVE: tid=2 ok" && echo "v2 smoke: live mem_server" || { echo "v2 smoke: FAIL (mem_server not live)"; QEMU_FAIL=1; }
     echo "$V2LOG" | grep -qxF "LIVE: tid=3 ok" && echo "v2 smoke: live console" || { echo "v2 smoke: FAIL (console not live)"; QEMU_FAIL=1; }
     echo "$V2LOG" | grep -qxF "LIVE: tid=4 ok" && echo "v2 smoke: live tty" || { echo "v2 smoke: FAIL (tty not live)"; QEMU_FAIL=1; }
     echo "$V2LOG" | grep -qxF "LIVE: tid=8 ok" && echo "v2 smoke: live vault" || { echo "v2 smoke: FAIL (vault not live)"; QEMU_FAIL=1; }
-    # Fail-closed inverse pin: cryptblk (9) is known-dead at boot (parks in
-    # crypt_get_seed; the vault->cryptblk seed handoff expects qube 6/7 but
-    # the shipped boot puts every service in qube 0 — tracked finding S10 in
-    # docs/PRODUCTION_READINESS.md). The prober pings 9 too and prints
-    # "LIVE: tid=9 ok" for any PONG it receives, so this pin fails closed the
-    # moment cryptblk answers within the drain window. It is NOT instant: V2
-    # has no timer-armed receive, so a PONG that arrives after the drain
-    # completes is not observed and the pin lags by one boot (see the
-    # limitation note above). When cryptblk answers, promote this to a
-    # positive assertion (Phase 1 task 1.9).
-    if echo "$V2LOG" | grep -qxF "LIVE: tid=9 ok"; then
-      echo "v2 smoke: FAIL (cryptblk unexpectedly live — promote this to a positive LIVE assertion)"
-      QEMU_FAIL=1
-    else
-      echo "v2 smoke: cryptblk known-dead (pinned absent — see docs/PRODUCTION_READINESS.md S10)"
-    fi
+    # R1.9 / S10 fixed: cryptblk (9) is placed in qube 7 (vault in qube 6 — the
+    # two qubes its seed handoff's equality checks require) and now reaches its
+    # service loop, so this is a positive liveness assertion. The prober pings
+    # 9 too and drains all five replies, so the marker is deterministic.
+    echo "$V2LOG" | grep -qxF "LIVE: tid=9 ok" && echo "v2 smoke: live cryptblk" || { echo "v2 smoke: FAIL (cryptblk not live — S10)"; QEMU_FAIL=1; }
+    # cryptblk functional pin (R1.4/R1.9): a completed volume read+write proves
+    # the whole seam — vault seed handoff, then a descriptor chain submitted
+    # through V2_INV_DMA_SUBMIT and drained from the kernel-owned used ring.
+    # "CRYPT: rw ok" prints only on that success path, so a cryptblk that parks
+    # (S10) OR that the kernel's window validator rejects (R1.4) fails here even
+    # if it answered the boot ping. Cold and warm disks both reach it.
+    echo "$V2LOG" | grep -qxF "CRYPT: rw ok" && echo "v2 smoke: cryptblk rw round-trip" || { echo "v2 smoke: FAIL (no cryptblk read/write round-trip)"; QEMU_FAIL=1; }
     echo "$V2LOG" | grep -qxF "[ipc] send tcb=1 -> 4" && echo "v2 smoke: shell->tty live IPC" || { echo "v2 smoke: FAIL (no live IPC)"; QEMU_FAIL=1; }
     # R1.1 private per-thread stacks. Three-way pin:
     #   (1) the boot check pins tid 0's window at the region base, so the
