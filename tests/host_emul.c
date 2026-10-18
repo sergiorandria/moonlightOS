@@ -5,7 +5,6 @@
 #include "../kernel/include/endpoint.h"
 #include "../kernel/include/revoke.h"
 #include "../kernel/include/process.h"
-#include "../kernel/include/iommu.h"
 #include "../kernel/include/alloc.h"
 #include <stdio.h>
 #include <assert.h>
@@ -21,7 +20,6 @@ int main(void) {
     frame_alloc_t alloc; alloc_init(&alloc, 0x80000000, 16*1024*1024);
     tcb_table_t tcbs={0};
     mdb_tree_t mdb; mdb_init(&mdb);
-    iommu_state_t iommu={0};
 
     /* Spawn 3 processes across partitions */
     for (int i=0;i<3;i++) {
