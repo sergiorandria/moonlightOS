@@ -1,0 +1,194 @@
+/* kernel/dma_window.h - R1.4 validated DMA window: the pure per-owner
+ * virtio-queue model (validator + ring builder + leaf protection policy).
+ *
+ * R1.4 (docs/PRODUCTION_READINESS.md, finding K3): with no IOMMU, the only
+ * software-enforced boundary is that the device sees addresses the KERNEL
+ * chose. The caller names each device-visible buffer as a (vpn, off, len,
+ * dir) tuple in ITS OWN VSpace (struct v2_dma_desc, kernel/kinternal.h); this
+ * header resolves each tuple against the caller's mappings, rejects any tuple
+ * the caller does not own, and produces the device-visible address itself
+ * (V2_FRAME_PHYS_BASE + frame*4096 + off). No caller-supplied address ever
+ * reaches a device. Empty IOMMU facade: userspace/abi/iommu.h (deleted with
+ * its consumer in Task 1.5).
+ *
+ * Host-testable: no MMIO and no page tables. syscall_dma_invoke()
+ * (kernel/dma_window.c) and tests/test_dma_window.c drive the SAME helpers
+ * (the caps.h / dev_leaves.h precedent), so the test covers the real policy,
+ * never a parallel copy.
+ *
+ * Source for the register offsets and descriptor flags: OASIS VirtIO 1.x,
+ * sec. 4.2.2 "MMIO Device Register Layout" and sec. 2.7.9 "The Virtqueue
+ * Descriptor" (split ring). The values are normative.
+ */
+#ifndef V2_DMA_WINDOW_H
+#define V2_DMA_WINDOW_H
+
+#include <stdint.h>
+
+#include "caps.h"
+#include "kinternal.h" /* v2_dma_desc, V2_FRAME_PHYS_BASE, V2_VPN_SLOTS */
+#include "services.h"
+
+/* ---- virtio-MMIO queue registers (VirtIO 1.x sec. 4.2.2; the drivers
+ * mirror these in their own ABI headers, Task 1.5). ---- */
+#define V2_MMIO_QUEUE_SEL 0x030u
+#define V2_MMIO_QUEUE_NUM 0x038u
+#define V2_MMIO_QUEUE_READY 0x044u
+#define V2_MMIO_QUEUE_NOTIFY 0x050u /* the kick: a store the kernel performs */
+#define V2_MMIO_QUEUE_DESC_LO 0x080u
+#define V2_MMIO_QUEUE_DESC_HI 0x084u
+#define V2_MMIO_QUEUE_AVAIL_LO 0x090u
+#define V2_MMIO_QUEUE_AVAIL_HI 0x094u
+#define V2_MMIO_QUEUE_USED_LO 0x0a0u
+#define V2_MMIO_QUEUE_USED_HI 0x0a4u
+
+/* ---- Ring geometry. The kernel OWNS this layout: a converted driver names
+ * only its ring frame's vpn and polls its own used ring. The split is chosen
+ * to match the existing blk/vault demo rings (desc[16] @0, avail @256,
+ * used @512, driver headers from 1024) so a converted driver changes its
+ * submission, not its polling. Bytes [0, V2_DMA_RING_RESERVED) are ring
+ * metadata and may NOT be named by a descriptor; [1024, 4096) is free for the
+ * driver's own headers. ---- */
+#define V2_DMA_PAGE 4096UL
+#define V2_DMA_DESC_MAX 16u   /* one queue, one outstanding chain */
+#define V2_DMA_DESC_BYTES 16u /* sizeof(v2_dma_desc): vpn/off/len/dir */
+#define V2_DMA_WORDS_PER_DESC (V2_DMA_DESC_BYTES / 8u)
+#define V2_DMA_DESC_OFF 0u
+#define V2_DMA_AVAIL_OFF 256u
+#define V2_DMA_USED_OFF 512u
+#define V2_DMA_RING_RESERVED 1024u
+
+/* split-ring descriptor flags (VirtIO 1.x sec. 2.7.9) */
+#define V2_DMA_F_NEXT 1u
+#define V2_DMA_F_WRITE 2u
+
+/* Caller-visible direction of one descriptor. */
+#define V2_DMA_DIR_TO_DEV 0u   /* device reads the buffer (OUT): plain desc */
+#define V2_DMA_DIR_FROM_DEV 1u /* device writes the buffer (IN): F_WRITE desc */
+
+/* One descriptor as the kernel programs it into the caller's ring frame. */
+typedef struct
+{
+    uint64_t addr;
+    uint32_t len;
+    uint16_t flags;
+    uint16_t next;
+} v2_dma_ring_entry_t;
+
+/* Device-visible PAs the kernel programs for the caller's ring frame. */
+typedef struct
+{
+    unsigned long desc_pa;
+    unsigned long avail_pa;
+    unsigned long used_pa;
+} v2_dma_ring_pa_t;
+
+#define V2_DMA_OK 0
+#define V2_DMA_ERR (-1)
+
+/* v2_dma_frame_eligible: frame f is mapped somewhere in tid's VSpace, so it
+ * is in tid's DMA-eligible frame set. bound: tid's V2_VPN_SLOTS mappings. */
+static inline int v2_dma_frame_eligible(const v2_caps_t *caps, unsigned long tid, unsigned long f)
+{
+    int i;
+    if (!caps)
+        return 0;
+    for (i = 0; i < V2_VPN_SLOTS; i++)
+    { /* bound: V2_VPN_SLOTS */
+        if (caps->vm[tid][i].valid && caps->vm[tid][i].frame == f)
+            return 1;
+    }
+    return 0;
+}
+
+/* v2_dma_one_outstanding is TRUE (busy) until the device has consumed the
+ * chain the kernel last published: the used index must catch up to the avail
+ * index before the next submit. 16-bit wrap is irrelevant here because at
+ * most one chain is ever outstanding. */
+static inline int v2_dma_busy(uint16_t avail_idx, uint16_t used_idx)
+{
+    return avail_idx != used_idx;
+}
+
+/* dev_leaf_readonly_owner: per-owner read-only transport leaf (R-A). An owner
+ * whose driver no longer programs its own queue maps its single transport
+ * page READ-ONLY, so any store faults to the kernel - the only writer of
+ * queue registers (V2_INV_DMA_SUBMIT) - and a store to the queue-notify
+ * register (V2_MMIO_QUEUE_NOTIFY) is served as a kick. At 1.4 only cryptblk
+ * qualifies: it is pinned ABSENT at boot, so R/O merely moves its park one
+ * store earlier and changes no gate output. vault/gui/net keep RW leaves until
+ * their conversion tasks (vault/gui -> Task 1.11; cryptblk's full driver
+ * conversion is Task 1.5), so the R/O APPLICATION for every other owner moves
+ * to that driver's conversion task. */
+static inline int dev_leaf_readonly_owner(int tid)
+{
+    return tid == T_CRYPTBLK;
+}
+
+/* v2_dma_prepare: the R1.4 validator + ring builder. Resolves the caller's
+ * ring frame (ring_vpn must be a readable mapping of tid), then validates
+ * every descriptor: known direction, 1 <= len, off + len within one 4K page,
+ * and the named vpn mapped in tid's OWN VSpace. A descriptor may name the ring
+ * frame only past the metadata region (drivers keep their request headers
+ * there). On success fills out[0..n) with the kernel-chosen ring entries (in
+ * order, NEXT-chained) and ring_pa with the three device-visible ring PAs;
+ * returns V2_DMA_OK. Any failure returns V2_DMA_ERR with no partial write
+ * (out[] is only written once every entry has validated) - fail closed.
+ * bound: n <= V2_DMA_DESC_MAX, tid's V2_VPN_SLOTS mappings. */
+static inline int v2_dma_prepare(const v2_caps_t *caps, unsigned long tid, unsigned long ring_vpn, const v2_dma_desc *d,
+                                 unsigned long n, v2_dma_ring_entry_t *out, v2_dma_ring_pa_t *ring_pa)
+{
+    int ri;
+    unsigned long ring_frame;
+    unsigned long i;
+    if (!caps || !d || !out || !ring_pa)
+        return V2_DMA_ERR;
+    if (n < 1 || n > (unsigned long)V2_DMA_DESC_MAX)
+        return V2_DMA_ERR;
+    if (ring_vpn >= (unsigned long)V2_VPN_SLOTS)
+        return V2_DMA_ERR;
+    ri = v2_vm_find(caps, tid, ring_vpn);
+    if (ri < 0)
+        return V2_DMA_ERR;
+    /* The driver polls its own used ring, so the ring frame must be readable
+     * by the caller; that also proves the ring frame is caller-owned. */
+    if (!(caps->vm[tid][ri].rights & V2_RIGHT_R))
+        return V2_DMA_ERR;
+    ring_frame = caps->vm[tid][ri].frame;
+    if (ring_frame >= (unsigned long)V2_FRAMES_MAX)
+        return V2_DMA_ERR;
+    for (i = 0; i < n; i++)
+    { /* bound: V2_DMA_DESC_MAX */
+        int mi;
+        uint64_t off, len;
+        unsigned long f;
+        if (d[i].dir != V2_DMA_DIR_TO_DEV && d[i].dir != V2_DMA_DIR_FROM_DEV)
+            return V2_DMA_ERR;
+        len = (uint64_t)d[i].len;
+        off = (uint64_t)d[i].off;
+        if (len < 1 || len > (uint64_t)V2_DMA_PAGE)
+            return V2_DMA_ERR;
+        if (off >= (uint64_t)V2_DMA_PAGE || off + len > (uint64_t)V2_DMA_PAGE)
+            return V2_DMA_ERR;
+        mi = v2_vm_find(caps, tid, (unsigned long)d[i].vpn);
+        if (mi < 0)
+            return V2_DMA_ERR; /* not the caller's vpn: the K3 boundary */
+        f = caps->vm[tid][mi].frame;
+        if (f >= (unsigned long)V2_FRAMES_MAX)
+            return V2_DMA_ERR;
+        /* A descriptor may touch the ring frame only past its metadata. */
+        if ((unsigned long)d[i].vpn == ring_vpn && off < (uint64_t)V2_DMA_RING_RESERVED)
+            return V2_DMA_ERR;
+        out[i].addr = (uint64_t)V2_FRAME_PHYS_BASE + (uint64_t)f * V2_DMA_PAGE + off;
+        out[i].len = (uint32_t)len;
+        out[i].flags =
+            (uint16_t)((d[i].dir == V2_DMA_DIR_FROM_DEV ? V2_DMA_F_WRITE : 0u) | (i + 1UL < n ? V2_DMA_F_NEXT : 0u));
+        out[i].next = (uint16_t)(i + 1UL < n ? i + 1UL : 0UL);
+    }
+    ring_pa->desc_pa = (unsigned long)V2_FRAME_PHYS_BASE + ring_frame * V2_DMA_PAGE + V2_DMA_DESC_OFF;
+    ring_pa->avail_pa = (unsigned long)V2_FRAME_PHYS_BASE + ring_frame * V2_DMA_PAGE + V2_DMA_AVAIL_OFF;
+    ring_pa->used_pa = (unsigned long)V2_FRAME_PHYS_BASE + ring_frame * V2_DMA_PAGE + V2_DMA_USED_OFF;
+    return V2_DMA_OK;
+}
+
+#endif /* V2_DMA_WINDOW_H */

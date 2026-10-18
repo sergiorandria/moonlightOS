@@ -15,7 +15,17 @@
 #include <stdint.h>
 
 #include "dev_leaves.h"
+#include "dma_window.h"
 #include "kinternal.h"
+
+/* R1.4: the discovered transport page wired into each owner's window (0 =
+ * absent), keyed by owner + l1 index (dev_leaves.h). Read by the
+ * read-only-leaf kick handler and the submit path (dma_window.c) so the
+ * kernel - never the driver - reaches the device registers. */
+v2_dev_leaf_pa_t v2_dev_leaf_pa[V2_DEV_LEAF_PA_MAX];
+
+/* Next free slot in v2_dev_leaf_pa (reset per vm_wire_device_leaves call). */
+static int leaf_pa_n;
 
 /* Kernel-owned all-zero page mapped READ-ONLY into a window whose device was
  * not discovered, so the owner's single identity probe reads zeros and parks
@@ -27,18 +37,32 @@
 static uint8_t dev_absent_zero_page[4096] __attribute__((aligned(4096)));
 
 /* Install one owner leaf from the header's slot policy (dev_leaf_fill): the
- * discovered transport page at slot 0 (RW, U), or - when no transport was
- * discovered - the kernel's read-only zero page at slot 0, so the owner's
- * single identity probe reads zeros and parks without faulting. dev_leaf_fill
- * zeroes every other slot, so slot 0 is the ONLY valid entry: the policy is
- * shared with tests/test_dev_leaves.c (never a TU-local copy). */
-static void dev_leaf_install(uint64_t *leaf, unsigned idx)
+ * discovered transport page at slot 0, or - when no transport was discovered -
+ * the kernel's read-only zero page at slot 0, so the owner's single identity
+ * probe reads zeros and parks without faulting. dev_leaf_fill zeroes every
+ * other slot, so slot 0 is the ONLY valid entry: the policy is shared with
+ * tests/test_dev_leaves.c (never a TU-local copy). An owner whose driver no
+ * longer programs its own queue (dev_leaf_readonly_owner, R1.4) gets the
+ * transport page READ-ONLY instead, so any store faults to the kernel. */
+static unsigned long dev_leaf_install(uint64_t *leaf, unsigned idx, int tid, unsigned vpn1)
 {
     unsigned long pa = dev_leaf_fill(leaf, idx); /* 0 = no device discovered */
-    if (pa != 0)
-        leaf[0] = pte_leaf((uint64_t)pa, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
-    else
+    if (pa == 0)
         leaf[0] = pte_leaf((uint64_t)(uintptr_t)dev_absent_zero_page, PTE_R | PTE_U | PTE_A);
+    else if (dev_leaf_readonly_owner(tid))
+        leaf[0] = pte_leaf((uint64_t)pa, PTE_R | PTE_U | PTE_A); /* R1.4: stores fault */
+    else
+        leaf[0] = pte_leaf((uint64_t)pa, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
+    /* R1.4: record the live transport page the kernel wired here, so the
+     * read-only-leaf kick and the submit path resolve (owner, vpn1) -> PA. */
+    if (pa != 0 && leaf_pa_n < V2_DEV_LEAF_PA_MAX)
+    {
+        v2_dev_leaf_pa[leaf_pa_n].owner = (uint8_t)tid;
+        v2_dev_leaf_pa[leaf_pa_n].vpn1 = (uint8_t)vpn1;
+        v2_dev_leaf_pa[leaf_pa_n].pa = pa;
+        leaf_pa_n++;
+    }
+    return pa;
 }
 
 static unsigned dev_transport_idx(const char *name)
@@ -82,11 +106,12 @@ void vm_wire_device_leaves(void)
         for (int i = 0; i < DEV_LEAF_WINDOWS_MAX; i++) /* bound: 5 */
             idx[i] = (unsigned)DEV_LEAF_ABSENT;
     }
-    dev_leaf_install(l0_netmmio, idx[0]);
-    dev_leaf_install(l0_blkmmio, idx[1]);
-    dev_leaf_install(l0_rngmmio, idx[2]);
-    dev_leaf_install(l0_kbdmmio, idx[3]);
-    dev_leaf_install(l0_mousemmio, idx[4]);
+    leaf_pa_n = 0; /* R1.4: rebuild the (owner, vpn1) -> PA table below */
+    dev_leaf_install(l0_netmmio, idx[0], T_NET, 5u);
+    dev_leaf_install(l0_blkmmio, idx[1], T_CRYPTBLK, 6u);
+    dev_leaf_install(l0_rngmmio, idx[2], T_VAULT, 5u);
+    dev_leaf_install(l0_kbdmmio, idx[3], T_GUI, 9u);
+    dev_leaf_install(l0_mousemmio, idx[4], T_GUI, 10u);
     /* Wire each leaf into its owner's tables (VPN[1] 5 net/rng, 6 blk,
      * 9 kbd, 10 mouse; each index is otherwise unused in that thread). */
     l1_t[T_NET][5] = pte_table(l0_netmmio);

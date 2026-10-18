@@ -103,7 +103,24 @@ _Static_assert(V2_NEP <= NTHREADS, "every endpoint needs an owning thread slot")
 /* V2_INV 14/15 (QCREATE/QDESTROY) live in qube.h (V2_INV_QCREATE/
  * V2_INV_QDESTROY); kept there with the raw-gate policy they enforce.
  * Do not reuse 14/15 here. */
-#define V2_INV_FRAME_PA 16 /* (vpn,0,0,0): PA of the frame mapped at vpn; reserved!=0 -> INVALID */
+#define V2_INV_FRAME_PA 16   /* (vpn,0,0,0): PA of the frame mapped at vpn; reserved!=0 -> INVALID */
+#define V2_INV_DMA_SUBMIT 17 /* (a1=VA of caller v2_dma_desc[], a2=count, a3=ring vpn) -> OK/INVALID */
+
+/* R1.4 validated DMA submit (V2_INV_DMA_SUBMIT): the caller names each
+ * device-visible buffer as a tuple in ITS OWN VSpace - no caller-supplied
+ * address reaches the device. The kernel range-checks a1, copies the array
+ * in, validates each entry against the caller's mappings, writes the split
+ * ring into the caller's ring frame (a3), programs the queue registers from
+ * its own records, and kicks. a3 names the caller-owned ring frame's vpn
+ * (the handoff is per R-C; the ring frame stays in the caller's own frames so
+ * no new VA region is needed). Mirrored in userspace/abi by Task 1.5. */
+typedef struct
+{
+    uint32_t vpn; /* caller's vpn of the buffer frame (must be in caller VSpace) */
+    uint32_t off; /* byte offset inside that 4K frame */
+    uint32_t len; /* byte length (off+len must fit the frame) */
+    uint32_t dir; /* V2_DMA_DIR_TO_DEV / V2_DMA_DIR_FROM_DEV (kernel/dma_window.h) */
+} v2_dma_desc;
 
 /* Pool window: 32x4K, inside the l0_frames identity map (512 pages). */
 #define V2_FRAME_TOTAL (V2_FRAMES_MAX)
@@ -183,6 +200,8 @@ extern uint64_t l0_kbdmmio[512];
 extern uint64_t l0_mousemmio[512];
 extern uint64_t l0_guifb[512];
 extern uint64_t l0_guiecam[512];
+/* R1.4: the discovered transport page table (v2_dev_leaf_pa) is declared in
+ * dev_leaves.h, next to its type and the lookup helpers that consume it. */
 /* kboot.c */
 extern uint64_t root_pt_t[V2_CAP_THREADS][512];
 extern uint64_t l1_t[V2_CAP_THREADS][512];
@@ -231,6 +250,12 @@ int syscall_cap_handles(uint64_t op);
 long syscall_cap_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3);
 int syscall_mem_handles(uint64_t op);
 long syscall_mem_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3);
+/* R1.4 DMA submit (syscall_dma.c in Task 1.5's naming sense: dma_window.c). */
+int syscall_dma_handles(uint64_t op);
+long syscall_dma_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3);
+/* R1.4 read-only device-leaf store: a queue-notify store is served as a kick;
+ * any other store returns 0 so the trap path parks the offender. */
+int dma_leaf_store_kick(uint64_t fault_addr);
 int syscall_proc_handles(uint64_t op);
 long syscall_proc_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3);
 int syscall_qube_handles(uint64_t op);

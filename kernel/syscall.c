@@ -190,6 +190,8 @@ void s_trap_handler(uint64_t cause, uctx_t *ctx)
                 rc = syscall_proc_invoke(op, a1, a2, a3);
             else if (syscall_qube_handles(op))
                 rc = syscall_qube_invoke(op, a1, a2, a3);
+            else if (syscall_dma_handles(op))
+                rc = syscall_dma_invoke(op, a1, a2, a3);
             threads[cur].regs[10] = (uint64_t)rc;
             klog("[invoke] tcb=");
             klog_char('0' + cur);
@@ -210,6 +212,11 @@ void s_trap_handler(uint64_t cause, uctx_t *ctx)
     case 15: { /* Store page fault: may be a COW break */
         uint64_t fault_addr;
         asm volatile("csrr %0, stval" : "=r"(fault_addr));
+        /* R1.4: a store into an owner's READ-ONLY device leaf. The fault
+         * address names the register; only a queue-notify kick is honoured
+         * (dma_window.c), every other store falls through to containment. */
+        if (code == 15 && dma_leaf_store_kick(fault_addr))
+            return;
         /* COW break, S-mode authority rule: the caps model is the ONLY
          * authority. A store fault inside the frame window whose model
          * mapping still carries W is a COW share (hardware PTE is R-only
