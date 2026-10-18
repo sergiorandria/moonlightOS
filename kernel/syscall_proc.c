@@ -8,6 +8,7 @@
 #include "caps.h"
 #include "kinternal.h"
 #include "elf.h"
+#include "frames.h"
 #include "initrd.h"
 
 int syscall_proc_handles(uint64_t op)
@@ -118,15 +119,15 @@ long syscall_proc_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
          * without freeing leaks the pool into OVERFLOW over spawn
          * cycles. Snapshot-then-teardown (EXEC precedent): shared
          * frames are unmapped on this slot's side only, never
-         * freed under a live sibling. */
+         * freed under a live sibling. v2_frames_of_tid() names the
+         * tid's WHOLE footprint - mappings AND non-root caps - so a
+         * frame a past life held only by a cap is reclaimed, not
+         * dropped when the reference is wiped below (FORK/QCREATE
+         * shape; the old vm-only loop leaked it). */
         {
-            unsigned long reuse_frames[V2_VPN_SLOTS];
-            int reuse_n = 0;
-            for (int i = 0; i < V2_VPN_SLOTS; i++)
-            {
-                if (caps.vm[child][i].valid)
-                    reuse_frames[reuse_n++] = caps.vm[child][i].frame;
-            }
+            unsigned long reuse_frames[V2_VPN_SLOTS + V2_CAP_SLOTS];
+            int reuse_n = v2_frames_of_tid(&caps, (unsigned long)child, reuse_frames,
+                                           (int)(V2_VPN_SLOTS + V2_CAP_SLOTS));
             for (int i = 0; i < reuse_n; i++)
                 frame_teardown_owned((unsigned long)child, reuse_frames[i]);
         }
