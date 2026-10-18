@@ -202,14 +202,19 @@
 #define RNG_R_QDRV_LO 0x090u
 #define RNG_R_QDEV_LO 0x0a0u
 
-#define RNG_ST_ACK 1u
-#define RNG_ST_DRIVER 2u
-#define RNG_ST_DRIVER_OK 4u
-#define RNG_ST_FEAT_OK 8u
-#define RNG_ST_FAILED 128u
-
-#define RNG_DESC_F_WRITE 2u
-#define RNG_QNUM_WANT 1u
+/* R1.4: name each device-visible buffer as (vpn, off, len, dir) in OUR own
+ * VSpace; the kernel validates ownership and programs the queue. Mirrors
+ * kernel/kinternal.h v2_dma_desc exactly (16 bytes). */
+#define V2_INV_DMA_SUBMIT 17 /* (a1 = v2_dma_desc_t[], a2 = count, a3 = ring vpn) */
+#define V2_DMA_DIR_TO_DEV 0u
+#define V2_DMA_DIR_FROM_DEV 1u
+typedef struct
+{
+    uint32_t vpn;
+    uint32_t off;
+    uint32_t len;
+    uint32_t dir;
+} v2_dma_desc_t;
 
 /* DMA frame vpn (net precedent: high vpns 16/17, far from the <8-page
  * ELF image) + frame-window base (kernel/ipc.h V2_U_FRAME_BASE). */
@@ -217,7 +222,12 @@
 #define RNG_U_FRAME_BASE 0x80800000UL
 #define RNG_DMA_VA (RNG_U_FRAME_BASE + ((unsigned long)RNG_DMA_VPN * 4096UL))
 
-#define V2_INV_FRAME_PA 16
+/* Ring geometry is the KERNEL's (kernel/dma_window.h): desc[16] @0,
+ * avail @256, used @512, ring metadata reserved below 1024; the 32B sample
+ * buffer sits at 2048, above the reserved region. */
+#define RNG_AVAIL_OFF 256u
+#define RNG_USED_OFF 512u
+#define RNG_BUF_OFF 2048u
 
 /* Poll bound + ~2s @10MHz deadline (net NET_POLL_BOUND precedent). */
 #define RNG_POLL_BOUND 2000000
@@ -229,36 +239,8 @@ static long u_invoke(long op, long a1, long a2, long a3);
 static long u_yield(void);
 static uint64_t u_rdtime(void);
 
-struct rng_desc
-{
-    uint64_t addr;
-    uint32_t len;
-    uint16_t flags;
-    uint16_t next;
-};
-
-struct rng_avail
-{
-    uint16_t flags;
-    uint16_t idx;
-    uint16_t ring[1];
-};
-
-struct rng_used_elem
-{
-    uint32_t id;
-    uint32_t len;
-};
-
-struct rng_used
-{
-    uint16_t flags;
-    uint16_t idx;
-    struct rng_used_elem ring[1];
-};
-
 static volatile uint32_t *rng_regs = 0;
-static long rng_dma_pa = 0;
+static uint32_t rng_qnum = 0;
 static uint16_t rng_seen = 0;
 static uint64_t rng_last_t = 0;
 
@@ -277,25 +259,16 @@ static void rng_w(volatile uint32_t *regs, uint32_t off, uint32_t v)
     *(volatile uint32_t *)((uintptr_t)regs + off) = v;
 }
 
-static void rng_w64(volatile uint32_t *regs, uint32_t lo_off, uint64_t v)
-{
-    rng_w(regs, lo_off, (uint32_t)(v & 0xffffffffu));
-    rng_w(regs, lo_off + 4u, (uint32_t)(v >> 32));
-    rng_fence();
-}
-
-/* Bind the virtio-rng transport (one-page identity check shape),
- * negotiate the modern transport, and set up queue 0 in one PT_ALLOC'd DMA
- * frame. Returns 1 live, 0 fail-closed (caller parks: no "RNG: up" without
- * a live queue). */
+/* Bind the virtio-rng transport (one-page identity check shape) and map one
+ * PT_ALLOC'd DMA frame for queue 0 in the kernel's ring layout. Returns 1
+ * live, 0 fail-closed (caller parks: no "RNG: up" without a live queue). */
 static int vault_rng_bind(void)
 {
     volatile uint32_t *regs = (volatile uint32_t *)RNG_UVA;
     long slot;
-    long pa;
     volatile uint8_t *dma;
     unsigned long i;
-    uint32_t max;
+    uint32_t qmax;
     /* The kernel maps exactly the discovered rng transport at RNG_UVA
      * (R1.2); confirm it. A kernel read-only zero page answers when no rng
      * transport was discovered, so this fails closed without faulting. */
@@ -303,95 +276,66 @@ static int vault_rng_bind(void)
         return 0;
     if (!rng_dev_match(rng_r(regs, RNG_R_DEVICE_ID)))
         return 0;
-    /* Modern-transport negotiate (net net_phase2 step-2 shape). */
-    rng_w(regs, RNG_R_STATUS, 0u);
-    rng_fence();
-    rng_w(regs, RNG_R_STATUS, RNG_ST_ACK | RNG_ST_DRIVER);
-    rng_fence();
-    rng_w(regs, RNG_R_FEAT_SEL, 0u);
-    (void)rng_r(regs, RNG_R_FEAT);
-    rng_w(regs, RNG_R_DRV_SEL, 1u);
-    rng_w(regs, RNG_R_DRV_FEAT, 1u);
-    rng_w(regs, RNG_R_DRV_SEL, 0u);
-    rng_w(regs, RNG_R_DRV_FEAT, 0u);
-    rng_w(regs, RNG_R_STATUS, RNG_ST_ACK | RNG_ST_DRIVER | RNG_ST_FEAT_OK);
-    rng_fence();
-    if (!(rng_r(regs, RNG_R_STATUS) & RNG_ST_FEAT_OK))
-    {
-        rng_w(regs, RNG_R_STATUS, RNG_ST_ACK | RNG_ST_DRIVER | RNG_ST_FAILED);
+    /* The real queue length is min(V2_DMA_DESC_MAX, QUEUE_NUM_MAX): the kernel
+     * programs exactly that on the first submit, so read the device cap here
+     * (QUEUE_SEL resets to 0) and index the used ring with the same value.
+     * QEMU's virtio-rng caps its queue at 8, below our 16 bound. */
+    qmax = rng_r(regs, RNG_R_QMAX);
+    rng_qnum = (qmax < 16u) ? qmax : 16u;
+    if (rng_qnum == 0u)
         return 0;
-    }
-    /* One DMA frame (RW only) for queue 0: desc[1] @0, avail @64,
-     * used @1024, 32B data buffer @2048. */
+    /* One DMA frame (RW only) for queue 0, in the KERNEL's ring layout
+     * (kernel/dma_window.h): desc[16] @0, avail @256, used @512, the 32B
+     * sample buffer @2048. The kernel performs the modern-transport bring-up
+     * and programs the queue on the first V2_INV_DMA_SUBMIT, from its own
+     * records: the leaf is READ-ONLY (dev_leaf_readonly_owner), so this
+     * driver writes no device register. */
     slot = u_invoke(V2_INV_PT_ALLOC, 0, 0, 0);
     if (slot < 0 || u_invoke(V2_INV_MAP, slot, (long)RNG_DMA_VPN, 0) != 0)
-        return 0;
-    pa = u_invoke(V2_INV_FRAME_PA, (long)RNG_DMA_VPN, 0, 0);
-    if (pa <= 0)
         return 0;
     dma = (volatile uint8_t *)RNG_DMA_VA;
     for (i = 0; i < 4096UL; i++) /* bound: 4096 */
         dma[i] = 0;
-    rng_w(regs, RNG_R_QSEL, 0u);
-    max = rng_r(regs, RNG_R_QMAX);
-    if (max < (uint32_t)RNG_QNUM_WANT || max > 1024u)
-        return 0;
-    rng_w(regs, RNG_R_QNUM, RNG_QNUM_WANT);
-    rng_w64(regs, RNG_R_QDESC_LO, (uint64_t)pa + 0u);
-    rng_w64(regs, RNG_R_QDRV_LO, (uint64_t)pa + 64u);
-    rng_w64(regs, RNG_R_QDEV_LO, (uint64_t)pa + 1024u);
-    rng_w(regs, RNG_R_QREADY, 1u);
-    rng_fence();
-    rng_w(regs, RNG_R_STATUS, RNG_ST_ACK | RNG_ST_DRIVER | RNG_ST_FEAT_OK | RNG_ST_DRIVER_OK);
     rng_fence();
     rng_regs = regs;
-    rng_dma_pa = pa;
     rng_seen = 0;
     return 1;
 }
 
-/* Read 32B of device randomness through the bound queue 0 (one
- * device-writable descriptor per request; used-ring completion is polled
- * with an rdtime deadline + u_yield between polls, never a spin — the
- * kernel raises IRQ notify bits only for tids 6/9, so the vault polls).
- * Returns 1 with hw full, 0 fail-closed (short read, timeout, or no
- * bind): the caller replies R_DENY and wipes. */
+/* Read 32B of device randomness through the bound queue 0. R1.4: we name the
+ * sample buffer as one (vpn, off, len, dir=FROM_DEV) descriptor in OUR own
+ * VSpace and call V2_INV_DMA_SUBMIT; the kernel validates ownership, writes
+ * the descriptor chain + available entry, performs the one-time transport
+ * bring-up on the first submit, and kicks. The driver names no address and
+ * writes no queue register (the transport leaf is READ-ONLY). Completion is
+ * polled on our own used ring (offset 512) with an rdtime deadline + u_yield
+ * between polls, never a spin — the kernel raises IRQ notify bits only for
+ * tids 6/9, so the vault polls. Returns 1 with hw full, 0 fail-closed (kernel
+ * deny, short read, timeout, or no bind): the caller replies R_DENY and
+ * wipes. */
 static int vault_read_hw(uint8_t *hw)
 {
-    volatile struct rng_desc *d;
-    volatile struct rng_avail *a;
-    volatile struct rng_used *u;
-    volatile uint8_t *buf;
+    volatile uint8_t *used = (volatile uint8_t *)(RNG_DMA_VA + RNG_USED_OFF);
+    volatile uint8_t *buf = (volatile uint8_t *)(RNG_DMA_VA + RNG_BUF_OFF);
+    v2_dma_desc_t desc[1];
     uint64_t t0;
     int p;
     int done = 0;
     unsigned long i;
     uint32_t isr;
-    if (!hw || rng_regs == 0 || rng_dma_pa <= 0)
+    if (!hw || rng_regs == 0)
         return 0;
-    d = (volatile struct rng_desc *)RNG_DMA_VA;
-    a = (volatile struct rng_avail *)(RNG_DMA_VA + 64u);
-    u = (volatile struct rng_used *)(RNG_DMA_VA + 1024u);
-    buf = (volatile uint8_t *)(RNG_DMA_VA + 2048u);
-    d[0].addr = (uint64_t)rng_dma_pa + 2048u;
-    d[0].len = 32u;
-    d[0].flags = (uint16_t)RNG_DESC_F_WRITE;
-    d[0].next = 0u;
+    desc[0].vpn = (uint32_t)RNG_DMA_VPN;
+    desc[0].off = RNG_BUF_OFF;
+    desc[0].len = 32u;
+    desc[0].dir = V2_DMA_DIR_FROM_DEV;
     rng_fence();
-    /* Avail ring carries the descriptor id (always 0: QNUM 1, single
-     * descriptor); the sequence lives in idx (rng_seen + 1) and the
-     * used-ring poll below. Posting the sequence as the id hangs the
-     * 2nd+ request (device never completes id != 0). */
-    a->ring[0] = 0;
-    rng_fence();
-    a->idx = (uint16_t)(rng_seen + 1u);
-    rng_fence();
-    rng_w(rng_regs, RNG_R_QNOTIFY, 0u);
-    rng_fence();
+    if (u_invoke(V2_INV_DMA_SUBMIT, (long)desc, 1L, (long)RNG_DMA_VPN) != 0)
+        return 0; /* kernel denied the submit: fail closed, no partial bytes */
     t0 = u_rdtime();
     for (p = 0; p < RNG_POLL_BOUND; p++)
     { /* bound: RNG_POLL_BOUND */
-        if (u->idx != rng_seen)
+        if (*(volatile uint16_t *)(used + 2u) != rng_seen)
         {
             done = 1;
             break;
@@ -402,12 +346,22 @@ static int vault_read_hw(uint8_t *hw)
     }
     if (!done)
         return 0;
-    if (u->ring[0].id != 0u || u->ring[0].len != 32u)
-        return 0; /* short read: fail closed, no partial bytes out */
+    /* Single-desc chain: the completion names descriptor 0 with the 32B
+     * device-write length; anything else is a short/foreign read — fail
+     * closed, no partial bytes out. The used ring is only rng_qnum entries
+     * long, so index it modulo rng_qnum (the value the kernel programmed for
+     * QUEUE_NUM). */
+    if (*(volatile uint32_t *)(used + 4u + (unsigned long)(rng_seen % (uint16_t)rng_qnum) * 8u) != 0u)
+        return 0;
+    if (*(volatile uint32_t *)(used + 8u + (unsigned long)(rng_seen % (uint16_t)rng_qnum) * 8u) != 32u)
+        return 0;
     rng_fence();
     for (i = 0u; i < 32u; i++) /* bound: 32 */
         hw[i] = buf[i];
     rng_seen = (uint16_t)(rng_seen + 1u);
+    /* Interrupt ack: the store faults to the kernel (READ-ONLY leaf), which
+     * re-reads INTERRUPT_STATUS, writes IACK, and skips the store
+     * (dma_leaf_store_kick). */
     isr = rng_r(rng_regs, RNG_R_ISTATUS);
     if (isr)
         rng_w(rng_regs, RNG_R_IACK, isr);

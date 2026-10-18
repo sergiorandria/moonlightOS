@@ -59,6 +59,7 @@ typedef struct
     unsigned long ring_vpn;
     int have;
     int ready;          /* one-time bring-up done (negotiate + queue setup) */
+    uint32_t qnum;      /* programmed queue length = min(DESC_MAX, NUM_MAX) */
     uint16_t avail_idx; /* the avail index the kernel last published */
 } v2_dma_q_t;
 
@@ -97,10 +98,16 @@ static void dma_wr_desc(unsigned long pa, const v2_dma_ring_entry_t *e)
  * the sequence the RW drivers issued themselves (userspace/vault/v2_main.c):
  * STATUS reset -> ACK|DRIVER -> read device features, program driver features
  * 0 -> FEATURES_OK (read back) -> queue geometry + ring PAs -> QUEUE_READY ->
- * DRIVER_OK. Returns 1 on success; 0 fail-closed (the owner parks). */
-static int dma_device_bringup(volatile uint32_t *regs, const v2_dma_ring_pa_t *rpa)
+ * DRIVER_OK. The queue length is min(V2_DMA_DESC_MAX, QUEUE_NUM_MAX): a device
+ * may cap below our bound (QEMU's virtio-rng caps at 8) and QUEUE_NUM must
+ * never exceed it, so *qnum names the real length the caller then uses for the
+ * avail/used ring index. Returns 1 on success; 0 fail-closed (the owner
+ * parks). */
+static int dma_device_bringup(volatile uint32_t *regs, const v2_dma_ring_pa_t *rpa, uint32_t *qnum)
 {
     unsigned long base = (unsigned long)(uintptr_t)regs;
+    uint32_t qmax;
+    uint32_t qn;
     regs[V2_MMIO_STATUS / 4u] = 0u; /* reset */
     asm volatile("fence iorw,iorw" ::: "memory");
     regs[V2_MMIO_STATUS / 4u] = V2_MMIO_STATUS_ACK | V2_MMIO_STATUS_DRIVER;
@@ -115,10 +122,16 @@ static int dma_device_bringup(volatile uint32_t *regs, const v2_dma_ring_pa_t *r
     asm volatile("fence iorw,iorw" ::: "memory");
     if (!(regs[V2_MMIO_STATUS / 4u] & V2_MMIO_STATUS_FEATURES_OK))
         return 0;
-    /* Queue 0 geometry, then the ring PAs, then QUEUE_READY (spec: READY
-     * last), then DRIVER_OK. */
+    /* Queue 0 geometry. QUEUE_NUM must not exceed QUEUE_NUM_MAX (a device may
+     * cap below V2_DMA_DESC_MAX); a zero max is unusable. */
     regs[V2_MMIO_QUEUE_SEL / 4u] = 0u;
-    regs[V2_MMIO_QUEUE_NUM / 4u] = (uint32_t)V2_DMA_DESC_MAX;
+    qmax = regs[V2_MMIO_QUEUE_NUM_MAX / 4u];
+    qn = (uint32_t)V2_DMA_DESC_MAX;
+    if (qmax < qn)
+        qn = qmax;
+    if (qn == 0u)
+        return 0; /* no usable queue: fail closed */
+    regs[V2_MMIO_QUEUE_NUM / 4u] = qn;
     dma_wr32(base + V2_MMIO_QUEUE_DESC_LO, (uint32_t)rpa->desc_pa);
     dma_wr32(base + V2_MMIO_QUEUE_DESC_HI, (uint32_t)(rpa->desc_pa >> 32));
     dma_wr32(base + V2_MMIO_QUEUE_AVAIL_LO, (uint32_t)rpa->avail_pa);
@@ -130,6 +143,7 @@ static int dma_device_bringup(volatile uint32_t *regs, const v2_dma_ring_pa_t *r
     regs[V2_MMIO_STATUS / 4u] =
         V2_MMIO_STATUS_ACK | V2_MMIO_STATUS_DRIVER | V2_MMIO_STATUS_FEATURES_OK | V2_MMIO_STATUS_DRIVER_OK;
     asm volatile("fence iorw,iorw" ::: "memory");
+    *qnum = qn;
     return 1;
 }
 
@@ -150,6 +164,7 @@ long syscall_dma_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
     uint16_t avail;
     uint16_t used;
     unsigned long tr;
+    uint32_t qnum;
     volatile uint32_t *regs;
     if (op != V2_INV_DMA_SUBMIT)
         return V2_ERR_INVALID;
@@ -174,34 +189,39 @@ long syscall_dma_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
             return V2_ERR_INVALID;
     }
     avail = dma_q[tid].have ? dma_q[tid].avail_idx : 0u;
-    /* Descriptor chain + available entry, written into the caller's frame. */
-    for (i = 0; i < (unsigned long)a2; i++)
-    { /* bound: V2_DMA_DESC_MAX */
-        dma_wr_desc(rpa.desc_pa + i * V2_DMA_DESC_BYTES, &ent[i]);
-    }
-    dma_wr16(rpa.avail_pa + 4u + (unsigned long)(avail % V2_DMA_DESC_MAX) * 2u, 0u); /* chain head id 0 */
-    asm volatile("fence iorw,iorw" ::: "memory");
-    dma_wr16(rpa.avail_pa + 2u, (uint16_t)(avail + 1u));
-    asm volatile("fence iorw,iorw" ::: "memory");
-    dma_q[tid].ring_vpn = ring_vpn;
-    dma_q[tid].have = 1;
-    dma_q[tid].avail_idx = (uint16_t)(avail + 1u);
     /* The transport page is the one Task 1.2 wired into this owner's leaf.
      * An owner with no transport, or with two (gui: kbd+mouse) that the
      * caller cannot disambiguate here, fails closed. The kernel performs the
-     * one-time bring-up (negotiation + queue setup) on the FIRST submit, then
-     * only rings the doorbell: the owner's leaf is READ-ONLY and it never
-     * programs the device. */
+     * one-time bring-up (negotiation + queue setup, learning the real queue
+     * length) on the FIRST submit, then only rings the doorbell: the owner's
+     * leaf is READ-ONLY and it never programs the device. */
     tr = dev_leaf_transport_for(v2_dev_leaf_pa, (int)tid);
     if (tr == 0)
         return V2_ERR_INVALID; /* no/ambiguous discovered transport: fail closed */
     regs = (volatile uint32_t *)(uintptr_t)tr;
     if (!dma_q[tid].ready)
     {
-        if (!dma_device_bringup(regs, &rpa))
+        if (!dma_device_bringup(regs, &rpa, &qnum))
             return V2_ERR_INVALID; /* device refused the handshake: fail closed */
+        dma_q[tid].qnum = qnum;
         dma_q[tid].ready = 1;
     }
+    qnum = dma_q[tid].qnum;
+    if ((unsigned long)a2 > (unsigned long)qnum)
+        return V2_ERR_INVALID; /* chain longer than the device queue: fail closed */
+    /* Descriptor chain + available entry, written into the caller's frame.
+     * The avail slot is taken modulo the REAL queue length, not DESC_MAX. */
+    for (i = 0; i < (unsigned long)a2; i++)
+    { /* bound: V2_DMA_DESC_MAX */
+        dma_wr_desc(rpa.desc_pa + i * V2_DMA_DESC_BYTES, &ent[i]);
+    }
+    dma_wr16(rpa.avail_pa + 4u + (unsigned long)(avail % (uint16_t)qnum) * 2u, 0u); /* chain head id 0 */
+    asm volatile("fence iorw,iorw" ::: "memory");
+    dma_wr16(rpa.avail_pa + 2u, (uint16_t)(avail + 1u));
+    asm volatile("fence iorw,iorw" ::: "memory");
+    dma_q[tid].ring_vpn = ring_vpn;
+    dma_q[tid].have = 1;
+    dma_q[tid].avail_idx = (uint16_t)(avail + 1u);
     asm volatile("fence iorw,iorw" ::: "memory");
     regs[V2_MMIO_QUEUE_NOTIFY / 4u] = 0u; /* kick queue 0 */
     asm volatile("fence iorw,iorw" ::: "memory");

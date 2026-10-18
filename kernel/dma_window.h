@@ -38,6 +38,7 @@
 #define V2_MMIO_DRIVER_FEATURES_SEL 0x024u
 #define V2_MMIO_QUEUE_SEL 0x030u
 #define V2_MMIO_QUEUE_NUM 0x038u
+#define V2_MMIO_QUEUE_NUM_MAX 0x034u /* device's max entries for QUEUE_SEL */
 #define V2_MMIO_QUEUE_READY 0x044u
 #define V2_MMIO_QUEUE_NOTIFY 0x050u /* the kick: a store the kernel performs */
 #define V2_MMIO_INTERRUPT_STATUS 0x060u /* read-only to the owner */
@@ -57,14 +58,18 @@
 #define V2_MMIO_STATUS_FEATURES_OK 8u
 
 /* ---- Ring geometry. The kernel OWNS this layout: a converted driver names
- * only its ring frame's vpn and polls its own used ring. The split is chosen
- * to match the existing blk/vault demo rings (desc[16] @0, avail @256,
- * used @512, driver headers from 1024) so a converted driver changes its
- * submission, not its polling. Bytes [0, V2_DMA_RING_RESERVED) are ring
- * metadata and may NOT be named by a descriptor; [1024, 4096) is free for the
- * driver's own headers. ---- */
+ * only its ring frame's vpn and polls its own used ring. The split is
+ * desc[V2_DMA_DESC_MAX] @0, avail @256, used @512, driver headers from 1024.
+ * Bytes [0, V2_DMA_RING_RESERVED) are ring metadata and may NOT be named by a
+ * descriptor; [1024, 4096) is free for the driver's own headers.
+ *
+ * The real queue length is qnum = min(V2_DMA_DESC_MAX, QUEUE_NUM_MAX): a
+ * device may cap its queue below our bound (QEMU's virtio-rng caps at 8), so
+ * the kernel programs QUEUE_NUM = qnum and writes the avail entry at
+ * avail % qnum. A converted driver computes the SAME qnum from its own
+ * QUEUE_NUM_MAX read and indexes its used ring with it. ---- */
 #define V2_DMA_PAGE 4096UL
-#define V2_DMA_DESC_MAX 16u   /* one queue, one outstanding chain */
+#define V2_DMA_DESC_MAX 16u /* upper bound: one queue, one outstanding chain */
 #define V2_DMA_DESC_BYTES 16u /* sizeof(v2_dma_desc): vpn/off/len/dir */
 #define V2_DMA_WORDS_PER_DESC (V2_DMA_DESC_BYTES / 8u)
 #define V2_DMA_DESC_OFF 0u
@@ -128,15 +133,12 @@ static inline int v2_dma_busy(uint16_t avail_idx, uint16_t used_idx)
  * whose driver no longer programs its own queue maps its single transport
  * page READ-ONLY, so any store faults to the kernel - the only writer of
  * queue registers (V2_INV_DMA_SUBMIT) - and a store to the queue-notify
- * register (V2_MMIO_QUEUE_NOTIFY) is served as a kick. At 1.4 only cryptblk
- * qualifies: it is pinned ABSENT at boot, so R/O merely moves its park one
- * store earlier and changes no gate output. vault/gui/net keep RW leaves until
- * their conversion tasks (vault/gui -> Task 1.11; cryptblk's full driver
- * conversion is Task 1.5), so the R/O APPLICATION for every other owner moves
- * to that driver's conversion task. */
+ * register (V2_MMIO_QUEUE_NOTIFY) is served as a kick. Owners converted to
+ * the DMA window: cryptblk (Task 1.5) and vault (Task 1.11). gui (two live
+ * transports) and net keep RW leaves until their own conversion lands. */
 static inline int dev_leaf_readonly_owner(int tid)
 {
-    return tid == T_CRYPTBLK;
+    return tid == T_CRYPTBLK || tid == T_VAULT;
 }
 
 /* v2_dma_prepare: the R1.4 validator + ring builder. Resolves the caller's

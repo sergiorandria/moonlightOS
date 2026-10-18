@@ -251,18 +251,45 @@ static int test_one_outstanding(void)
     return 0;
 }
 
-/* Per-owner read-only leaf capability (R-A): only an owner whose driver no
- * longer programs its own queue maps its transport page read-only. At 1.4
- * that is cryptblk alone; vault/gui/net stay RW until their conversion
- * tasks, so their live boot writes keep working. */
+/* Per-owner read-only leaf capability (R-A): an owner whose driver no longer
+ * programs its own queue maps its transport page read-only. After Task 1.11
+ * that is cryptblk (1.5) and vault (1.11); gui (two live transports) and net
+ * stay RW until their own conversion lands, so their live boot writes keep
+ * working. */
 static int test_readonly_policy(void)
 {
     CHECK(dev_leaf_readonly_owner(T_CRYPTBLK) == 1);
-    CHECK(dev_leaf_readonly_owner(T_VAULT) == 0);
+    CHECK(dev_leaf_readonly_owner(T_VAULT) == 1);
     CHECK(dev_leaf_readonly_owner(T_GUI) == 0);
     CHECK(dev_leaf_readonly_owner(T_NET) == 0);
     CHECK(dev_leaf_readonly_owner(T_MEM) == 0);
     CHECK(dev_leaf_readonly_owner(T_DEMO_A) == 0);
+    return 0;
+}
+
+/* Vault's converted submission (Task 1.11): one FROM_DEV descriptor on the
+ * driver's own ring frame at offset 2048 (past V2_DMA_RING_RESERVED), the
+ * shape vault_read_hw now hands the kernel. The NEGATIVE vector is the same
+ * descriptor at offset 0, naming the ring frame's own metadata (the
+ * descriptor table) - a buffer the device must never be told to write. */
+static int test_vault_shape(void)
+{
+    v2_caps_t c;
+    v2_dma_desc d[1];
+    v2_dma_ring_entry_t ent[V2_DMA_DESC_MAX];
+    v2_dma_ring_pa_t rpa;
+    v2_caps_init(&c, V2_CAP_THREADS);
+    addmap(&c, T_VAULT, RING_VPN, RING_FRAME, V2_RIGHT_RW); /* vault's rng ring */
+    d[0].vpn = (uint32_t)RING_VPN;
+    d[0].off = 2048; /* the 32B sample buffer */
+    d[0].len = 32;
+    d[0].dir = V2_DMA_DIR_FROM_DEV;
+    CHECK(v2_dma_prepare(&c, T_VAULT, RING_VPN, d, 1, ent, &rpa) == V2_DMA_OK);
+    CHECK(ent[0].flags == V2_DMA_F_WRITE); /* FROM_DEV -> device-writable */
+    CHECK(ent[0].len == 32);
+    CHECK(ent[0].addr == (uint64_t)V2_FRAME_PHYS_BASE + RING_FRAME * V2_DMA_PAGE + 2048);
+    d[0].off = 0; /* the negative: ring metadata, not a device buffer */
+    CHECK(v2_dma_prepare(&c, T_VAULT, RING_VPN, d, 1, ent, &rpa) == V2_DMA_ERR);
     return 0;
 }
 
@@ -285,6 +312,8 @@ int main(void)
     if (test_one_outstanding() != 0)
         return 1;
     if (test_readonly_policy() != 0)
+        return 1;
+    if (test_vault_shape() != 0)
         return 1;
     puts("PASS: test_dma_window");
     return 0;
