@@ -1,20 +1,29 @@
 /* kernel/blk_hal.h - Block device Hardware Abstraction Layer (HAL).
  *
  * Microkernel contract (mirrors Linux's blkdev + genhd interface role):
- *   The kernel's responsibility for block devices is EXACTLY:
+ *   The kernel's responsibility for block devices is:
  *     1. Scan virtio-mmio transports to find a virtio-blk device.
  *     2. Record the transport's PLIC IRQ number.
  *     3. Enable + bind that IRQ → T_CRYPTBLK (tid 9) with BLK_IRQ_BIT.
- *     4. Map the transport's ONE MMIO page into tid 9's U-leaf (R1.2).
+ *     4. Map the transport's ONE MMIO page into tid 9's U-leaf (R1.2), and
+ *        mark that leaf READ-ONLY (R1.4): the owner never writes a
+ *        device-control register.
  *     5. Dispatch IRQ notifications to the owner thread.
+ *     6. Program the virtqueue (geometry, ring PAs, QUEUE_READY, DRIVER_OK)
+ *        and negotiate the modern-transport handshake on the owner's FIRST
+ *        V2_INV_DMA_SUBMIT, from its own records (Task 1.5). Kick the queue
+ *        (QUEUE_NOTIFY) on each submit, and serve the owner's two remaining
+ *        stores from the READ-ONLY leaf: a QUEUE_NOTIFY kick, and an
+ *        INTERRUPT_ACK (re-read INTERRUPT_STATUS, write it back).
  *
  * The kernel does NOT:
- *   - Program virtqueues, descriptor rings, or notify registers.
- *   - Negotiate device features.
+ *   - Let the driver name any device address: every descriptor entry is a
+ *     caller-owned (vpn,off) tuple the kernel validates and translates.
  *   - Issue any I/O (read/write sectors).
  *   - Allocate or manage DMA buffers.
- *   - Touch any device-specific configuration registers beyond
- *     magic/version/device-id (the identity read in blk_hal_discover).
+ *   - Touch any device-specific configuration register beyond
+ *     magic/version/device-id (the identity read in blk_hal_discover) and the
+ *     virtio-mmio control/queue registers listed above.
  *
  * All protocol work lives in userspace/cryptblk/v2_main.c (tid 9 only).
  *
@@ -85,8 +94,10 @@ static inline int blk_hal_discover(blk_hal_transport_t *out)
  *
  * Microkernel rule: the kernel binds the IRQ to T_CRYPTBLK (tid 9) with
  * notify-bit BLK_IRQ_BIT.  The driver thread receives a V2_WAIT wakeup
- * and reads the used-ring completion itself — the kernel never ACKs the
- * device's InterruptAck register.
+ * and reads the used-ring completion itself.  The driver's ack of the
+ * device's InterruptAck register arrives as a store fault on its READ-ONLY
+ * leaf; the kernel re-reads INTERRUPT_STATUS and writes IACK itself
+ * (kernel/dma_window.c dma_leaf_store_kick), deasserting the level line.
  *
  * Returns 1 on success, 0 on failure.
  */

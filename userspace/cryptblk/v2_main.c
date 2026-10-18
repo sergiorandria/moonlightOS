@@ -89,7 +89,19 @@
 #define V2_INV_PT_ALLOC 6
 #define V2_INV_WRITE 12
 #define V2_INV_READ 13
-#define V2_INV_FRAME_PA 16
+#define V2_INV_DMA_SUBMIT 17 /* (a1=VA of v2_dma_desc_t[], a2=count, a3=ring vpn) */
+
+/* R1.4: name each device-visible buffer as (vpn, off, len, dir) in OUR own
+ * VSpace; the kernel validates ownership and programs the queue. Mirrors
+ * kernel/kinternal.h v2_dma_desc exactly (16 bytes). */
+#define V2_DMA_DIR_TO_DEV 0u
+#define V2_DMA_DIR_FROM_DEV 1u
+typedef struct {
+    uint32_t vpn;
+    uint32_t off;
+    uint32_t len;
+    uint32_t dir;
+} v2_dma_desc_t;
 
 #define V2_RIGHT_R 0x1UL
 
@@ -148,46 +160,22 @@
 #define BLK_IRQ_BIT 0x2L
 #define BLK_UVA 0x80C00000UL
 
-/* virtio-mmio register offsets (mirrors net + virtio_mmio.h). */
+/* virtio-mmio register offsets the driver still READS. R1.4: the kernel owns
+ * the device and is the only writer of the status/feature/queue registers, so
+ * the driver keeps only the identity, interrupt and config offsets; the one
+ * store it issues (IACK) is served from the kernel's fault path. */
 #define BLK_R_MAGIC 0x000u
 #define BLK_R_VERSION 0x004u
 #define BLK_R_DEVICE_ID 0x008u
-#define BLK_R_FEAT 0x010u
-#define BLK_R_FEAT_SEL 0x014u
-#define BLK_R_DRV_FEAT 0x020u
-#define BLK_R_DRV_SEL 0x024u
-#define BLK_R_QSEL 0x030u
-#define BLK_R_QMAX 0x034u
-#define BLK_R_QNUM 0x038u
-#define BLK_R_QREADY 0x044u
-#define BLK_R_QNOTIFY 0x050u
 #define BLK_R_ISTATUS 0x060u
 #define BLK_R_IACK 0x064u
-#define BLK_R_STATUS 0x070u
-#define BLK_R_QDESC_LO 0x080u
-#define BLK_R_QDESC_HI 0x084u
-#define BLK_R_QDRV_LO 0x090u
-#define BLK_R_QDRV_HI 0x094u
-#define BLK_R_QDEV_LO 0x0a0u
-#define BLK_R_QDEV_HI 0x0a4u
 #define BLK_R_CONFIG 0x100u
 
 #define BLK_MAGIC_VAL 0x74726976u
 #define BLK_DEV_BLK 2u
 
-#define BLK_ST_ACK 1u
-#define BLK_ST_DRIVER 2u
-#define BLK_ST_DRIVER_OK 4u
-#define BLK_ST_FEAT_OK 8u
-#define BLK_ST_FAILED 128u
-
-#define BLK_DESC_F_NEXT 1u
-#define BLK_DESC_F_WRITE 2u
-
 #define BLK_T_IN 0u
 #define BLK_T_OUT 1u
-
-#define BLK_QNUM_WANT 16u /* descriptors available; one 3-desc chain per op */
 
 /* ~2s @10MHz timebase + iteration backstop (the time bound fires first). */
 #define BLK_IRQ_TIMEOUT_TICKS 20000000UL
@@ -213,19 +201,6 @@
  * KDF_ITERS_DEFAULT. Unlock honors the per-slot stored iters, so
  * pre-migration volumes (8192-iter demo factor) keep unlocking. */
 #define CRYPT_KDF_SMOKE_ITERS KDF_ITERS_DEFAULT
-
-struct blk_desc {
-    uint64_t addr;
-    uint32_t len;
-    uint16_t flags;
-    uint16_t next;
-};
-
-struct blk_avail {
-    uint16_t flags;
-    uint16_t idx;
-    uint16_t ring[16];
-};
 
 struct blk_used_elem {
     uint32_t id;
@@ -265,8 +240,6 @@ typedef struct {
     volatile uint32_t *regs;
     long slot_q;
     long slot_d;
-    uint64_t pa_q;
-    uint64_t pa_d;
     uint64_t capacity; /* device 512B sectors (config) */
     uint16_t expect_used;
     unsigned long disk_io; /* 512B requests issued (leak leg: no I/O pin) */
@@ -380,7 +353,21 @@ static int crypt_get_seed(uint8_t *seed_out)
         return 0;
     req[0] = 11u; req[1] = 0x9e4bu; req[2] = 0u; req[3] = 0u; /* RANDOM_REQ + nonce */
     if (u_send(8u, req, 4) != 0) return 0;
-    n = u_recv(9u, req, 4, &snd, &sqb, &ovf);
+    /* The boot liveness prober pings this endpoint with MSG_PING, and it can
+     * land here while we wait for the vault's seed reply (our boot handoff and
+     * our service loop share endpoint 9). Answer such a probe and keep waiting,
+     * so the ping neither corrupts the seed handoff nor makes the LIVE marker
+     * timing-dependent. Any other reply is the vault's and is validated. */
+    for (;;) { /* bound: inf - until the vault's attested reply arrives */
+        n = u_recv(9u, req, 4, &snd, &sqb, &ovf);
+        if (n >= 1 && (unsigned long)req[0] == (unsigned long)MSG_PING) {
+            uint64_t pong[1];
+            pong[0] = (uint64_t)MSG_PONG;
+            u_send(snd, pong, 1);
+            continue;
+        }
+        break;
+    }
     if (n < 1 || req[0] != 0u || sqb != 6u) return 0; /* vault qube6 R_OK only */
     return vault_seed_to_local(req, seed_out); /* 4x word-READ handoff, bounded, wiped */
 }
@@ -436,13 +423,6 @@ static void blk_w(volatile uint32_t *regs, uint32_t off, uint32_t v)
     *(volatile uint32_t *)((uintptr_t)regs + off) = v;
 }
 
-static void blk_w64(volatile uint32_t *regs, uint32_t lo_off, uint64_t v)
-{
-    blk_w(regs, lo_off, (uint32_t)(v & 0xffffffffu));
-    blk_w(regs, lo_off + 4u, (uint32_t)(v >> 32));
-    blk_fence();
-}
-
 static void blk_st64le(uint8_t *p, uint64_t v)
 {
     unsigned i;
@@ -490,11 +470,10 @@ static int blk_req512(crypt_state_t *st, uint64_t lba, int is_write)
 {
     volatile uint32_t *regs = st->regs;
     uint8_t *qf = (uint8_t *)CRYPT_DMA_Q_VA;
-    struct blk_desc *d = (struct blk_desc *)(qf + 0);
-    struct blk_avail *av = (struct blk_avail *)(qf + 256);
     volatile struct blk_used *us = (volatile struct blk_used *)(qf + 512);
     uint8_t *hdr = qf + 1024;
     volatile uint8_t *status = (volatile uint8_t *)(qf + 1040);
+    v2_dma_desc_t desc[3];
     uint64_t t0;
     int done = 0;
     long p;
@@ -508,26 +487,27 @@ static int blk_req512(crypt_state_t *st, uint64_t lba, int is_write)
     blk_st32le(hdr + 4, 0);
     blk_st64le(hdr + 8, lba);
     *status = 0xFF;
-    /* desc0: header (device reads). desc1: data 512B (direction by op).
-     * desc2: status byte (device writes). */
-    d[0].addr = st->pa_q + 1024u;
-    d[0].len = 16u;
-    d[0].flags = BLK_DESC_F_NEXT;
-    d[0].next = 1u;
-    d[1].addr = st->pa_d;
-    d[1].len = 512u;
-    d[1].flags = (uint16_t)(BLK_DESC_F_NEXT | (is_write ? 0u : BLK_DESC_F_WRITE));
-    d[1].next = 2u;
-    d[2].addr = st->pa_q + 1040u;
-    d[2].len = 1u;
-    d[2].flags = BLK_DESC_F_WRITE;
-    d[2].next = 0u;
-    av->ring[0] = 0u;
+    /* Name the three device-visible buffers as (vpn, off, len, dir) in OUR
+     * VSpace: the request header and status byte live in the ring frame past
+     * its metadata (offset >= 1024), the data in the D frame. The kernel
+     * validates each against our mappings, writes the descriptor chain +
+     * available entry into the ring frame, programs the queue from its own
+     * records, and kicks (R1.4). We never write a queue register. */
+    desc[0].vpn = CRYPT_DMA_Q_VPN;
+    desc[0].off = 1024u;
+    desc[0].len = 16u;
+    desc[0].dir = V2_DMA_DIR_TO_DEV;
+    desc[1].vpn = CRYPT_DMA_D_VPN;
+    desc[1].off = 0u;
+    desc[1].len = 512u;
+    desc[1].dir = is_write ? V2_DMA_DIR_TO_DEV : V2_DMA_DIR_FROM_DEV;
+    desc[2].vpn = CRYPT_DMA_Q_VPN;
+    desc[2].off = 1040u;
+    desc[2].len = 1u;
+    desc[2].dir = V2_DMA_DIR_FROM_DEV;
     blk_fence();
-    av->idx = (uint16_t)(st->expect_used + 1u);
-    blk_fence();
-    blk_w(regs, BLK_R_QNOTIFY, 0u);
-    blk_fence();
+    if (u_invoke(V2_INV_DMA_SUBMIT, (long)desc, 3L, (long)CRYPT_DMA_Q_VPN) != 0)
+        return -1; /* kernel denied the submit (ownership/bounds): fail closed */
     st->disk_io++;
 
     t0 = u_rdtime();
@@ -542,6 +522,9 @@ static int blk_req512(crypt_state_t *st, uint64_t lba, int is_write)
     }
     if (!done)
         return -1;
+    /* Interrupt ack: the store faults to the kernel (read-only leaf), which
+     * re-reads INTERRUPT_STATUS, writes IACK, and skips the emulated store
+     * (kernel/dma_window.c dma_leaf_store_kick). The read here is allowed. */
     isr = blk_r(regs, BLK_R_ISTATUS);
     if (isr)
         blk_w(regs, BLK_R_IACK, isr);
@@ -751,61 +734,27 @@ static long sec_read(crypt_state_t *st, unsigned long s, uint8_t *out)
 
 /* ---- Driver bring-up (S3-net pattern, single queue). ---- */
 
-/* Set up one modern split virtqueue (caller-owned memory inside the DMA_Q
- * frame). Returns 1 on success, 0 on any transport refusal. */
-static int blk_queue(volatile uint32_t *regs, uint64_t desc_pa,
-                     uint64_t avail_pa, uint64_t used_pa)
-{
-    uint32_t max;
-    blk_w(regs, BLK_R_QSEL, 0u);
-    max = blk_r(regs, BLK_R_QMAX);
-    if (max < (uint32_t)BLK_QNUM_WANT || max > 1024u)
-        return 0;
-    blk_w(regs, BLK_R_QNUM, BLK_QNUM_WANT);
-    blk_w64(regs, BLK_R_QDESC_LO, desc_pa);
-    blk_w64(regs, BLK_R_QDRV_LO, avail_pa);
-    blk_w64(regs, BLK_R_QDEV_LO, used_pa);
-    blk_w(regs, BLK_R_QREADY, 1u);
-    blk_fence();
-    return 1;
-}
-
-/* Bring-up: probe, negotiate, 2 DMA frames, queue, capacity. Runs once at
- * boot; any failure parks fail-closed (silent: the missing CRYPT:
- * markers fail the gate). On success st->regs/pa/capacity are live and
- * both DMA frames stay mapped for the ELF lifetime (steady +2 frames). */
+/* Bring-up: probe, 2 DMA frames, capacity. Runs once at boot; any failure
+ * parks fail-closed (silent: the missing CRYPT: markers fail the gate). On
+ * success st->regs/capacity are live and both DMA frames stay mapped for the
+ * ELF lifetime (steady +2 frames).
+ *
+ * R1.4: the kernel owns the device. The transport leaf is READ-ONLY
+ * (kernel/dev_wire.c dev_leaf_readonly_owner), so this driver performs NO
+ * STATUS/feature/queue writes; the kernel negotiates the modern transport and
+ * sets up queue 0 on the first V2_INV_DMA_SUBMIT, from its own records. Here
+ * we only map the two frames, zero them, and read the device config. */
 static void blk_bringup(crypt_state_t *st)
 {
     volatile uint32_t *regs = blk_find();
     uint8_t *qf;
     uint8_t *df;
-    struct blk_avail *av;
-    volatile struct blk_used *us;
     unsigned long i;
     uint64_t cap_lo, cap_hi;
 
     if (!regs)
         blk_no_disk();
     st->regs = regs;
-
-    /* Acknowledge + feature negotiate (no device features: plain
-     * read/write of 512B sectors). */
-    blk_w(regs, BLK_R_STATUS, 0u);
-    blk_fence();
-    blk_w(regs, BLK_R_STATUS, BLK_ST_ACK | BLK_ST_DRIVER);
-    blk_fence();
-    blk_w(regs, BLK_R_FEAT_SEL, 0u);
-    (void)blk_r(regs, BLK_R_FEAT);
-    blk_w(regs, BLK_R_DRV_SEL, 1u);
-    blk_w(regs, BLK_R_DRV_FEAT, 0u);
-    blk_w(regs, BLK_R_DRV_SEL, 0u);
-    blk_w(regs, BLK_R_DRV_FEAT, 0u);
-    blk_w(regs, BLK_R_STATUS, BLK_ST_ACK | BLK_ST_DRIVER | BLK_ST_FEAT_OK);
-    blk_fence();
-    if (!(blk_r(regs, BLK_R_STATUS) & BLK_ST_FEAT_OK)) {
-        blk_w(regs, BLK_R_STATUS, BLK_ST_ACK | BLK_ST_DRIVER | 128u);
-        blk_no_disk();
-    }
 
     /* Two DMA frames (RW only): Q holds desc[16]/avail/used + the 16B
      * request header + status byte; D holds one 512B data staging slot. */
@@ -815,32 +764,19 @@ static void blk_bringup(crypt_state_t *st)
         u_invoke(V2_INV_MAP, st->slot_q, CRYPT_DMA_Q_VPN, 0) != 0 ||
         u_invoke(V2_INV_MAP, st->slot_d, CRYPT_DMA_D_VPN, 0) != 0)
         blk_no_disk();
-    {
-        long pa_q = u_invoke(V2_INV_FRAME_PA, CRYPT_DMA_Q_VPN, 0, 0);
-        long pa_d = u_invoke(V2_INV_FRAME_PA, CRYPT_DMA_D_VPN, 0, 0);
-        if (pa_q <= 0 || pa_d <= 0)
-            blk_no_disk();
-        st->pa_q = (uint64_t)pa_q;
-        st->pa_d = (uint64_t)pa_d;
-    }
 
     /* Zero both pages, then lay out the queue: desc[16] @0, avail @256,
-     * used @512 (16 ring entries), request header @1024, status @1040. */
+     * used @512 (16 ring entries), request header @1024, status @1040. We own
+     * only the ring FLAGS (the descriptor chain + available entries + avail
+     * idx are the kernel's, written by V2_INV_DMA_SUBMIT). */
     qf = (uint8_t *)CRYPT_DMA_Q_VA;
     df = (uint8_t *)CRYPT_DMA_D_VA;
     for (i = 0; i < 4096; i++) { /* bound: 4096 */
         qf[i] = 0;
         df[i] = 0;
     }
-    av = (struct blk_avail *)(qf + 256);
-    us = (volatile struct blk_used *)(qf + 512);
-    av->flags = 0;
-    av->idx = 0;
-    us->flags = 0;
-    if (!blk_queue(regs, st->pa_q + 0u, st->pa_q + 256u, st->pa_q + 512u))
-        blk_no_disk();
-    blk_w(regs, BLK_R_STATUS, BLK_ST_ACK | BLK_ST_DRIVER |
-           BLK_ST_FEAT_OK | BLK_ST_DRIVER_OK);
+    *(uint16_t *)(qf + 256) = 0; /* avail.flags */
+    *(uint16_t *)(qf + 512) = 0; /* used.flags */
     blk_fence();
 
     /* Capacity: u64 LE 512B-sector count at config+0 (two u32 reads). */
@@ -1328,8 +1264,6 @@ void cryptblk_main(void)
     st.regs = 0;
     st.slot_q = -1;
     st.slot_d = -1;
-    st.pa_q = 0;
-    st.pa_d = 0;
     st.capacity = 0;
     st.expect_used = 0;
     st.disk_io = 0;

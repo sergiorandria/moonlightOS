@@ -1,7 +1,12 @@
-/* virtio_net driver - unprivileged CHERI compartment
- * Only gets: MMIO cap (virtio regs), IRQ cap, DMA Frame caps via IOMMU. No kernel access.
+/* virtio_net driver - unprivileged CHERI compartment.
+ * Only gets: MMIO cap (virtio regs), IRQ cap, DMA Frame caps. No kernel access.
  * Crash -> micro-reboot: mem_server revokes old Frame caps, re-mints new ones.
- * DMA buffers are explicitly registered via iommu_map and checked via iommu_check.
+ *
+ * DMA confinement (R1.4): there is no IOMMU, so the enforced boundary is a
+ * driver-side pool range check here PLUS the kernel's per-submit validation of
+ * the (vpn,off) the driver names through V2_INV_DMA_SUBMIT. The driver can only
+ * ever name buffers inside its own DMA pool; it never hands the device an
+ * arbitrary PA.
  */
 #include <stdint.h>
 #include <stddef.h>
@@ -10,7 +15,6 @@
 
 #include "../abi/cheri.h"
 #include "../abi/cap.h"
-#include "../abi/iommu.h"
 #include "virtio_mmio.h"
 
 typedef struct { uintptr_t mmio_base; size_t mmio_len; uint32_t irq; } drv_caps_t;
@@ -25,13 +29,9 @@ static void net_chain_program(int is_rx, uint16_t s, uint8_t p,
 static void net_drain_queue(int is_rx);
 #endif
 
-/* --- IOMMU DMA wiring: driver owns an IOMMU window for its DMA pool --- */
-static iommu_state_t *g_iommu = NULL;
-static cap_t g_iommu_cap;
-static uintptr_t g_dev_id = 0;
+/* --- DMA pool window: the only region this driver may name to the device --- */
 static uintptr_t g_dma_base = 0;
 static size_t g_dma_len = 0;
-static bool g_iommu_bound = false;
 
 bool net_driver_init(drv_caps_t c) {
     caps = c;
@@ -77,49 +77,37 @@ bool net_driver_init(drv_caps_t c) {
     return true;
 }
 
-/* Bind an IOMMU window for DMA. Must be called before any DMA.
- * In production this is a syscall: moonlight_call(iommu_cap, INV_IOMMU_MAP, ...)
- * For host unit tests, driver directly owns iommu_state_t + sealed IOMMU cap. */
-bool net_driver_set_iommu(cap_t iommu_cap, iommu_state_t *iommu, uintptr_t dev_id,
-                          uintptr_t dma_paddr, size_t dma_size) {
-    if (!iommu) return false;
+/* Bind the DMA pool window. Must be called before any DMA. There is no IOMMU:
+ * the pool bounds are the driver-side range the device may see, and the kernel
+ * re-validates every submitted (vpn,off) against the driver's own frames. */
+bool net_driver_set_dma(uintptr_t dma_paddr, size_t dma_size) {
     if (dma_size == 0 || dma_size % PAGE_SIZE || dma_paddr % PAGE_SIZE ||
         dma_paddr > UINTPTR_MAX - dma_size) return false;
-    if (iommu_cap.type != CAP_IOMMU) return false;
-    if (!iommu_cap.is_valid || !cheri_tag_get(iommu_cap.hw_cap)) return false;
-    g_iommu = iommu;
-    g_iommu_cap = iommu_cap;
-    g_dev_id = dev_id;
     g_dma_base = dma_paddr;
     g_dma_len = dma_size;
-    g_iommu_bound = false;
-    /* Register the initial DMA pool window */
-    kerror_t e = iommu_map(g_iommu, &g_iommu_cap, g_dev_id, dma_paddr, dma_size,
-                           CHERI_PERM_LOAD | CHERI_PERM_STORE);
-    if (e != ERR_OK) return false;
-    g_iommu_bound = true;
     return true;
 }
 
-/* Register an additional DMA buffer (e.g. per-packet) */
+/* A DMA buffer must lie wholly inside the pool. `perms` is accepted for source
+ * compatibility with the old window API but is not consulted: the device
+ * direction is expressed per-buffer at submit time. */
 bool net_driver_dma_map(uintptr_t paddr, size_t size, uint32_t perms) {
-    if (!g_iommu || !g_iommu_bound) return false;
-    if (size % PAGE_SIZE || paddr % PAGE_SIZE ||
+    (void)perms;
+    if (g_dma_len == 0 || size == 0 ||
         !vmm_range_within(g_dma_base, g_dma_len, paddr, size)) return false;
-    kerror_t e = iommu_map(g_iommu, &g_iommu_cap, g_dev_id, paddr, size, perms);
-    return e == ERR_OK;
+    return true;
 }
 
 bool net_driver_dma_unmap(uintptr_t paddr) {
-    if (!g_iommu) return false;
-    return iommu_unmap(g_iommu, g_dev_id, paddr) == ERR_OK;
+    (void)paddr; /* no window state to tear down without an IOMMU */
+    return g_dma_len != 0;
 }
 
-/* Hot-path check: must be called before touching any DMA buffer */
+/* Hot-path check: every device-visible buffer must be inside the pool. */
 bool net_driver_dma_check(uintptr_t paddr, size_t len, bool is_write) {
-    if (!g_iommu || !g_iommu_bound ||
-        !vmm_range_within(g_dma_base, g_dma_len, paddr, len)) return false;
-    return iommu_check(g_iommu, g_dev_id, paddr, len, is_write);
+    (void)is_write;
+    if (g_dma_len == 0) return false;
+    return vmm_range_within(g_dma_base, g_dma_len, paddr, len);
 }
 
 /* --- TX/RX virtqueue layer (host-testable core, MMIO notify on target) ---
@@ -308,13 +296,12 @@ static void net_drain_queue(int is_rx) {
 /* Enqueue a TX packet. Device READS the buffer -> require LOAD window. */
 bool net_driver_tx(uintptr_t paddr, uint16_t len) {
     if (!virtio_regs) return false;
-    if (!g_iommu || !g_iommu_bound) return false;
+    if (g_dma_len == 0) return false;
     if (len == 0 || len > NET_MTU) { net_st.tx_drop++; return false; }
     if (!vmm_range_within(g_dma_base, g_dma_len, paddr, len)) {
         net_st.tx_drop++;
         return false;
     }
-    if (!iommu_check(g_iommu, g_dev_id, paddr, len, false)) { net_st.tx_drop++; return false; }
     if (net_tx_pending >= NET_QSIZE) { net_st.tx_drop++; return false; }
     uint16_t slot = net_tx_head % NET_QSIZE;
     /* Linear-probe for a free slot (bounded: QSIZE steps) */
@@ -353,13 +340,12 @@ bool net_driver_tx(uintptr_t paddr, uint16_t len) {
 /* Enqueue an RX buffer. Device WRITES the packet -> require STORE window. */
 bool net_driver_rx_provide(uintptr_t paddr, uint16_t len) {
     if (!virtio_regs) return false;
-    if (!g_iommu || !g_iommu_bound) return false;
+    if (g_dma_len == 0) return false;
     if (len == 0 || len > NET_MTU) { net_st.rx_drop++; return false; }
     if (!vmm_range_within(g_dma_base, g_dma_len, paddr, len)) {
         net_st.rx_drop++;
         return false;
     }
-    if (!iommu_check(g_iommu, g_dev_id, paddr, len, true)) { net_st.rx_drop++; return false; }
     if (net_rx_pending >= NET_QSIZE) { net_st.rx_drop++; return false; }
     uint16_t slot = net_rx_head % NET_QSIZE;
     for (uint16_t i = 0; i < NET_QSIZE; i++) {
@@ -438,17 +424,16 @@ void net_driver_handle_irq(void) {
     net_drain_queue(1); /* TX first: frees transmit buffers promptly */
     net_drain_queue(0);
 #endif
-    /* Per-slot IOMMU re-validation: a revoked window turns completions
-     * into drops here. No DMA memory is touched on this path (accounting
-     * only), so revocation is safe without an early-out — and pending
-     * slots can never leak. */
+    /* Per-slot re-validation: a buffer that has left the pool window turns
+     * completions into drops here. No DMA memory is touched on this path
+     * (accounting only), so a shrunken window is safe without an early-out —
+     * and pending slots can never leak. */
     /* Drain TX completions (bounded): re-check each buffer, then free it. */
     uint32_t drained = 0;
     for (uint16_t i = 0; i < NET_QSIZE && drained < NET_MAX_DRAIN; i++) {
         if (!net_txd[i].in_use || !net_txd[i].done) continue;
         bool ok = false;
-        if (g_iommu && g_iommu_bound &&
-            iommu_check(g_iommu, g_dev_id, net_txd[i].paddr, net_txd[i].len, false))
+        if (vmm_range_within(g_dma_base, g_dma_len, net_txd[i].paddr, net_txd[i].len))
             ok = true;
         net_txd[i].in_use = 0;
         net_txd[i].done = 0;
@@ -463,8 +448,8 @@ void net_driver_handle_irq(void) {
     for (uint16_t i = 0; i < NET_QSIZE && drained < NET_MAX_DRAIN; i++) {
         if (!net_rxd[i].in_use || !net_rxd[i].done) continue;
         bool ok = false;
-        if (!net_rxd[i].failed && g_iommu && g_iommu_bound &&
-            iommu_check(g_iommu, g_dev_id, net_rxd[i].paddr, net_rxd[i].len, true))
+        if (!net_rxd[i].failed &&
+            vmm_range_within(g_dma_base, g_dma_len, net_rxd[i].paddr, net_rxd[i].len))
             ok = true;
         net_rxd[i].in_use = 0;
         net_rxd[i].done = 0;
@@ -485,12 +470,7 @@ void net_driver_handle_irq(void) {
 
 void net_driver_reboot(void) {
     /* Micro-reboot: clear state, re-init with same caps - kernel never restarts.
-     * IOMMU windows are revoked by kernel (mdb_revoke) and re-created on rebind. */
-    if (g_iommu && g_iommu_bound) {
-        iommu_unmap(g_iommu, g_dev_id, g_dma_base);
-        g_iommu_bound = false;
-    }
-    g_iommu = NULL;
+     * The DMA pool window is invalidated here and re-bound on rebind. */
     g_dma_base = 0;
     g_dma_len = 0;
     memset(net_txd, 0, sizeof(net_txd));

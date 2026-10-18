@@ -23,20 +23,26 @@
  * last published and reads the frame's used index; a submit while the previous
  * chain is still outstanding is denied (fail closed).
  *
- * Read-only leaf + QNOTIFY kick (R-A): an owner whose driver no longer
- * programs its queue maps its transport page READ-ONLY
- * (dev_leaf_readonly_owner, applied in dev_wire.c), so any store faults to
- * S-mode. The fault address names the register - S-mode sees no store value -
- * so the ONLY store honoured is a kick: a store to V2_MMIO_QUEUE_NOTIFY is
- * served by writing the register in the kernel; every other store falls
- * through to the park path (dma_leaf_store_kick returns 0).
+ * Device bring-up is the kernel's, too (Task 1.5): an owner whose driver no
+ * longer programs its own queue maps its transport page READ-ONLY
+ * (dev_leaf_readonly_owner, applied in dev_wire.c), so it cannot write STATUS,
+ * the feature selectors, or the queue registers. The kernel performs the
+ * one-time modern-transport negotiation (STATUS ACK|DRIVER, features,
+ * FEATURES_OK, DRIVER_OK) and the queue setup on the owner's FIRST submit,
+ * from its own records; the owner never writes a device-control register.
+ *
+ * Two stores the owner still issues are served from the fault path
+ * (dma_leaf_store_kick), because the fault address names the register and
+ * S-mode sees no store value:
+ *   - V2_MMIO_QUEUE_NOTIFY: the kick (the kernel also kicks on submit);
+ *   - V2_MMIO_INTERRUPT_ACK: the device interrupt ack - the kernel re-reads
+ *     V2_MMIO_INTERRUPT_STATUS and writes it back to IACK (deasserting the
+ *     level line). Any other store falls through to the park path.
  *
  * Source: OASIS VirtIO 1.x, sec. 4.2.2 (MMIO register layout) and sec. 2.7.9
- * (split-ring descriptors). Known limitation carried to the drivers'
- * conversion tasks: feature negotiation (STATUS/FEATURE writes) is NOT part
- * of this TU, so a read-only-leaf owner cannot yet negotiate - at 1.4 the only
- * such owner (cryptblk) is already pinned absent at boot and parks at
- * blk_bringup, one store earlier than before.
+ * (split-ring descriptors). Feature negotiation selects no optional feature
+ * (DRIVER_FEATURES 0), which matches the drivers' existing "no device
+ * features" policy.
  */
 #include <stdint.h>
 
@@ -52,6 +58,7 @@ typedef struct
 {
     unsigned long ring_vpn;
     int have;
+    int ready;          /* one-time bring-up done (negotiate + queue setup) */
     uint16_t avail_idx; /* the avail index the kernel last published */
 } v2_dma_q_t;
 
@@ -83,6 +90,47 @@ static void dma_wr_desc(unsigned long pa, const v2_dma_ring_entry_t *e)
     d->len = e->len;
     d->flags = e->flags;
     d->next = e->next;
+}
+
+/* One-time modern-transport bring-up for an owner whose leaf is READ-ONLY, so
+ * the owner cannot (and must not) write any device-control register. Mirrors
+ * the sequence the RW drivers issued themselves (userspace/vault/v2_main.c):
+ * STATUS reset -> ACK|DRIVER -> read device features, program driver features
+ * 0 -> FEATURES_OK (read back) -> queue geometry + ring PAs -> QUEUE_READY ->
+ * DRIVER_OK. Returns 1 on success; 0 fail-closed (the owner parks). */
+static int dma_device_bringup(volatile uint32_t *regs, const v2_dma_ring_pa_t *rpa)
+{
+    unsigned long base = (unsigned long)(uintptr_t)regs;
+    regs[V2_MMIO_STATUS / 4u] = 0u; /* reset */
+    asm volatile("fence iorw,iorw" ::: "memory");
+    regs[V2_MMIO_STATUS / 4u] = V2_MMIO_STATUS_ACK | V2_MMIO_STATUS_DRIVER;
+    asm volatile("fence iorw,iorw" ::: "memory");
+    /* No driver features: read the device set to advance the handshake, then
+     * offer zero (the pre-conversion drivers' policy). */
+    regs[V2_MMIO_DEVICE_FEATURES_SEL / 4u] = 0u;
+    (void)regs[V2_MMIO_DEVICE_FEATURES / 4u];
+    regs[V2_MMIO_DRIVER_FEATURES_SEL / 4u] = 0u;
+    regs[V2_MMIO_DRIVER_FEATURES / 4u] = 0u;
+    regs[V2_MMIO_STATUS / 4u] = V2_MMIO_STATUS_ACK | V2_MMIO_STATUS_DRIVER | V2_MMIO_STATUS_FEATURES_OK;
+    asm volatile("fence iorw,iorw" ::: "memory");
+    if (!(regs[V2_MMIO_STATUS / 4u] & V2_MMIO_STATUS_FEATURES_OK))
+        return 0;
+    /* Queue 0 geometry, then the ring PAs, then QUEUE_READY (spec: READY
+     * last), then DRIVER_OK. */
+    regs[V2_MMIO_QUEUE_SEL / 4u] = 0u;
+    regs[V2_MMIO_QUEUE_NUM / 4u] = (uint32_t)V2_DMA_DESC_MAX;
+    dma_wr32(base + V2_MMIO_QUEUE_DESC_LO, (uint32_t)rpa->desc_pa);
+    dma_wr32(base + V2_MMIO_QUEUE_DESC_HI, (uint32_t)(rpa->desc_pa >> 32));
+    dma_wr32(base + V2_MMIO_QUEUE_AVAIL_LO, (uint32_t)rpa->avail_pa);
+    dma_wr32(base + V2_MMIO_QUEUE_AVAIL_HI, (uint32_t)(rpa->avail_pa >> 32));
+    dma_wr32(base + V2_MMIO_QUEUE_USED_LO, (uint32_t)rpa->used_pa);
+    dma_wr32(base + V2_MMIO_QUEUE_USED_HI, (uint32_t)(rpa->used_pa >> 32));
+    regs[V2_MMIO_QUEUE_READY / 4u] = 1u;
+    asm volatile("fence iorw,iorw" ::: "memory");
+    regs[V2_MMIO_STATUS / 4u] =
+        V2_MMIO_STATUS_ACK | V2_MMIO_STATUS_DRIVER | V2_MMIO_STATUS_FEATURES_OK | V2_MMIO_STATUS_DRIVER_OK;
+    asm volatile("fence iorw,iorw" ::: "memory");
+    return 1;
 }
 
 int syscall_dma_handles(uint64_t op)
@@ -138,23 +186,22 @@ long syscall_dma_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
     dma_q[tid].ring_vpn = ring_vpn;
     dma_q[tid].have = 1;
     dma_q[tid].avail_idx = (uint16_t)(avail + 1u);
-    /* Program the queue registers from the kernel's own records, then kick.
-     * The transport page is the one Task 1.2 wired into this owner's leaf.
+    /* The transport page is the one Task 1.2 wired into this owner's leaf.
      * An owner with no transport, or with two (gui: kbd+mouse) that the
-     * caller cannot disambiguate here, fails closed. */
+     * caller cannot disambiguate here, fails closed. The kernel performs the
+     * one-time bring-up (negotiation + queue setup) on the FIRST submit, then
+     * only rings the doorbell: the owner's leaf is READ-ONLY and it never
+     * programs the device. */
     tr = dev_leaf_transport_for(v2_dev_leaf_pa, (int)tid);
     if (tr == 0)
         return V2_ERR_INVALID; /* no/ambiguous discovered transport: fail closed */
     regs = (volatile uint32_t *)(uintptr_t)tr;
-    regs[V2_MMIO_QUEUE_SEL / 4u] = 0u;
-    regs[V2_MMIO_QUEUE_NUM / 4u] = (uint32_t)V2_DMA_DESC_MAX;
-    dma_wr32(tr + V2_MMIO_QUEUE_DESC_LO, (uint32_t)rpa.desc_pa);
-    dma_wr32(tr + V2_MMIO_QUEUE_DESC_HI, (uint32_t)(rpa.desc_pa >> 32));
-    dma_wr32(tr + V2_MMIO_QUEUE_AVAIL_LO, (uint32_t)rpa.avail_pa);
-    dma_wr32(tr + V2_MMIO_QUEUE_AVAIL_HI, (uint32_t)(rpa.avail_pa >> 32));
-    dma_wr32(tr + V2_MMIO_QUEUE_USED_LO, (uint32_t)rpa.used_pa);
-    dma_wr32(tr + V2_MMIO_QUEUE_USED_HI, (uint32_t)(rpa.used_pa >> 32));
-    regs[V2_MMIO_QUEUE_READY / 4u] = 1u;
+    if (!dma_q[tid].ready)
+    {
+        if (!dma_device_bringup(regs, &rpa))
+            return V2_ERR_INVALID; /* device refused the handshake: fail closed */
+        dma_q[tid].ready = 1;
+    }
     asm volatile("fence iorw,iorw" ::: "memory");
     regs[V2_MMIO_QUEUE_NOTIFY / 4u] = 0u; /* kick queue 0 */
     asm volatile("fence iorw,iorw" ::: "memory");
@@ -162,9 +209,12 @@ long syscall_dma_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
 }
 
 /* dma_leaf_store_kick: serve a store fault from an owner whose transport leaf
- * is READ-ONLY. The fault address names the register, so only the queue-notify
- * register can be honoured; every other store returns 0 and the caller falls
- * through to the park path. Returns 1 when a kick was served. */
+ * is READ-ONLY. The fault address names the register and S-mode sees no store
+ * value, so only two stores can be honoured without decoding a value:
+ *   - V2_MMIO_QUEUE_NOTIFY: the kick (write 0);
+ *   - V2_MMIO_INTERRUPT_ACK: the device ack - re-read INTERRUPT_STATUS and
+ *     write it back, which deasserts the level line.
+ * Every other store returns 0 and the caller falls through to the park path. */
 int dma_leaf_store_kick(uint64_t fault_addr)
 {
     unsigned long va = (unsigned long)fault_addr;
@@ -175,13 +225,20 @@ int dma_leaf_store_kick(uint64_t fault_addr)
         return 0;
     vpn1 = (va >> 21) & 0x1FFUL; /* Sv39 VPN[1] of the faulting address */
     off = va & 0xFFFUL;
-    if (off != V2_MMIO_QUEUE_NOTIFY)
-        return 0; /* only a kick is honoured; every other store is denied */
+    if (off != V2_MMIO_QUEUE_NOTIFY && off != V2_MMIO_INTERRUPT_ACK)
+        return 0; /* only a kick or an interrupt ack is honoured */
     /* The faulting vpn1 must be one of this owner's live device leaves (the
      * transport page wired by vm_wire_device_leaves), else fall through. */
     if (!dev_leaf_transport_lookup(v2_dev_leaf_pa, (int)cur, (int)vpn1, &tr))
         return 0;
-    dma_wr32(tr + V2_MMIO_QUEUE_NOTIFY, 0u);
+    if (off == V2_MMIO_QUEUE_NOTIFY)
+        dma_wr32(tr + V2_MMIO_QUEUE_NOTIFY, 0u);
+    else
+    {
+        uint32_t st = *(volatile uint32_t *)(uintptr_t)(tr + V2_MMIO_INTERRUPT_STATUS);
+        if (st != 0u)
+            dma_wr32(tr + V2_MMIO_INTERRUPT_ACK, st);
+    }
     asm volatile("fence iorw,iorw" ::: "memory");
     return 1;
 }

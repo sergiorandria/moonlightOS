@@ -113,7 +113,8 @@ _Static_assert(V2_NEP <= NTHREADS, "every endpoint needs an owning thread slot")
  * ring into the caller's ring frame (a3), programs the queue registers from
  * its own records, and kicks. a3 names the caller-owned ring frame's vpn
  * (the handoff is per R-C; the ring frame stays in the caller's own frames so
- * no new VA region is needed). Mirrored in userspace/abi by Task 1.5. */
+ * no new VA region is needed). Mirrored in userspace/cryptblk/v2_main.c
+ * (the driver builds v2_dma_desc[] for its ring + data frames). */
 typedef struct
 {
     uint32_t vpn; /* caller's vpn of the buffer frame (must be in caller VSpace) */

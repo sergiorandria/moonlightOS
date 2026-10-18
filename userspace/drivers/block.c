@@ -1,13 +1,15 @@
-/* block driver - userspace compartment, IOMMU-isolated, CHERI bounded, purecap
- * Only gets: MMIO cap for virtio-blk regs, IRQ cap, IOMMU windows for DMA buffers
+/* block driver - userspace compartment, DMA-pool-bounded, CHERI bounded, purecap
+ * Only gets: MMIO cap for virtio-blk regs, IRQ cap, a bounded DMA pool
  * No kernel access (the kernel never touches the disk), crash -> micro-reboot
  * via mem_server.
  *
- * Queue model: single virtqueue (64 descriptors). Each request is one
- * sector-aligned transfer validated against the IOMMU window on enqueue
- * AND on IRQ completion. Reads need STORE (device writes the buffer),
- * writes need LOAD (device reads the buffer). Bounded work: enqueue O(1),
- * IRQ drain completes at most 32 requests per call.
+ * DMA confinement (R1.4): there is no IOMMU. Each request is one
+ * sector-aligned transfer whose buffer must lie inside this driver's DMA pool
+ * (checked on enqueue AND on IRQ completion); the kernel additionally
+ * re-validates the (vpn,off) submitted through V2_INV_DMA_SUBMIT. Reads need
+ * STORE (device writes the buffer), writes need LOAD (device reads the
+ * buffer). Bounded work: enqueue O(1), IRQ drain completes at most 32
+ * requests per call.
  *
  * Discovery: the compartment never scans physical MMIO itself (no ambient
  * authority). Boot / mem_server mints one bounded MMIO Frame cap per
@@ -27,7 +29,6 @@
 
 #include "../abi/cap.h"
 #include "../abi/cheri.h"
-#include "../abi/iommu.h"
 #include "virtio_mmio.h"
 
 #ifndef PAGE_SIZE
@@ -49,7 +50,6 @@ typedef struct
     uintptr_t mmio_base;
     size_t mmio_len;
     uint32_t irq;
-    uint32_t iommu_cap;
 } blk_caps_t;
 
 /* virtio-blk device ID (QEMU riscv-virt); slot layout (8 transports at
@@ -64,9 +64,9 @@ typedef struct
  * transport. Read-only (magic/version/device-ID via vmm_probe, no STATUS
  * writes, no feature negotiation, no queue setup), bounded to the
  * candidate's own Frame cap. On success fills *out (one 4K page window,
- * PLIC line already set by the minter, iommu_cap left 0 for separate
- * minting via mem_server) and returns true; false on host-sim (no MMIO),
- * on NULL args, on short windows, or when the device is not virtio-blk.
+ * PLIC line already set by the minter) and returns true; false on host-sim
+ * (no MMIO), on NULL args, on short windows, or when the device is not
+ * virtio-blk.
  * NOTE: out->irq is taken from the candidate as minted (slot+1 on
  * riscv-virt); this function never derives IRQ lines from raw addresses. */
 bool block_probe_slot(const blk_caps_t *cand, blk_caps_t *out)
@@ -97,7 +97,6 @@ bool block_probe_slot(const blk_caps_t *cand, blk_caps_t *out)
         }
         *out = *cand;
         out->mmio_len = 0x1000;
-        out->iommu_cap = 0;
         return true;
     }
 #else
@@ -173,13 +172,9 @@ static void block_host_reset(void)
 static uint8_t *dma_pool;
 static size_t dma_pool_size;
 
-/* IOMMU DMA wiring: mirrors virtio_net.c net_driver_set_iommu */
-static iommu_state_t *g_iommu = NULL;
-static cap_t g_iommu_cap;
-static uintptr_t g_dev_id = 1; /* virtio-blk platform device id */
+/* DMA pool window: the only region this driver may name to the device. */
 static uintptr_t g_dma_base = 0;
 static size_t g_dma_len = 0;
-static bool g_iommu_bound = false;
 
 static blk_req_t blk_q[BLK_QSIZE];
 static uint16_t blk_head;
@@ -487,7 +482,7 @@ bool block_driver_init(blk_caps_t c, void *dma_mem, size_t dma_len)
 #endif
     dma_pool = (uint8_t *)dma_mem;
     dma_pool_size = dma_len;
-    // IOMMU windows must be programmed before DMA - checked in kernel iommu_map()
+    // The DMA pool window must be bound before DMA (checked on every enqueue)
 #ifdef __riscv
     /* Production: refuse to run against an unvalidated MMIO device. */
     if (!block_transport_probe())
@@ -499,54 +494,40 @@ bool block_driver_init(blk_caps_t c, void *dma_mem, size_t dma_len)
     return true;
 }
 
-/* Bind an IOMMU window for the DMA pool. Must precede any I/O. */
-bool block_set_iommu(cap_t iommu_cap, iommu_state_t *iommu, uintptr_t dev_id, uintptr_t dma_paddr, size_t dma_size)
+/* Bind the DMA pool window. Must precede any I/O. There is no IOMMU: the pool
+ * bounds are the driver-side range the device may see, and the kernel
+ * re-validates every submitted (vpn,off) against the driver's own frames. */
+bool block_set_dma(uintptr_t dma_paddr, size_t dma_size)
 {
-    if (!iommu)
-        return false;
-    if (iommu_cap.type != CAP_IOMMU)
-        return false;
-    if (!iommu_cap.is_valid || !cheri_tag_get(iommu_cap.hw_cap))
-        return false;
     if (dma_size == 0 || dma_size % PAGE_SIZE || dma_paddr % PAGE_SIZE ||
         dma_paddr > UINTPTR_MAX - dma_size)
         return false;
-    g_iommu = iommu;
-    g_iommu_cap = iommu_cap;
-    g_dev_id = dev_id;
     g_dma_base = dma_paddr;
     g_dma_len = dma_size;
-    g_iommu_bound = false;
-    kerror_t e = iommu_map(g_iommu, &g_iommu_cap, g_dev_id, dma_paddr, dma_size, CHERI_PERM_LOAD | CHERI_PERM_STORE);
-    if (e != ERR_OK)
-        return false;
-    g_iommu_bound = true;
     return true;
 }
 
 bool block_dma_map(uintptr_t paddr, size_t size, uint32_t perms)
 {
-    if (!g_iommu || !g_iommu_bound)
-        return false;
-    if (size == 0 || size % PAGE_SIZE || paddr % PAGE_SIZE ||
+    (void)perms;
+    if (g_dma_len == 0 || size == 0 ||
         !vmm_range_within(g_dma_base, g_dma_len, paddr, size))
         return false;
-    return iommu_map(g_iommu, &g_iommu_cap, g_dev_id, paddr, size, perms) == ERR_OK;
+    return true;
 }
 
 bool block_dma_unmap(uintptr_t paddr)
 {
-    if (!g_iommu)
-        return false;
-    return iommu_unmap(g_iommu, g_dev_id, paddr) == ERR_OK;
+    (void)paddr; /* no window state to tear down without an IOMMU */
+    return g_dma_len != 0;
 }
 
 bool block_dma_check(uintptr_t paddr, size_t len, bool is_write)
 {
-    if (!g_iommu || !g_iommu_bound ||
-        !vmm_range_within(g_dma_base, g_dma_len, paddr, len))
+    (void)is_write;
+    if (g_dma_len == 0)
         return false;
-    return iommu_check(g_iommu, g_dev_id, paddr, len, is_write);
+    return vmm_range_within(g_dma_base, g_dma_len, paddr, len);
 }
 
 void block_set_capacity(uint32_t nsectors)
@@ -567,8 +548,8 @@ void block_stats(blk_stats_t *out)
 }
 
 // Pool-membership precheck for a DMA buffer: the buffer must lie entirely
-// inside the driver's DMA pool (wrap-safe). IOMMU confinement is checked
-// separately via iommu_check on enqueue and IRQ drain.
+// inside the driver's DMA pool (wrap-safe). This is the driver-side boundary;
+// the kernel re-validates the same range on submit.
 bool block_map_dma(uintptr_t paddr, size_t len)
 {
     if (!dma_pool)
@@ -588,10 +569,7 @@ static int blk_enqueue(uint32_t sector, uintptr_t paddr, size_t len, uint8_t is_
         return -1;
     if (!block_map_dma(paddr, len))
         return -1;
-    if (!g_iommu || !g_iommu_bound)
-        return -1;
-    /* Direction-appropriate IOMMU perm: read fills buf (STORE), write drains it (LOAD) */
-    if (!iommu_check(g_iommu, g_dev_id, paddr, len, is_write ? false : true))
+    if (g_dma_len == 0)
         return -1;
     if (blk_pending >= BLK_QSIZE)
         return -1;
@@ -653,10 +631,9 @@ static int blk_enqueue(uint32_t sector, uintptr_t paddr, size_t len, uint8_t is_
 }
 
 /* Derive the DMA address for a pool buffer. Bring-up identity maps the
- * pool (VA == PA) and the IOMMU window covers the same range, so the
- * address is the pointer value; on purecap it is the capability's address
- * (bounds stay on the caller's cap, ownership is proven by block_map_dma +
- * iommu_check, never by this cast alone). */
+ * pool (VA == PA), so the address is the pointer value; on purecap it is the
+ * capability's address (bounds stay on the caller's cap, ownership is proven
+ * by block_map_dma, never by this cast alone). */
 static uintptr_t block_buf_paddr(const void *buf)
 {
 #ifdef __CHERI_PURE_CAPABILITY__
@@ -748,8 +725,8 @@ void block_driver_handle_irq(void)
         if (!blk_q[i].in_use || !blk_q[i].done)
             continue;
         bool confined = false;
-        if (g_iommu && g_iommu_bound)
-            confined = iommu_check(g_iommu, g_dev_id, blk_q[i].paddr, blk_q[i].len, blk_q[i].is_write ? false : true);
+        if (g_dma_len != 0)
+            confined = vmm_range_within(g_dma_base, g_dma_len, blk_q[i].paddr, blk_q[i].len);
         uint8_t was_write = blk_q[i].is_write;
         size_t blen = blk_q[i].len;
         uint8_t dev_ok = blk_q[i].status;
@@ -795,15 +772,9 @@ void block_driver_handle_irq(void)
 bool block_driver_reboot(void)
 {
     // Micro-reboot: clear queues, re-init with same caps, no kernel restart.
-    // The driver only drops its own DMA window binding; revocation of the
-    // underlying caps is the kernel/mem_server's job over IPC, re-minted
-    // via mem_server before the next block_set_iommu.
-    if (g_iommu && g_iommu_bound)
-    {
-        iommu_unmap(g_iommu, g_dev_id, g_dma_base);
-        g_iommu_bound = false;
-    }
-    g_iommu = NULL;
+    // The driver only drops its own DMA pool window binding; revocation of
+    // the underlying caps is the kernel/mem_server's job over IPC, re-bound
+    // before the next block_set_dma.
     g_dma_base = 0;
     g_dma_len = 0;
     memset(blk_q, 0, sizeof(blk_q));

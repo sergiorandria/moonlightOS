@@ -213,10 +213,20 @@ void s_trap_handler(uint64_t cause, uctx_t *ctx)
         uint64_t fault_addr;
         asm volatile("csrr %0, stval" : "=r"(fault_addr));
         /* R1.4: a store into an owner's READ-ONLY device leaf. The fault
-         * address names the register; only a queue-notify kick is honoured
-         * (dma_window.c), every other store falls through to containment. */
+         * address names the register; a queue-notify kick or an interrupt
+         * ack is served in the kernel (dma_window.c), and because the store
+         * can never succeed by retry it must be SKIPPED: advance sepc past
+         * the faulting instruction (length from its low bits, compressed or
+         * not). Every other store falls through to containment. */
         if (code == 15 && dma_leaf_store_kick(fault_addr))
+        {
+            uint16_t insn = 0;
+            sum_on();
+            insn = *(const volatile uint16_t *)threads[cur].sepc;
+            sum_off();
+            threads[cur].sepc += ((insn & 3u) == 3u) ? 4u : 2u;
             return;
+        }
         /* COW break, S-mode authority rule: the caps model is the ONLY
          * authority. A store fault inside the frame window whose model
          * mapping still carries W is a COW share (hardware PTE is R-only

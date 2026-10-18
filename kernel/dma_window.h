@@ -29,18 +29,32 @@
 #include "kinternal.h" /* v2_dma_desc, V2_FRAME_PHYS_BASE, V2_VPN_SLOTS */
 #include "services.h"
 
-/* ---- virtio-MMIO queue registers (VirtIO 1.x sec. 4.2.2; the drivers
- * mirror these in their own ABI headers, Task 1.5). ---- */
+/* ---- virtio-MMIO registers (VirtIO 1.x sec. 4.2.2). The kernel is the ONLY
+ * writer of the device-control and queue registers; a converted driver maps
+ * its transport leaf READ-ONLY and every store it issues faults here. ---- */
+#define V2_MMIO_DEVICE_FEATURES 0x010u
+#define V2_MMIO_DEVICE_FEATURES_SEL 0x014u
+#define V2_MMIO_DRIVER_FEATURES 0x020u
+#define V2_MMIO_DRIVER_FEATURES_SEL 0x024u
 #define V2_MMIO_QUEUE_SEL 0x030u
 #define V2_MMIO_QUEUE_NUM 0x038u
 #define V2_MMIO_QUEUE_READY 0x044u
 #define V2_MMIO_QUEUE_NOTIFY 0x050u /* the kick: a store the kernel performs */
+#define V2_MMIO_INTERRUPT_STATUS 0x060u /* read-only to the owner */
+#define V2_MMIO_INTERRUPT_ACK 0x064u    /* the owner's ack store is served here */
+#define V2_MMIO_STATUS 0x070u
 #define V2_MMIO_QUEUE_DESC_LO 0x080u
 #define V2_MMIO_QUEUE_DESC_HI 0x084u
 #define V2_MMIO_QUEUE_AVAIL_LO 0x090u
 #define V2_MMIO_QUEUE_AVAIL_HI 0x094u
 #define V2_MMIO_QUEUE_USED_LO 0x0a0u
 #define V2_MMIO_QUEUE_USED_HI 0x0a4u
+
+/* Device status bits (VirtIO 1.x sec. 2.1). */
+#define V2_MMIO_STATUS_ACK 1u
+#define V2_MMIO_STATUS_DRIVER 2u
+#define V2_MMIO_STATUS_DRIVER_OK 4u
+#define V2_MMIO_STATUS_FEATURES_OK 8u
 
 /* ---- Ring geometry. The kernel OWNS this layout: a converted driver names
  * only its ring frame's vpn and polls its own used ring. The split is chosen
