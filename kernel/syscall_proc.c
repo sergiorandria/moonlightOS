@@ -39,6 +39,14 @@ long syscall_proc_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
     switch (op)
     {
     case V2_INV_ELF_CHECK:
+        /* R1.8/K4: the phdr array is C-ABI data in the caller's VSpace, so
+         * validate the pointer/count before v2_elf_ok() dereferences it
+         * (otherwise ph[i] is an unbounded S-mode read). */
+        if (!v2_elf_check_args((uintptr_t)a2, (unsigned long)a3))
+        {
+            rc = V2_ERR_INVALID;
+            break;
+        }
         rc = v2_elf_ok((int)a1, (const v2_phdr_t *)a2, a3) ? V2_OK : V2_ERR_INVALID;
         break;
     case V2_INV_ELF_MAP: {

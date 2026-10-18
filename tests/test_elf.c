@@ -385,6 +385,27 @@ static int load_real(const char *path)
     return 1;
 }
 
+/* R1.8/K4: the V2_INV_ELF_CHECK argument gate must reject an adversarial
+ * phdr pointer/count BEFORE v2_elf_ok() dereferences it. */
+static void test_elf_check_args(void)
+{
+    /* Valid: inside the live frame window, 8-byte aligned, 1..max entries. */
+    CHECK(v2_elf_check_args((uintptr_t)0x80800000UL, 1));
+    CHECK(v2_elf_check_args((uintptr_t)0x80800000UL, V2_ELF_MAX_PHNUM));
+    CHECK(v2_elf_check_args((uintptr_t)0x81FFFF00UL, V2_ELF_MAX_PHNUM));
+    /* Misaligned base (range_ok requires 8-byte alignment). */
+    CHECK(!v2_elf_check_args((uintptr_t)0x80800004UL, 1));
+    /* Count out of range: zero and beyond the max. */
+    CHECK(!v2_elf_check_args((uintptr_t)0x80800000UL, 0));
+    CHECK(!v2_elf_check_args((uintptr_t)0x80800000UL, V2_ELF_MAX_PHNUM + 1));
+    /* Kernel VA and the legacy (unmapped after R1.1) .utext window. */
+    CHECK(!v2_elf_check_args((uintptr_t)0x80000000UL, 1));
+    CHECK(!v2_elf_check_args((uintptr_t)0x80400000UL, 1));
+    /* Array crossing the top of the caller's mapped window. */
+    CHECK(!v2_elf_check_args((uintptr_t)0x81FFFFF0UL, V2_ELF_MAX_PHNUM));
+    printf("elf_check_args: PASS\n");
+}
+
 int main(int argc, char **argv)
 {
     int i, real = 0;
@@ -393,6 +414,7 @@ int main(int argc, char **argv)
     test_good();
     test_rejects();
     test_rollback();
+    test_elf_check_args();
     test_fuzz();
     for (i = 1; i < argc; i++)
         real += load_real(argv[i]);

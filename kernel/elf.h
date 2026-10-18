@@ -96,6 +96,21 @@ typedef struct {
     uint64_t brk; /* page-aligned end of the writable segments (0 if none) */
 } v2_elf_plan_t;
 
+/* ELF_CHECK caller-argument gate (R1.8/K4). V2_INV_ELF_CHECK hands a user
+ * pointer and count straight to v2_elf_ok(), which then indexes ph[i] for
+ * i < n — an unbounded S-mode read of whatever address the caller passed.
+ * Before any dereference, require 1..V2_ELF_MAX_PHNUM entries and a span
+ * wholly inside the caller's mapped frame window on an 8-byte boundary:
+ * v2_recv_range_ok() enforces alignment + window, and sizeof(v2_phdr_t) is
+ * a multiple of 8 so the word count is exact. Fail closed (0 = reject).
+ * ELF_MAP already applies the same discipline to its own argument. */
+static inline int v2_elf_check_args(uintptr_t ph, unsigned long n)
+{
+    if (n < 1 || n > (unsigned long)V2_ELF_MAX_PHNUM)
+        return 0;
+    return v2_recv_range_ok(ph, n * (sizeof(v2_phdr_t) / 8));
+}
+
 /* Memory rights for an ELF p_flags word (R/W/X only). */
 static inline unsigned long v2_elf_rights(uint32_t flags)
 {
