@@ -32,12 +32,13 @@ qube-tagged switching), live migration, SMP guests (hart-per-qube first).
   `docs/ARCHITECTURE.md`).
 - Userspace servers: `mem_server`, `sched_server` (EDF), `vfs_server`
   (per-client FD tables, `FS_Verification.thy`), `sh/moonsh`.
-- Drivers (capability-isolated, IOMMU windows, micro-reboot, host tests +
-  freestanding rv64 `-Werror` gate in `tools/verify.sh [1b/1c]`):
+- Drivers (capability-isolated, kernel-validated DMA windows, micro-reboot,
+  host tests + freestanding rv64 `-Werror` gate in `tools/verify.sh [1b/1c]`):
   `virtio_net` (+TX/RX queues), `block` (virtio-blk), `vga` text,
   `uart`, `plic`, `timer` (CLINT), `rtc`, `power` (`userspace/drivers/`).
-- Proven properties: CHERI monotonicity, cache coloring, IOMMU DMA
-  confinement, EDF/partition isolation (`kernel/isabelle/`, 11/14 theorems).
+- Proven properties: CHERI monotonicity, cache coloring, kernel-validated
+  DMA confinement (R1.4; no IOMMU in the shipped system), EDF/partition
+  isolation (`kernel/isabelle/`, 11/14 theorems).
 - Measured boot scaffolding: `boot/dice.c` (see `PLAN.md` 1.1 — must be
   wired before it counts), reproducible build (`docs/REPRODUCIBLE.md`).
 - Target: QEMU `riscv64`/`riscv64cheristd`, `-M virt`.
@@ -48,8 +49,8 @@ New adversaries beyond A1–A4:
 
 | ID | Capability | Mitigation (stage) |
 |---|---|---|
-| Q1 | Compromised NetVM sniffs/redirects all traffic | FirewallVM as separate qube, no NetVM→AppVM path except via firewall; net driver confined to NetVM IOMMU window (S3) |
-| Q2 | Compromised USB device attacks stack (BadUSB) | USBVM owns the controller via IOMMU; only typed device-events cross to AdminVM (S3) |
+| Q1 | Compromised NetVM sniffs/redirects all traffic | FirewallVM as separate qube, no NetVM→AppVM path except via firewall; net driver's DMA confined to the NetVM's kernel-validated window (S3) |
+| Q2 | Compromised USB device attacks stack (BadUSB) | USBVM owns the controller; only typed device-events cross to AdminVM (S3) |
 | Q3 | Malicious qube escapes via hypervisor/VM boundary | H-ext two-stage translation + PMP + CHERI; escape requires breaking the capability derivation chain, covered by confinement proof (S1/S6) |
 | Q4 | Cross-qube GUI spoofing (fake password prompt) | Trusted window chrome rendered by AdminVM/GUIVM from unforgeable qube labels; clients draw into bounded Frame caps only (S4) |
 | Q5 | Clipboard/file-transfer exfiltration or comprimise | qrexec-equivalent policy engine: default-deny, per-pair rules, user confirmation for cross-label flows (S2) |
@@ -67,7 +68,7 @@ AdminVM (no net, no user apps: policy + GUI chrome + updater only)
 
 - `vault`: GPG/SSH keys, password store. No network cap, no clipboard-out
   without confirmation. Sealed storage bound to DICE measurement.
-- `net`: owns `virtio_net` driver + NIC IOMMU window. Only peer: FirewallVM.
+- `net`: owns `virtio_net` driver + NIC DMA window. Only peer: FirewallVM.
 - `firewall`: owns filtering policy (nftables-equivalent ruleset as data,
   reviewable). Only peers: AppVMs in, NetVM out.
 - `usb`: owns USB controller (needs USB HCI driver — new, S3). Exports
@@ -123,9 +124,11 @@ usb         AdminVM     device.attach ask   "attach USB device?"
 ## 6. Device isolation rules (apply to every driver, S1–S3)
 
 1. One driver, one qube: a driver compartment holds caps for exactly one
-   device class instance (extends the current per-driver IOMMU windows).
-2. DMA only inside the qube's IOMMU window (`iommu_check` on enqueue AND
-   completion — already the `virtio_net`/`block` pattern; new drivers copy it).
+   device class instance (extends the current per-driver DMA windows).
+2. DMA only inside the qube's kernel-validated DMA window (the kernel
+   re-checks every submitted `(vpn,off)` on enqueue; a future hardware
+   IOMMU would enforce the same window in the SMMU — already the
+   `virtio_net`/`block` pattern; new drivers copy it).
 3. IRQs terminate in the owning qube via PLIC (`plic.c` bindings); cross-qube
    signaling is Notification badges, never shared MMIO.
 4. MMIO caps are exact-bounds (`cheri_bounds_set` pattern); `init` refuses
@@ -272,8 +275,10 @@ usb         AdminVM     device.attach ask   "attach USB device?"
     `packet_integrity`, `deliver_allow_pins`, `net_trust_deliver`,
     `fw_default_deny_nomatch`, `mmio_tid6_only`, `irq_of_index_valid`,
     `c_decide_args_eq`; hash reasoning over the `pkt_hash` byte-sum
-    stand-in, not FNV-1a). Net reach is 8 pages tid-6-only, IRQ scanned
-    1..8 (never hardcoded); S2 deferred (c) closed (`v2_qask_t`
+    stand-in, not FNV-1a). Net reach is one page tid-6-only (R1.2: slot 0
+    of the tid-6 window holds the kernel-discovered transport); the IRQ is
+    scanned by the kernel 1..8 (never hardcoded); S2 deferred (c) closed
+    (`v2_qask_t`
     arg0/arg1, `T_DECIDE` re-attaches). Refinements + deferred list in
     `V2_DESIGN.md` §9 S3 entry.
 - **S4 — GUI isolation (partial: S4a BUILT 2026-09-25, S4b pilot BUILT 2026-10-02, S4c input BUILT 2026-10-04).**
