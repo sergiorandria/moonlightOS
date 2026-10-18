@@ -13,9 +13,11 @@
  *
  * Submit handoff (R-C): a3 packs the caller-owned ring frame's vpn (low 16
  * bits) and, for a two-transport owner (gui), the chosen transport's l1 index
- * above bit 16 (0 = infer the single transport). The rings stay in the
- * CALLER's own frames - the driver keeps polling its own used ring - so no new
- * VA region and no linker.ld change are needed. The kernel writes the
+ * above bit 16 (0 = infer the single transport), plus, for an owner with two
+ * queues on one transport (net: RX queue 0, TX queue 1), the queue index above
+ * bit 25. The rings stay in the CALLER's own frames - the driver keeps polling
+ * its own used ring - so no new VA region and no linker.ld change are needed.
+ * The kernel writes the
  * descriptor chain and the available entry into that frame (S-mode identity
  * map of the frame pool), programs the queue registers from its own records,
  * and kicks. Ring layout: kernel/dma_window.h (desc[16] @0, avail @256, used
@@ -30,8 +32,11 @@
  * (dev_leaf_readonly_owner, applied in dev_wire.c), so it cannot write STATUS,
  * the feature selectors, or the queue registers. The kernel performs the
  * one-time modern-transport negotiation (STATUS ACK|DRIVER, features,
- * FEATURES_OK, DRIVER_OK) and the queue setup on the owner's FIRST submit,
- * from its own records; the owner never writes a device-control register.
+ * FEATURES_OK) ONCE PER TRANSPORT, then each queue's geometry + QUEUE_READY +
+ * DRIVER_OK, on the owner's FIRST submit for that (transport, queue), from its
+ * own records; the owner never writes a device-control register. Negotiation
+ * is deliberately not repeated for a second queue: it starts with a device
+ * reset, which would wipe the queues already programmed.
  *
  * Two stores the owner still issues are served from the fault path
  * (dma_leaf_store_kick), because the fault address names the register and
@@ -53,39 +58,63 @@
 #include "dma_window.h"
 #include "kinternal.h"
 
-/* Per-(owner, transport) queue record: the kernel's own view of the one ring
- * it programmed for one device. ring_vpn == 0 => no ring yet. Kept
- * kernel-side: the frame only carries what the device must see. An owner with
- * two live transports (gui: kbd + mouse) uses two records; transport_vpn1
- * names which (0 = the owner's single inferred transport). */
+/* Per-(owner, transport, queue) record: the kernel's own view of the one ring
+ * it programmed for one queue. Kept kernel-side: the frame only carries what
+ * the device must see. An owner with two live transports (gui: kbd + mouse)
+ * uses two records named by transport_vpn1 (0 = the owner's single inferred
+ * transport); an owner with two queues on one transport (net: RX 0, TX 1) uses
+ * two records named by qidx. `negotiated` is per TRANSPORT (a device is reset
+ * and negotiated once, and re-running it would wipe its queues), `qready` per
+ * QUEUE (each queue's geometry is its own). */
 typedef struct
 {
     unsigned long ring_vpn;
     uint8_t transport_vpn1; /* 0 = single-transport owner (inferred) */
-    int have;
-    int ready;          /* one-time bring-up done (negotiate + queue setup) */
-    uint32_t qnum;      /* programmed queue length = min(DESC_MAX, NUM_MAX) */
-    uint16_t avail_idx; /* the avail index the kernel last published */
+    uint8_t qidx;           /* which queue of that transport (net: 0 RX, 1 TX) */
+    uint8_t bound;          /* this slot holds (transport_vpn1, qidx) */
+    uint8_t negotiated;     /* device handshake done for this transport */
+    uint8_t qready;         /* this queue's geometry + QUEUE_READY done */
+    uint8_t published;      /* at least one chain published (avail_idx live) */
+    uint32_t qnum;          /* programmed queue length = min(DESC_MAX, NUM_MAX) */
+    uint16_t avail_idx;     /* the avail index the kernel last published */
 } v2_dma_q_t;
 
 static v2_dma_q_t dma_q[NTHREADS][V2_DMA_Q_SLOTS];
 
-/* The queue record for (tid, transport_vpn1): the existing one if this
- * transport already has a ring, else the first free slot (NULL when a
- * non-converted owner somehow names a third transport - fail closed). */
-static v2_dma_q_t *dma_q_for(unsigned long tid, unsigned long transport_vpn1)
+/* The queue record for (tid, transport_vpn1, qidx): the existing one if this
+ * (transport, queue) already has a ring, else the first free slot (NULL when a
+ * non-converted owner somehow names a further (transport, queue) - fail
+ * closed). */
+static v2_dma_q_t *dma_q_for(unsigned long tid, unsigned long transport_vpn1, unsigned long qidx)
 {
     v2_dma_q_t *free_slot = 0;
     int i;
     for (i = 0; i < V2_DMA_Q_SLOTS; i++)
     { /* bound: V2_DMA_Q_SLOTS */
         v2_dma_q_t *q = &dma_q[tid][i];
-        if (q->have && (unsigned long)q->transport_vpn1 == transport_vpn1)
+        if (q->bound && (unsigned long)q->transport_vpn1 == transport_vpn1 && (unsigned long)q->qidx == qidx)
             return q;
-        if (!q->have && free_slot == 0)
+        if (!q->bound && free_slot == 0)
             free_slot = q;
     }
     return free_slot;
+}
+
+/* Has the device behind (tid, transport_vpn1) already been negotiated? The
+ * handshake (STATUS reset + features + FEATURES_OK) must run ONCE per
+ * transport: a second run would reset the device and wipe the queues set up so
+ * far. The second queue of the same transport finds the flag set by the
+ * first. */
+static int dma_dev_negotiated(unsigned long tid, unsigned long transport_vpn1)
+{
+    int i;
+    for (i = 0; i < V2_DMA_Q_SLOTS; i++)
+    { /* bound: V2_DMA_Q_SLOTS */
+        v2_dma_q_t *q = &dma_q[tid][i];
+        if (q->negotiated && (unsigned long)q->transport_vpn1 == transport_vpn1)
+            return 1;
+    }
+    return 0;
 }
 
 /* Frame-pool memory is identity-mapped S-only via l0_frames, so a frame PA is
@@ -116,21 +145,17 @@ static void dma_wr_desc(unsigned long pa, const v2_dma_ring_entry_t *e)
     d->next = e->next;
 }
 
-/* One-time modern-transport bring-up for an owner whose leaf is READ-ONLY, so
- * the owner cannot (and must not) write any device-control register. Mirrors
- * the sequence the RW drivers issued themselves (userspace/vault/v2_main.c):
- * STATUS reset -> ACK|DRIVER -> read device features, program driver features
- * 0 -> FEATURES_OK (read back) -> queue geometry + ring PAs -> QUEUE_READY ->
- * DRIVER_OK. The queue length is min(V2_DMA_DESC_MAX, QUEUE_NUM_MAX): a device
- * may cap below our bound (QEMU's virtio-rng caps at 8) and QUEUE_NUM must
- * never exceed it, so *qnum names the real length the caller then uses for the
- * avail/used ring index. Returns 1 on success; 0 fail-closed (the owner
- * parks). */
-static int dma_device_bringup(volatile uint32_t *regs, const v2_dma_ring_pa_t *rpa, uint32_t *qnum)
+/* One-time modern-transport NEGOTIATION for an owner whose leaf is READ-ONLY,
+ * so the owner cannot (and must not) write any device-control register.
+ * Mirrors the sequence the RW drivers issued themselves
+ * (userspace/vault/v2_main.c): STATUS reset -> ACK|DRIVER -> read device
+ * features, program driver features 0 -> FEATURES_OK (read back). Per
+ * TRANSPORT, not per queue: net's second queue must NOT reset the device (that
+ * would wipe queue 0). The queue geometry, QUEUE_READY and DRIVER_OK are the
+ * queue setup's (dma_queue_setup). Returns 1 on success; 0 fail-closed (the
+ * owner parks). */
+static int dma_device_negotiate(volatile uint32_t *regs)
 {
-    unsigned long base = (unsigned long)(uintptr_t)regs;
-    uint32_t qmax;
-    uint32_t qn;
     regs[V2_MMIO_STATUS / 4u] = 0u; /* reset */
     asm volatile("fence iorw,iorw" ::: "memory");
     regs[V2_MMIO_STATUS / 4u] = V2_MMIO_STATUS_ACK | V2_MMIO_STATUS_DRIVER;
@@ -145,9 +170,23 @@ static int dma_device_bringup(volatile uint32_t *regs, const v2_dma_ring_pa_t *r
     asm volatile("fence iorw,iorw" ::: "memory");
     if (!(regs[V2_MMIO_STATUS / 4u] & V2_MMIO_STATUS_FEATURES_OK))
         return 0;
-    /* Queue 0 geometry. QUEUE_NUM must not exceed QUEUE_NUM_MAX (a device may
-     * cap below V2_DMA_DESC_MAX); a zero max is unusable. */
-    regs[V2_MMIO_QUEUE_SEL / 4u] = 0u;
+    return 1;
+}
+
+/* One queue's geometry on an already-negotiated transport: select the queue,
+ * program QUEUE_NUM (never above QUEUE_NUM_MAX), the three ring PAs and
+ * QUEUE_READY, then DRIVER_OK. The queue length is min(V2_DMA_DESC_MAX,
+ * QUEUE_NUM_MAX): a device may cap below our bound (QEMU's virtio-rng caps at
+ * 8) and QUEUE_NUM must never exceed it, so *qnum names the real length the
+ * caller then uses for the avail/used ring index. Returns 1 on success; 0
+ * fail-closed (the owner parks). */
+static int dma_queue_setup(volatile uint32_t *regs, unsigned long qidx, const v2_dma_ring_pa_t *rpa, uint32_t *qnum)
+{
+    unsigned long base = (unsigned long)(uintptr_t)regs;
+    uint32_t qmax;
+    uint32_t qn;
+    regs[V2_MMIO_QUEUE_SEL / 4u] = (uint32_t)qidx;
+    asm volatile("fence iorw,iorw" ::: "memory");
     qmax = regs[V2_MMIO_QUEUE_NUM_MAX / 4u];
     qn = (uint32_t)V2_DMA_DESC_MAX;
     if (qmax < qn)
@@ -184,6 +223,7 @@ long syscall_dma_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
     unsigned long tid = (unsigned long)cur;
     unsigned long ring_vpn = v2_dma_a3_ring_vpn(a3);
     unsigned long want_vpn1 = v2_dma_a3_transport_vpn1(a3);
+    unsigned long want_qidx = v2_dma_a3_qidx(a3);
     unsigned long nwords;
     unsigned long i;
     uint16_t avail;
@@ -217,32 +257,50 @@ long syscall_dma_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
         if (!dev_leaf_transport_lookup(v2_dev_leaf_pa, (int)tid, (int)want_vpn1, &tr) || tr == 0)
             return V2_ERR_INVALID; /* not this owner's live transport: fail closed */
     }
-    q = dma_q_for(tid, want_vpn1);
+    q = dma_q_for(tid, want_vpn1, want_qidx);
     if (q == 0)
         return V2_ERR_INVALID; /* no free queue slot: fail closed */
-    if (q->have && q->ring_vpn != ring_vpn)
-        return V2_ERR_INVALID; /* one ring per transport */
+    if (!q->bound)
+    {
+        q->transport_vpn1 = (uint8_t)want_vpn1;
+        q->qidx = (uint8_t)want_qidx;
+        q->ring_vpn = ring_vpn;
+        q->bound = 1;
+    }
+    else if (q->ring_vpn != ring_vpn)
+        return V2_ERR_INVALID; /* one ring frame per (transport, queue) */
     /* One outstanding per queue, fail closed: the device must have consumed
      * the chain the kernel last published (its used index reaches the avail
      * index) before a new one may be posted. */
-    if (q->have)
+    if (q->published)
     {
         used = dma_rd16(rpa.used_pa + 2u);
         if (v2_dma_busy(q->avail_idx, used))
             return V2_ERR_INVALID;
     }
-    avail = q->have ? q->avail_idx : 0u;
-    /* The kernel performs the one-time bring-up (negotiation + queue setup,
-     * learning the real queue length) on the FIRST submit, then only rings
-     * the doorbell: the owner's leaf is READ-ONLY and it never programs the
-     * device. */
+    avail = q->published ? q->avail_idx : 0u;
+    /* The kernel performs the one-time bring-up from its own records: the
+     * owner's leaf is READ-ONLY and it never programs the device. Negotiation
+     * runs once per TRANSPORT (a second run would reset the device and wipe
+     * the queues already set up); each queue's geometry once per QUEUE. */
     regs = (volatile uint32_t *)(uintptr_t)tr;
-    if (!q->ready)
+    if (!q->negotiated)
     {
-        if (!dma_device_bringup(regs, &rpa, &qnum))
-            return V2_ERR_INVALID; /* device refused the handshake: fail closed */
+        if (dma_dev_negotiated(tid, want_vpn1))
+            q->negotiated = 1; /* a sibling queue of this transport did it */
+        else
+        {
+            if (!dma_device_negotiate(regs))
+                return V2_ERR_INVALID; /* device refused the handshake: fail closed */
+            q->negotiated = 1;
+        }
+    }
+    if (!q->qready)
+    {
+        if (!dma_queue_setup(regs, want_qidx, &rpa, &qnum))
+            return V2_ERR_INVALID; /* device refused the queue: fail closed */
         q->qnum = qnum;
-        q->ready = 1;
+        q->qready = 1;
     }
     qnum = q->qnum;
     if ((unsigned long)a2 > (unsigned long)qnum)
@@ -257,12 +315,10 @@ long syscall_dma_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
     asm volatile("fence iorw,iorw" ::: "memory");
     dma_wr16(rpa.avail_pa + 2u, (uint16_t)(avail + 1u));
     asm volatile("fence iorw,iorw" ::: "memory");
-    q->ring_vpn = ring_vpn;
-    q->transport_vpn1 = (uint8_t)want_vpn1;
-    q->have = 1;
+    q->published = 1;
     q->avail_idx = (uint16_t)(avail + 1u);
     asm volatile("fence iorw,iorw" ::: "memory");
-    regs[V2_MMIO_QUEUE_NOTIFY / 4u] = 0u; /* kick queue 0 */
+    regs[V2_MMIO_QUEUE_NOTIFY / 4u] = (uint32_t)want_qidx; /* kick THAT queue */
     asm volatile("fence iorw,iorw" ::: "memory");
     return V2_OK;
 }

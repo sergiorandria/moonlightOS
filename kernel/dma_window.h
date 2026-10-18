@@ -78,16 +78,26 @@
 #define V2_DMA_USED_OFF 512u
 #define V2_DMA_RING_RESERVED 1024u
 
-/* ---- Transport selection (submit argument a3). An owner with ONE live
- * transport (cryptblk, vault) names only its ring frame's vpn; the kernel
- * resolves the single transport itself. An owner with TWO live transports
- * (gui: kbd vpn1 9, mouse vpn1 10) must say WHICH one, or a submit could
- * silently program the wrong device: a3 packs the transport's l1 index above
- * the ring vpn. vpn1 == 0 keeps the single-transport fallback, so the
- * converted single-device drivers are unchanged. ---- */
+/* ---- Transport + queue selection (submit argument a3).
+ *
+ * An owner with ONE live transport (cryptblk, vault) names only its ring
+ * frame's vpn; the kernel resolves the single transport itself. An owner with
+ * TWO live transports (gui: kbd vpn1 9, mouse vpn1 10) must say WHICH one, or
+ * a submit could silently program the wrong device: a3 packs the transport's
+ * l1 index above the ring vpn. vpn1 == 0 keeps the single-transport fallback,
+ * so the converted single-device drivers are unchanged.
+ *
+ * An owner whose device exposes MORE THAN ONE queue on one transport (net:
+ * queue 0 = RX, queue 1 = TX) must also say WHICH queue it is programming:
+ * a3 packs the queue index above the transport's l1 index. qidx 0 is that
+ * transport's queue 0 (the reset default), so the converted single-queue
+ * drivers are unchanged. The fields never overlap: vpn [0,16),
+ * vpn1 [16,25), qidx [25,32). ---- */
 #define V2_DMA_A3_VPN1_SHIFT 16u
 #define V2_DMA_VPN1_MASK 0x1FFUL
-#define V2_DMA_Q_SLOTS 2 /* at most two live transports per owner (gui) */
+#define V2_DMA_A3_QIDX_SHIFT 25u
+#define V2_DMA_A3_QIDX_MASK 0x7FUL
+#define V2_DMA_Q_SLOTS 4 /* (owner, transport, queue) records: gui 2x1, net 1x2 */
 
 /* a3 -> the caller's ring frame vpn (low bits). */
 static inline unsigned long v2_dma_a3_ring_vpn(uint64_t a3)
@@ -99,6 +109,12 @@ static inline unsigned long v2_dma_a3_ring_vpn(uint64_t a3)
 static inline unsigned long v2_dma_a3_transport_vpn1(uint64_t a3)
 {
     return (unsigned long)((a3 >> V2_DMA_A3_VPN1_SHIFT) & V2_DMA_VPN1_MASK);
+}
+
+/* a3 -> the queue index of that transport (0 = the transport's queue 0). */
+static inline unsigned long v2_dma_a3_qidx(uint64_t a3)
+{
+    return (unsigned long)((a3 >> V2_DMA_A3_QIDX_SHIFT) & V2_DMA_A3_QIDX_MASK);
 }
 
 /* split-ring descriptor flags (VirtIO 1.x sec. 2.7.9) */
@@ -158,12 +174,13 @@ static inline int v2_dma_busy(uint16_t avail_idx, uint16_t used_idx)
  * page(s) READ-ONLY, so any store faults to the kernel - the only writer of
  * queue registers (V2_INV_DMA_SUBMIT) - and a store to the queue-notify
  * register (V2_MMIO_QUEUE_NOTIFY) is served as a kick. Owners converted to
- * the DMA window: cryptblk (Task 1.5), vault and gui (Task 1.11). gui maps
- * BOTH its input transports (kbd vpn1 9, mouse vpn1 10) read-only. net keeps
- * a RW leaf until its own conversion lands. */
+ * the DMA window: cryptblk (Task 1.5), vault, gui and net (Task 1.11). gui
+ * maps BOTH its input transports (kbd vpn1 9, mouse vpn1 10) read-only; net
+ * maps its one transport read-only and names its RX/TX queues via the a3
+ * queue index. */
 static inline int dev_leaf_readonly_owner(int tid)
 {
-    return tid == T_CRYPTBLK || tid == T_VAULT || tid == T_GUI;
+    return tid == T_CRYPTBLK || tid == T_VAULT || tid == T_GUI || tid == T_NET;
 }
 
 /* v2_dma_prepare: the R1.4 validator + ring builder. Resolves the caller's

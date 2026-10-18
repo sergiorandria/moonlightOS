@@ -261,7 +261,7 @@ static int test_readonly_policy(void)
     CHECK(dev_leaf_readonly_owner(T_CRYPTBLK) == 1);
     CHECK(dev_leaf_readonly_owner(T_VAULT) == 1);
     CHECK(dev_leaf_readonly_owner(T_GUI) == 1);
-    CHECK(dev_leaf_readonly_owner(T_NET) == 0);
+    CHECK(dev_leaf_readonly_owner(T_NET) == 1);
     CHECK(dev_leaf_readonly_owner(T_MEM) == 0);
     CHECK(dev_leaf_readonly_owner(T_DEMO_A) == 0);
     return 0;
@@ -293,16 +293,30 @@ static int test_vault_shape(void)
     return 0;
 }
 
-/* a3 packs the ring vpn in the low 16 bits and the chosen transport's l1 index
- * above bit 16; vpn1 0 means "infer the single live transport". The gui (kbd
- * vpn1 9, mouse vpn1 10) must be able to name either. */
+/* a3 packs the ring vpn in the low 16 bits, the chosen transport's l1 index
+ * above bit 16 and the queue index above bit 25; vpn1 0 means "infer the single
+ * live transport" and qidx 0 means that transport's queue 0. The gui (kbd vpn1
+ * 9, mouse vpn1 10) must be able to name either; net must be able to name its
+ * RX (qidx 0) and TX (qidx 1) queues on one transport. The three fields must
+ * never overlap. */
 static int test_a3_transport(void)
 {
+    unsigned long both = (1UL << V2_DMA_A3_QIDX_SHIFT) | (9UL << V2_DMA_A3_VPN1_SHIFT) | 17UL;
     CHECK(v2_dma_a3_ring_vpn(16u) == 16UL);
     CHECK(v2_dma_a3_transport_vpn1(16u) == 0UL); /* vault/cryptblk fallback */
+    CHECK(v2_dma_a3_qidx(16u) == 0UL);           /* single-queue fallback */
     CHECK(v2_dma_a3_ring_vpn((9UL << V2_DMA_A3_VPN1_SHIFT) | 16UL) == 16UL);
     CHECK(v2_dma_a3_transport_vpn1((9UL << V2_DMA_A3_VPN1_SHIFT) | 16UL) == 9UL);
     CHECK(v2_dma_a3_transport_vpn1((10UL << V2_DMA_A3_VPN1_SHIFT) | 17UL) == 10UL);
+    /* net's TX submit: qidx 1 on vpn1 0 (inferred) with ring vpn 16. */
+    CHECK(v2_dma_a3_qidx((1UL << V2_DMA_A3_QIDX_SHIFT) | 16UL) == 1UL);
+    CHECK(v2_dma_a3_ring_vpn((1UL << V2_DMA_A3_QIDX_SHIFT) | 16UL) == 16UL);
+    CHECK(v2_dma_a3_transport_vpn1((1UL << V2_DMA_A3_QIDX_SHIFT) | 16UL) == 0UL);
+    /* All three fields at once must decode without overlap. */
+    CHECK(v2_dma_a3_ring_vpn(both) == 17UL);
+    CHECK(v2_dma_a3_transport_vpn1(both) == 9UL);
+    CHECK(v2_dma_a3_qidx(both) == 1UL);
+    CHECK(V2_DMA_Q_SLOTS >= 4u); /* gui 2 transports x 1 queue, or net 1 x 2 */
     return 0;
 }
 
@@ -331,6 +345,63 @@ static int test_gui_shape(void)
     return 0;
 }
 
+/* Net's converted submission (Task 1.11): TWO queues on ONE transport, each a
+ * 2-descriptor chain on the driver's own ring frame at 2048 (the 12B virtio-net
+ * header) + 2060 (up to 1514B of packet), both past V2_DMA_RING_RESERVED. RX
+ * (queue 0) is device-WRITABLE in both descriptors; TX (queue 1) is
+ * device-readable in both. The chains are identical in geometry, so the
+ * negative vector (offset 0, the ring frame's own metadata) covers both. */
+static int test_net_shape(void)
+{
+    v2_caps_t c;
+    v2_dma_desc rx[2];
+    v2_dma_desc tx[2];
+    v2_dma_ring_entry_t ent[V2_DMA_DESC_MAX];
+    v2_dma_ring_pa_t rpa;
+    v2_caps_init(&c, V2_CAP_THREADS);
+    /* net's TX and RX ring frames: one demo vpn stands in for both here. */
+    addmap(&c, T_NET, RING_VPN, RING_FRAME, V2_RIGHT_RW);
+    /* RX (queue 0): header @2048 + 1514B buffer @2060, both FROM_DEV. */
+    rx[0].vpn = (uint32_t)RING_VPN;
+    rx[0].off = 2048;
+    rx[0].len = 12;
+    rx[0].dir = V2_DMA_DIR_FROM_DEV;
+    rx[1].vpn = (uint32_t)RING_VPN;
+    rx[1].off = 2060;
+    rx[1].len = 1514;
+    rx[1].dir = V2_DMA_DIR_FROM_DEV;
+    CHECK(v2_dma_prepare(&c, T_NET, RING_VPN, rx, 2, ent, &rpa) == V2_DMA_OK);
+    CHECK(ent[0].flags == (V2_DMA_F_WRITE | V2_DMA_F_NEXT));
+    CHECK(ent[1].flags == V2_DMA_F_WRITE);
+    CHECK(ent[0].len == 12 && ent[1].len == 1514);
+    CHECK(ent[0].addr == (uint64_t)V2_FRAME_PHYS_BASE + RING_FRAME * V2_DMA_PAGE + 2048);
+    CHECK(ent[1].addr == (uint64_t)V2_FRAME_PHYS_BASE + RING_FRAME * V2_DMA_PAGE + 2060);
+    CHECK(rpa.used_pa == (unsigned long)V2_FRAME_PHYS_BASE + RING_FRAME * V2_DMA_PAGE + 512u);
+    /* net mirrors the kernel's ring layout with its own hardcoded constants
+     * (NET_USED_OFF 512, header @2048, payload @2060): pin the kernel side so a
+     * layout change cannot silently desynchronize the never-linked driver. */
+    CHECK(V2_DMA_DESC_OFF == 0u && V2_DMA_AVAIL_OFF == 256u && V2_DMA_USED_OFF == 512u);
+    CHECK(V2_DMA_RING_RESERVED == 1024u && V2_DMA_DESC_MAX == 16u);
+    /* TX (queue 1): same offsets, both TO_DEV (the device reads them). */
+    tx[0].vpn = (uint32_t)RING_VPN;
+    tx[0].off = 2048;
+    tx[0].len = 12;
+    tx[0].dir = V2_DMA_DIR_TO_DEV;
+    tx[1].vpn = (uint32_t)RING_VPN;
+    tx[1].off = 2060;
+    tx[1].len = 60; /* the padded gratuitous ARP */
+    tx[1].dir = V2_DMA_DIR_TO_DEV;
+    CHECK(v2_dma_prepare(&c, T_NET, RING_VPN, tx, 2, ent, &rpa) == V2_DMA_OK);
+    CHECK(ent[0].flags == V2_DMA_F_NEXT);
+    CHECK(ent[1].flags == 0);
+    /* The negative: a chain at offset 0 names the ring frame's metadata. */
+    tx[0].off = 0;
+    CHECK(v2_dma_prepare(&c, T_NET, RING_VPN, tx, 2, ent, &rpa) == V2_DMA_ERR);
+    /* The used ring must fit before the driver's first buffer at 2048. */
+    CHECK(V2_DMA_USED_OFF + 4u + 16u * 8u <= 2048u);
+    return 0;
+}
+
 int main(void)
 {
     if (test_op_number() != 0)
@@ -356,6 +427,8 @@ int main(void)
     if (test_a3_transport() != 0)
         return 1;
     if (test_gui_shape() != 0)
+        return 1;
+    if (test_net_shape() != 0)
         return 1;
     puts("PASS: test_dma_window");
     return 0;

@@ -104,7 +104,7 @@ _Static_assert(V2_NEP <= NTHREADS, "every endpoint needs an owning thread slot")
  * V2_INV_QDESTROY); kept there with the raw-gate policy they enforce.
  * Do not reuse 14/15 here. */
 #define V2_INV_FRAME_PA 16   /* (vpn,0,0,0): PA of the frame mapped at vpn; reserved!=0 -> INVALID */
-#define V2_INV_DMA_SUBMIT 17 /* (a1=VA of caller v2_dma_desc[], a2=count, a3=ring vpn|vpn1<<16) -> OK/INVALID */
+#define V2_INV_DMA_SUBMIT 17 /* (a1=VA of caller v2_dma_desc[], a2=count, a3=ring vpn|vpn1<<16|qidx<<25) -> OK/INVALID */
 
 /* R1.4 validated DMA submit (V2_INV_DMA_SUBMIT): the caller names each
  * device-visible buffer as a tuple in ITS OWN VSpace - no caller-supplied
@@ -115,9 +115,11 @@ _Static_assert(V2_NEP <= NTHREADS, "every endpoint needs an owning thread slot")
  * low 16 bits (the handoff is per R-C; the ring frame stays in the caller's
  * own frames so no new VA region is needed) and, for an owner with two live
  * transports (gui: kbd + mouse), the chosen transport's l1 index above bit 16
- * (0 = infer the single transport). Mirrored in userspace/cryptblk/v2_main.c
- * and userspace/gui/virtio_input.c (the drivers build v2_dma_desc[] for their
- * ring + data frames). */
+ * (0 = infer the single transport); for an owner with two queues on one
+ * transport (net: RX queue 0, TX queue 1) the queue index goes above bit 25
+ * (0 = that transport's queue 0). Mirrored in userspace/cryptblk/v2_main.c,
+ * userspace/gui/virtio_input.c and userspace/net/v2_main.c (the drivers build
+ * v2_dma_desc[] for their ring + data frames). */
 typedef struct
 {
     uint32_t vpn; /* caller's vpn of the buffer frame (must be in caller VSpace) */

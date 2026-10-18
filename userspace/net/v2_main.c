@@ -35,6 +35,12 @@
  * The loop waits with V2_WAIT, which wakes on NIC IRQ (bit 0x1) or queued
  * firewall messages (bit 0x10); the T_FWD audit block itself is unchanged.
  *
+ * R1.4 (Task 1.11): both virtio-net queues (0 = RX, 1 = TX) are programmed by
+ * the KERNEL through the validated DMA window (V2_INV_DMA_SUBMIT); this driver
+ * only READS its transport page (probe + QUEUE_NUM_MAX) and polls its own used
+ * rings. See the phase-2 note below for the ring layout and the
+ * one-chain-in-flight rule.
+ *
  * Socket RPC (net-sockets Task 2, spec Sec 2): tag-switched S_OPEN /
  * S_SEND / S_TRYRECV / S_RECV / S_CLOSE beside T_FWD on the same ep, with S_OK /
  * S_DATA / S_EMPTY / S_TIMEOUT / S_ERR replies via T_DONE-style rendezvous SENDs to
@@ -88,7 +94,8 @@
 #define V2_INV_MAP 3
 #define V2_INV_UNMAP 4
 #define V2_INV_PT_ALLOC 6
-#define V2_INV_FRAME_PA 16
+/* V2_INV_DMA_SUBMIT (17) replaces the retired V2_INV_FRAME_PA (16): declared
+ * with the R1.4 DMA-window constants below (no raw PA reaches this driver). */
 #define T_FWD 6
 #define T_DONE 7
 
@@ -163,60 +170,70 @@
  * tid-6 U-leaf at VPN[1]=5, RW never X), so the driver confirms that one
  * page with an identity read instead of scanning. If no net transport was
  * discovered the kernel maps a read-only zero page here, so the probe reads
- * zeros and the link parks without faulting. Queue core lifted from
- * userspace/drivers/virtio_net.c
- * + virtio_mmio.h with the MMIO base replaced by NET_UVA and the
- * CHERI/ABI includes dropped for V2 ecalls. Modern (version-2) transport
- * only: a legacy version-1 transport fails closed (no 8K-contiguous DMA
- * exists behind PT_ALLOC). Both queues live inside two PT_ALLOC'd DMA
- * frames (RW only): TX frame holds desc[2]/avail/used + 12B header + 60B
- * gratuitous ARP, RX frame holds its desc/avail/used with no buffers
- * posted (phase 2 sends only; RX-from-wire is post-S3). Completion is
- * observed in the used ring with an rdtime deadline (~2s @10MHz, mirroring
- * the kernel TICK_DELTA source) + V2_YIELD between polls, never a spin;
- * then a single V2_WAIT consumes the kernel IRQ notify bit. Any failure
- * before the link parks via "NET: no link"; a completion timeout parks
- * via "NET: irq timeout". All loops bounded; DMA frames are RW, the MMIO
- * page is never executed. */
+ * zeros and the link parks without faulting.
+ *
+ * R1.4 (Task 1.11): the driver no longer programs its own queue. Both
+ * virtio-net queues (0 = RX, 1 = TX) are programmed by the KERNEL through the
+ * validated DMA window (kernel/dma_window.c): V2_INV_DMA_SUBMIT names each
+ * device-visible buffer as a (vpn, off, len, dir) tuple in OUR OWN VSpace, the
+ * kernel validates it, writes the descriptor chain + available entry into our
+ * own ring frame, programs the queue registers and kicks. The transport leaf is
+ * wired READ-ONLY (kernel/dma_window.h dev_leaf_readonly_owner), so this driver
+ * only READS it (probe + queue geometry) and never writes STATUS, a feature
+ * selector or a queue register. No V2_INV_FRAME_PA: no caller-supplied address
+ * reaches a device.
+ *
+ * Ring layout (kernel/dma_window.h owns it): the kernel writes desc[16] @0 and
+ * the avail ring @256 into our ring frame; the device writes the used ring
+ * @512. Our own buffers stay where they were, at 2048 (12B virtio-net header)
+ * and 2060 (payload), past the metadata region. The window keeps ONE
+ * outstanding chain per (transport, queue), so RX posts one chain and re-posts
+ * it after every completion, while TX serializes (one server thread).
+ * Completion is observed in the used ring with an rdtime deadline (~2s @10MHz)
+ * + V2_YIELD between polls, never a spin; then a single V2_WAIT consumes the
+ * kernel IRQ notify bit. Any failure before the link parks via "NET: no link";
+ * a completion timeout parks via "NET: irq timeout". All loops bounded; DMA
+ * frames are RW, the MMIO page is never executed. */
 #define NET_IRQ_BIT 0x1L
 #define NET_UVA 0x80A00000UL
 
-/* virtio-mmio register offsets (mirrors virtio_mmio.h). */
+/* virtio-mmio register offsets this driver still READS. The queue registers
+ * (QSEL/QNUM/QREADY/QDESC/QDRV/QDEV/STATUS/QNOTIFY) are the kernel's alone
+ * now, so this file no longer names them. */
 #define NET_R_MAGIC 0x000u
 #define NET_R_VERSION 0x004u
 #define NET_R_DEVICE_ID 0x008u
-#define NET_R_FEAT 0x010u
-#define NET_R_FEAT_SEL 0x014u
-#define NET_R_DRV_FEAT 0x020u
-#define NET_R_DRV_SEL 0x024u
-#define NET_R_QSEL 0x030u
-#define NET_R_QMAX 0x034u
-#define NET_R_QNUM 0x038u
-#define NET_R_QREADY 0x044u
-#define NET_R_QNOTIFY 0x050u
+#define NET_R_QMAX 0x034u /* QUEUE_NUM_MAX of the selected queue */
 #define NET_R_ISTATUS 0x060u
 #define NET_R_IACK 0x064u
-#define NET_R_STATUS 0x070u
-#define NET_R_QDESC_LO 0x080u
-#define NET_R_QDESC_HI 0x084u
-#define NET_R_QDRV_LO 0x090u
-#define NET_R_QDRV_HI 0x094u
-#define NET_R_QDEV_LO 0x0a0u
-#define NET_R_QDEV_HI 0x0a4u
 #define NET_R_CONFIG 0x100u
 
 #define NET_MAGIC_VAL 0x74726976u
 #define NET_DEV_NET 1u
 
-#define NET_ST_ACK 1u
-#define NET_ST_DRIVER 2u
-#define NET_ST_DRIVER_OK 4u
-#define NET_ST_FEAT_OK 8u
-#define NET_ST_FAILED 128u
+/* V2_INV_DMA_SUBMIT (R1.4): a1 = VA of our v2_dma_desc[], a2 = count, a3 packs
+ * our ring frame's vpn in the low 16 bits, the transport's l1 index above bit
+ * 16 (0 = infer the single transport) and the QUEUE INDEX above bit 25 (net
+ * programs two queues on one transport: 0 = RX, 1 = TX). Mirrors
+ * kernel/kinternal.h + kernel/dma_window.h V2_DMA_A3_*_SHIFT. */
+#define V2_INV_DMA_SUBMIT 17
+#define NET_RX_QIDX 0u
+#define NET_TX_QIDX 1u
+#define V2_DMA_A3_VPN1_SHIFT 16
+#define V2_DMA_A3_QIDX_SHIFT 25
 
-#define NET_DESC_F_NEXT 1u
+/* One device-visible buffer, mirroring kernel/kinternal.h v2_dma_desc (16B). */
+#define NET_DMA_DIR_TO_DEV 0u
+#define NET_DMA_DIR_FROM_DEV 1u
+struct net_dma_desc
+{
+    uint32_t vpn;
+    uint32_t off;
+    uint32_t len;
+    uint32_t dir;
+};
+_Static_assert(sizeof(struct net_dma_desc) == 16u, "net_dma_desc must mirror v2_dma_desc");
 
-#define NET_QNUM_WANT 2u /* one 2-desc chain per queue */
 #define NET_TX_VPN 16
 #define NET_RX_VPN 17
 #define NET_TX_VA (NET_U_FRAME_BASE + ((unsigned long)NET_TX_VPN * 4096UL))
@@ -226,20 +243,13 @@
 #define NET_IRQ_TIMEOUT_TICKS 20000000UL
 #define NET_POLL_BOUND 2000000
 
-struct net_desc
-{
-    uint64_t addr;
-    uint32_t len;
-    uint16_t flags;
-    uint16_t next;
-};
-
-struct net_avail
-{
-    uint16_t flags;
-    uint16_t idx;
-    uint16_t ring[2];
-};
+/* Used ring, written by the DEVICE at NET_USED_OFF inside our ring frame
+ * (the kernel writes desc[16] @0 and avail @256; kernel/dma_window.h owns the
+ * layout). The window programs qnum = min(V2_DMA_DESC_MAX, QUEUE_NUM_MAX)
+ * entries, so size the ring for the kernel's upper bound and index it with the
+ * queue length this driver mirrors from QUEUE_NUM_MAX (net_qnum). */
+#define NET_USED_OFF 512u
+#define NET_QNUM_MAX 16u /* V2_DMA_DESC_MAX (kernel/dma_window.h) */
 
 struct net_used_elem
 {
@@ -251,11 +261,15 @@ struct net_used
 {
     uint16_t flags;
     uint16_t idx;
-    /* Sized for NET_QNUM_WANT: the device appends completion i at
-     * ring[i % 2] (precedent: drivers/virtio_net.c drain uses
-     * ring[seen % ndesc]); consumers must index, never assume ring[0]. */
-    struct net_used_elem ring[2];
+    /* The device appends completion i at ring[i % qnum] (precedent:
+     * drivers/virtio_net.c drain uses ring[seen % ndesc]); consumers must
+     * index, never assume ring[0]. */
+    struct net_used_elem ring[NET_QNUM_MAX];
 };
+
+/* The used ring must fit before our own TX header at 2048:
+ * 512 + 4 + 16*8 = 644. */
+_Static_assert(NET_USED_OFF + 4u + NET_QNUM_MAX * 8u <= 2048u, "net used ring overlaps the TX header");
 
 /* ---- Task 4 RX/wire constants ----
  * RX chain mirrors the TX layout inside the RX DMA frame: 12B virtio-net
@@ -278,14 +292,14 @@ struct net_used
 struct net_wire
 {
     volatile uint32_t *regs;
-    uint64_t pa_tx;
-    uint64_t pa_rx;
     uint8_t *txf;
     volatile uint8_t *rxf; /* device-written: volatile loads + fence on observe */
-    struct net_avail *txa;
     volatile struct net_used *txu;
-    struct net_avail *rxa;
     volatile struct net_used *rxu;
+    uint16_t tx_qnum;     /* programmed queue length this driver mirrors */
+    uint16_t rx_qnum;     /* (min(V2_DMA_DESC_MAX, QUEUE_NUM_MAX)) */
+    unsigned long tx_vpn; /* TX ring frame vpn (a3 low bits) */
+    unsigned long rx_vpn; /* RX ring frame vpn */
 };
 
 /* Stack budget: net_main's frame lives in the 4KB ustack_net
@@ -546,29 +560,42 @@ static void net_w(volatile uint32_t *regs, uint32_t off, uint32_t v)
     *(volatile uint32_t *)((uintptr_t)regs + off) = v;
 }
 
-static void net_w64(volatile uint32_t *regs, uint32_t lo_off, uint64_t v)
+/* Publish one chain on (transport, queue) through the kernel DMA window. The
+ * ring frame's vpn and the queue index go in a3 (the transport's l1 index is 0:
+ * net has one live transport, so the kernel infers it). The kernel validates
+ * every descriptor against our own mappings, writes the chain + the available
+ * entry into our ring frame, programs the queue registers and kicks; this
+ * driver issues no queue-register store at all. Returns 1 on success. */
+static int net_submit(struct net_wire *w, unsigned qidx, const struct net_dma_desc *d, unsigned long n)
 {
-    net_w(regs, lo_off, (uint32_t)(v & 0xffffffffu));
-    net_w(regs, lo_off + 4u, (uint32_t)(v >> 32));
+    unsigned long ring_vpn = (qidx == NET_TX_QIDX) ? w->tx_vpn : w->rx_vpn;
+    long rc;
     net_fence();
+    rc = u_invoke(V2_INV_DMA_SUBMIT, (long)(uintptr_t)d, (long)n,
+                  (long)(ring_vpn | ((unsigned long)qidx << V2_DMA_A3_QIDX_SHIFT)));
+    net_fence();
+    return rc == 0;
 }
 
-/* Set up one modern split virtqueue (caller-owned memory inside a DMA
- * frame). Returns 1 on success, 0 on any transport refusal. */
-static int net_queue(volatile uint32_t *regs, uint32_t q, uint64_t desc_pa, uint64_t avail_pa, uint64_t used_pa)
+/* Post exactly one RX chain on queue 0: 12B virtio-net header @2048 then the
+ * 1514B packet buffer @2060, both device-writable (dir FROM_DEV). The device
+ * consumes it on the kernel's kick; the chain is re-posted after every
+ * completion, because the window keeps one chain in flight. Returns 1 on
+ * success. */
+static int net_rx_post(struct net_wire *w)
 {
-    uint32_t max;
-    net_w(regs, NET_R_QSEL, q);
-    max = net_r(regs, NET_R_QMAX);
-    if (max < (uint32_t)NET_QNUM_WANT || max > 1024u)
+    struct net_dma_desc d[2];
+    if (!w || !w->rxf || !w->rxu)
         return 0;
-    net_w(regs, NET_R_QNUM, NET_QNUM_WANT);
-    net_w64(regs, NET_R_QDESC_LO, desc_pa);
-    net_w64(regs, NET_R_QDRV_LO, avail_pa);
-    net_w64(regs, NET_R_QDEV_LO, used_pa);
-    net_w(regs, NET_R_QREADY, 1u);
-    net_fence();
-    return 1;
+    d[0].vpn = (uint32_t)w->rx_vpn;
+    d[0].off = NET_RX_HDR_OFF;
+    d[0].len = NET_VIRTIO_HDR;
+    d[0].dir = NET_DMA_DIR_FROM_DEV;
+    d[1].vpn = (uint32_t)w->rx_vpn;
+    d[1].off = NET_RX_PAY_OFF;
+    d[1].len = (uint32_t)NET_PKT_MAX;
+    d[1].dir = NET_DMA_DIR_FROM_DEV;
+    return net_submit(w, NET_RX_QIDX, d, 2u);
 }
 
 /* Fail-closed helper: the link never came up. */
@@ -594,50 +621,50 @@ static volatile uint32_t *net_find(void)
     return r;
 }
 
-/* Synchronous wire transmit of one frame via the TX queue (queue 1).
- * The caller builds the frame bytes; frames shorter than 60B (ARP's 42B)
- * are zero-padded to the Ethernet minimum, mirroring the phase-2
- * gratuitous ARP. Returns 0 on used-ring completion, -1 on timeout
- * (silent: a dead device gets no marker, same as wire-noise discipline).
- * The device ISR is acked on success; the kernel IRQ notify bit is left
- * accumulated (no V2_WAIT here: it blocks, and nothing waits on it again).
- * Single outstanding chain only; callers serialize (one server thread),
- * so descriptor reuse is race-free. Same rdtime-deadline + V2_YIELD
- * bounded poll idiom as the phase-2 TX wait. */
+/* Synchronous wire transmit of one frame via the TX queue (queue 1). The
+ * caller builds the frame bytes; frames shorter than 60B (ARP's 42B) are
+ * zero-padded to the Ethernet minimum, mirroring the phase-2 gratuitous ARP.
+ * The chain is published through the kernel DMA window (net_submit writes the
+ * descriptor chain + avail entry and kicks queue 1; this driver writes no queue
+ * register). Returns 0 on used-ring completion, -1 on timeout (silent: a dead
+ * device gets no marker, same as wire-noise discipline). The device ISR is
+ * acked on success; the kernel IRQ notify bit is left accumulated (no V2_WAIT
+ * here: it blocks, and nothing waits on it again). Single outstanding chain
+ * only, enforced by the window and by callers serializing (one server thread),
+ * so descriptor reuse is race-free. Same rdtime-deadline + V2_YIELD bounded
+ * poll idiom as before. */
 static int net_tx_frame(struct net_wire *w, const uint8_t *frame, unsigned long len)
 {
-    struct net_desc *txd;
+    struct net_dma_desc d[2];
     unsigned long wlen;
     unsigned long i;
     uint64_t t0;
     int done, p;
     uint16_t want;
     uint32_t isr;
-    if (!w || !w->regs || !w->txf || !w->txa || !w->txu || !frame)
+    if (!w || !w->regs || !w->txf || !w->txu || !frame)
         return -1;
     if (len < 14u || len > (unsigned long)NET_PKT_MAX)
         return -1;
     wlen = len < (unsigned long)NET_ETH_MIN ? (unsigned long)NET_ETH_MIN : len;
-    txd = (struct net_desc *)(w->txf + 0);
-    txd[0].addr = w->pa_tx + (uint64_t)NET_TX_HDR_OFF;
-    txd[0].len = (uint32_t)NET_VIRTIO_HDR;
-    txd[0].flags = NET_DESC_F_NEXT;
-    txd[0].next = 1u;
-    txd[1].addr = w->pa_tx + (uint64_t)NET_TX_PAY_OFF;
-    txd[1].len = (uint32_t)wlen;
-    txd[1].flags = 0u;
-    txd[1].next = 0u;
     for (i = 0; i < len; i++) /* bound: 1514 */
         w->txf[NET_TX_PAY_OFF + i] = frame[i];
     for (; i < wlen; i++) /* bound: 60 -- pad to Ethernet minimum */
         w->txf[NET_TX_PAY_OFF + i] = 0;
-    net_fence();
-    w->txa->ring[w->txa->idx % 2u] = 0u;
-    net_fence();
-    w->txa->idx++;
-    net_fence();
-    net_w(w->regs, NET_R_QNOTIFY, 1u);
-    net_fence();
+    /* 2-desc device-READ chain: 12B virtio-net header @2048 (zeros, laid down
+     * once at init) + the frame @2060. The kernel writes the chain into our TX
+     * ring frame and kicks queue 1; this driver issues no QNOTIFY (a driver-side
+     * store would fault and be served as a kick of queue 0, the wrong queue). */
+    d[0].vpn = (uint32_t)w->tx_vpn;
+    d[0].off = NET_TX_HDR_OFF;
+    d[0].len = NET_VIRTIO_HDR;
+    d[0].dir = NET_DMA_DIR_TO_DEV;
+    d[1].vpn = (uint32_t)w->tx_vpn;
+    d[1].off = NET_TX_PAY_OFF;
+    d[1].len = (uint32_t)wlen;
+    d[1].dir = NET_DMA_DIR_TO_DEV;
+    if (!net_submit(w, NET_TX_QIDX, d, 2u))
+        return -1;
     want = (uint16_t)(w->txu->idx + 1u);
     t0 = u_rdtime();
     done = 0;
@@ -733,7 +760,7 @@ static void net_boot_dns(struct net_wire *w, uint8_t *tmp, unsigned long tcap, u
          * discipline as the service loop below). */
         if (w->rxu->idx != *rx_seen)
         {
-            unsigned long wlen = (unsigned long)w->rxu->ring[*rx_seen % 2u].len;
+            unsigned long wlen = (unsigned long)w->rxu->ring[*rx_seen % w->rx_qnum].len;
             uint32_t isr;
             net_fence();
             (*rx_seen)++;
@@ -773,12 +800,9 @@ static void net_boot_dns(struct net_wire *w, uint8_t *tmp, unsigned long tcap, u
                         (void)net_tx_frame(w, w->txf + NET_TX_PAY_OFF, (unsigned long)NET_ARP_FRAME_LEN);
                 }
             }
-            w->rxa->ring[w->rxa->idx % 2u] = 0u;
-            net_fence();
-            w->rxa->idx++;
-            net_fence();
-            net_w(w->regs, NET_R_QNOTIFY, 0u);
-            net_fence();
+            /* Re-post the RX chain for the next frame: the window keeps one
+             * chain in flight, so the just-consumed one is replaced here. */
+            (void)net_rx_post(w);
         }
         /* Drain this poll's arrivals; exactly one reply expected. */
         for (k = 0; k <= (int)NET_UDP_QDEPTH; k++) /* bound: 4+1 */
@@ -859,7 +883,7 @@ static void net_boot_dhcp(struct net_wire *w, uint8_t *tmp, unsigned long tcap, 
     { /* bound: NET_POLL_BOUND */
         if (w->rxu->idx != *rx_seen)
         {
-            unsigned long wlen = (unsigned long)w->rxu->ring[*rx_seen % 2u].len;
+            unsigned long wlen = (unsigned long)w->rxu->ring[*rx_seen % w->rx_qnum].len;
             uint32_t isr;
             net_fence();
             (*rx_seen)++;
@@ -898,12 +922,9 @@ static void net_boot_dhcp(struct net_wire *w, uint8_t *tmp, unsigned long tcap, 
                         (void)net_tx_frame(w, w->txf + NET_TX_PAY_OFF, (unsigned long)NET_ARP_FRAME_LEN);
                 }
             }
-            w->rxa->ring[w->rxa->idx % 2u] = 0u;
-            net_fence();
-            w->rxa->idx++;
-            net_fence();
-            net_w(w->regs, NET_R_QNOTIFY, 0u);
-            net_fence();
+            /* Re-post the RX chain for the next frame: the window keeps one
+             * chain in flight, so the just-consumed one is replaced here. */
+            (void)net_rx_post(w);
         }
         u_yield();
         if (u_rdtime() - t0 > (uint64_t)NET_IRQ_TIMEOUT_TICKS)
@@ -930,7 +951,7 @@ static void net_boot_dhcp(struct net_wire *w, uint8_t *tmp, unsigned long tcap, 
     { /* bound: NET_POLL_BOUND */
         if (w->rxu->idx != *rx_seen)
         {
-            unsigned long wlen = (unsigned long)w->rxu->ring[*rx_seen % 2u].len;
+            unsigned long wlen = (unsigned long)w->rxu->ring[*rx_seen % w->rx_qnum].len;
             uint32_t isr;
             net_fence();
             (*rx_seen)++;
@@ -969,12 +990,9 @@ static void net_boot_dhcp(struct net_wire *w, uint8_t *tmp, unsigned long tcap, 
                         (void)net_tx_frame(w, w->txf + NET_TX_PAY_OFF, (unsigned long)NET_ARP_FRAME_LEN);
                 }
             }
-            w->rxa->ring[w->rxa->idx % 2u] = 0u;
-            net_fence();
-            w->rxa->idx++;
-            net_fence();
-            net_w(w->regs, NET_R_QNOTIFY, 0u);
-            net_fence();
+            /* Re-post the RX chain for the next frame: the window keeps one
+             * chain in flight, so the just-consumed one is replaced here. */
+            (void)net_rx_post(w);
         }
         u_yield();
         if (u_rdtime() - t0 > (uint64_t)NET_IRQ_TIMEOUT_TICKS)
@@ -1025,7 +1043,7 @@ static void net_boot_ping(struct net_wire *w, uint8_t *tmp, unsigned long tcap, 
     { /* bound: NET_POLL_BOUND */
         if (w->rxu->idx != *rx_seen)
         {
-            unsigned long wlen = (unsigned long)w->rxu->ring[*rx_seen % 2u].len;
+            unsigned long wlen = (unsigned long)w->rxu->ring[*rx_seen % w->rx_qnum].len;
             uint32_t isr;
             net_fence();
             (*rx_seen)++;
@@ -1073,12 +1091,9 @@ static void net_boot_ping(struct net_wire *w, uint8_t *tmp, unsigned long tcap, 
                         (void)net_tx_frame(w, w->txf + NET_TX_PAY_OFF, (unsigned long)NET_ARP_FRAME_LEN);
                 }
             }
-            w->rxa->ring[w->rxa->idx % 2u] = 0u;
-            net_fence();
-            w->rxa->idx++;
-            net_fence();
-            net_w(w->regs, NET_R_QNOTIFY, 0u);
-            net_fence();
+            /* Re-post the RX chain for the next frame: the window keeps one
+             * chain in flight, so the just-consumed one is replaced here. */
+            (void)net_rx_post(w);
         }
         u_yield();
         if (u_rdtime() - t0 > (uint64_t)NET_IRQ_TIMEOUT_TICKS)
@@ -1130,7 +1145,7 @@ static void net_boot_tcp(struct net_wire *w, uint8_t *tmp, unsigned long tcap, u
     { /* bound: NET_POLL_BOUND */
         if (w->rxu->idx != *rx_seen)
         {
-            unsigned long wlen = (unsigned long)w->rxu->ring[*rx_seen % 2u].len;
+            unsigned long wlen = (unsigned long)w->rxu->ring[*rx_seen % w->rx_qnum].len;
             uint32_t isr;
             net_fence();
             (*rx_seen)++;
@@ -1183,12 +1198,9 @@ static void net_boot_tcp(struct net_wire *w, uint8_t *tmp, unsigned long tcap, u
                         (void)net_tx_frame(w, w->txf + NET_TX_PAY_OFF, (unsigned long)NET_ARP_FRAME_LEN);
                 }
             }
-            w->rxa->ring[w->rxa->idx % 2u] = 0u;
-            net_fence();
-            w->rxa->idx++;
-            net_fence();
-            net_w(w->regs, NET_R_QNOTIFY, 0u);
-            net_fence();
+            /* Re-post the RX chain for the next frame: the window keeps one
+             * chain in flight, so the just-consumed one is replaced here. */
+            (void)net_rx_post(w);
         }
         u_yield();
         if (u_rdtime() - t0 > (uint64_t)NET_IRQ_TIMEOUT_TICKS)
@@ -1208,15 +1220,10 @@ static void net_phase2(struct net_wire *w)
 {
     volatile uint32_t *regs = net_find();
     long slot_tx, slot_rx;
-    long pa_tx, pa_rx;
     uint8_t *txf, *rxf;
-    struct net_desc *txd;
-    struct net_avail *txa;
-    volatile struct net_used *txu;
     uint8_t *arp;
+    uint32_t qmax;
     unsigned i;
-    uint64_t t0;
-    int done, p;
     uint16_t lsts;
     uint32_t isr;
     long bits;
@@ -1225,54 +1232,44 @@ static void net_phase2(struct net_wire *w)
     if (!regs)
         net_no_link();
 
-    /* 2. Acknowledge + feature negotiate (VERSION_1 only, like vmm_feat_ok). */
-    net_w(regs, NET_R_STATUS, 0u);
-    net_fence();
-    net_w(regs, NET_R_STATUS, NET_ST_ACK | NET_ST_DRIVER);
-    net_fence();
-    net_w(regs, NET_R_FEAT_SEL, 0u);
-    (void)net_r(regs, NET_R_FEAT);
-    net_w(regs, NET_R_DRV_SEL, 1u);
-    net_w(regs, NET_R_DRV_FEAT, 1u);
-    net_w(regs, NET_R_DRV_SEL, 0u);
-    net_w(regs, NET_R_DRV_FEAT, 0u);
-    net_w(regs, NET_R_STATUS, NET_ST_ACK | NET_ST_DRIVER | NET_ST_FEAT_OK);
-    net_fence();
-    if (!(net_r(regs, NET_R_STATUS) & NET_ST_FEAT_OK))
-    {
-        net_w(regs, NET_R_STATUS, NET_ST_ACK | NET_ST_DRIVER | NET_ST_FAILED);
+    /* 2. Queue geometry, mirrored from the kernel. The kernel programs qnum =
+     * min(V2_DMA_DESC_MAX, QUEUE_NUM_MAX) from its own read; we compute the SAME
+     * qnum so our used-ring index matches. Both virtio-net queues cap at the
+     * same QUEUE_NUM_MAX and the read-only leaf cannot select queue 1, so queue
+     * 0's cap (QUEUE_SEL is the reset default 0 here: the kernel negotiates on
+     * our first submit) serves both queues. */
+    qmax = net_r(regs, NET_R_QMAX);
+    if (qmax == 0u)
         net_no_link();
-    }
+    w->tx_qnum = (uint16_t)(qmax < (uint32_t)NET_QNUM_MAX ? qmax : (uint32_t)NET_QNUM_MAX);
+    w->rx_qnum = w->tx_qnum;
 
-    /* 3. Two DMA frames (RW only): TX ring+buffers, RX ring. */
+    /* 3. Two DMA frames (RW only): TX ring+buffers, RX ring. Their vpns are the
+     * a3 ring-frame selectors the kernel resolves against our own mappings; the
+     * kernel writes the rings' descriptor + avail halves, the device the used
+     * halves at NET_USED_OFF. */
     slot_tx = u_invoke(V2_INV_PT_ALLOC, 0, 0, 0);
     slot_rx = u_invoke(V2_INV_PT_ALLOC, 0, 0, 0);
     if (slot_tx < 0 || slot_rx < 0 || u_invoke(V2_INV_MAP, slot_tx, NET_TX_VPN, 0) != 0 ||
         u_invoke(V2_INV_MAP, slot_rx, NET_RX_VPN, 0) != 0)
         net_no_link();
-    pa_tx = u_invoke(V2_INV_FRAME_PA, NET_TX_VPN, 0, 0);
-    pa_rx = u_invoke(V2_INV_FRAME_PA, NET_RX_VPN, 0, 0);
-    if (pa_tx <= 0 || pa_rx <= 0)
-        net_no_link();
-
-    /* 4. Zero both pages, then lay out rings: desc[2] @0, avail @64,
-     * used @1024, TX header @2048 (12B zeros), TX payload @2060. */
     txf = (uint8_t *)NET_TX_VA;
     rxf = (uint8_t *)NET_RX_VA;
+    w->txf = txf;
+    w->rxf = rxf;
+    w->tx_vpn = (unsigned long)NET_TX_VPN;
+    w->rx_vpn = (unsigned long)NET_RX_VPN;
+    w->txu = (volatile struct net_used *)(txf + NET_USED_OFF);
+    w->rxu = (volatile struct net_used *)(rxf + NET_USED_OFF);
+
+    /* 4. Zero both pages: the used rings MUST start at 0 (the window's
+     * one-outstanding check reads used.idx), and the TX virtio-net header
+     * @2048 must be 12 zero bytes. */
     for (i = 0; i < 4096; i++)
     { /* bound: 4096 */
         txf[i] = 0;
         rxf[i] = 0;
     }
-    if (!net_queue(regs, 0u, (uint64_t)pa_rx + 0u, (uint64_t)pa_rx + 64u, (uint64_t)pa_rx + 1024u))
-        net_no_link();
-    txd = (struct net_desc *)(txf + 0);
-    txa = (struct net_avail *)(txf + 64);
-    txu = (volatile struct net_used *)(txf + 1024);
-    if (!net_queue(regs, 1u, (uint64_t)pa_tx + 0u, (uint64_t)pa_tx + 64u, (uint64_t)pa_tx + 1024u))
-        net_no_link();
-    net_w(regs, NET_R_STATUS, NET_ST_ACK | NET_ST_DRIVER | NET_ST_FEAT_OK | NET_ST_DRIVER_OK);
-    net_fence();
 
     /* 5. Link status (config @0x100: MAC[6] + u16 status, bit0 = LINK_UP). */
     lsts = *(volatile uint16_t *)((uintptr_t)regs + NET_R_CONFIG + 6u);
@@ -1280,41 +1277,15 @@ static void net_phase2(struct net_wire *w)
         net_no_link();
     u_puts("NET: link up\n");
 
-    /* Task 4: post one RX chain on queue 0, mirroring the TX layout (12B
-     * virtio-net header @2048, 1514B packet buffer @2060). Posted after the
-     * queue setup + DRIVER_OK above; the device consumes it on QNOTIFY 0.
-     * RX completions land in the RX used ring and are drained (copied then
-     * net_stack_rx) by the service loop's level check. */
-    {
-        struct net_desc *rxd = (struct net_desc *)(rxf + 0);
-        struct net_avail *rxa = (struct net_avail *)(rxf + 64);
-        rxd[0].addr = (uint64_t)pa_rx + (uint64_t)NET_RX_HDR_OFF;
-        rxd[0].len = (uint32_t)NET_VIRTIO_HDR;
-        rxd[0].flags = NET_DESC_F_NEXT;
-        rxd[0].next = 1u;
-        rxd[1].addr = (uint64_t)pa_rx + (uint64_t)NET_RX_PAY_OFF;
-        rxd[1].len = (uint32_t)NET_PKT_MAX;
-        rxd[1].flags = 0u;
-        rxd[1].next = 0u;
-        rxa->ring[0] = 0u;
-        net_fence();
-        rxa->idx = 1u;
-        net_fence();
-        net_w(regs, NET_R_QNOTIFY, 0u);
-        net_fence();
-    }
+    /* 6. Post one RX chain on queue 0 (12B header @2048 + 1514B buffer @2060,
+     * both device-writable). The kernel performs the one-time transport
+     * negotiation and this queue's setup on the first submit, then kicks. */
+    if (!net_rx_post(w))
+        net_no_link();
 
-    /* 6. One 60B gratuitous ARP: broadcast dst, QEMU OUI src,
+    /* 7. One 60B gratuitous ARP: broadcast dst, QEMU OUI src,
      * ethertype ARP, request, spa == tpa == 10.0.2.15, 18B pad. */
-    txd[0].addr = (uint64_t)pa_tx + 2048u;
-    txd[0].len = 12u;
-    txd[0].flags = NET_DESC_F_NEXT;
-    txd[0].next = 1u;
-    txd[1].addr = (uint64_t)pa_tx + 2060u;
-    txd[1].len = 60u;
-    txd[1].flags = 0u;
-    txd[1].next = 0u;
-    arp = txf + 2060;
+    arp = txf + NET_TX_PAY_OFF;
     arp[0] = 0xff;
     arp[1] = 0xff;
     arp[2] = 0xff;
@@ -1359,35 +1330,20 @@ static void net_phase2(struct net_wire *w)
     arp[41] = 0x0f;
     for (i = 42; i < 60; i++) /* bound: 18 */
         arp[i] = 0;
-    txa->ring[0] = 0u;
-    net_fence();
-    txa->idx = 1u;
-    net_fence();
-    net_w(regs, NET_R_QNOTIFY, 1u);
-    net_fence();
 
-    /* 7. TX completion: poll the used ring with an rdtime deadline and a
-     * V2_YIELD between polls (never a spin). Timeout parks fail-closed. */
-    t0 = u_rdtime();
-    done = 0;
-    for (p = 0; p < NET_POLL_BOUND; p++)
-    { /* bound: NET_POLL_BOUND */
-        if (txu->idx != 0u)
-        {
-            done = 1;
-            break;
-        }
-        u_yield();
-        if (u_rdtime() - t0 > NET_IRQ_TIMEOUT_TICKS)
-            break;
-    }
-    if (!done)
+    /* 8. Publish the ARP through the window and wait for its completion. The
+     * device context must be live first (net_tx_frame reads w->regs/txf/txu).
+     * net_tx_frame submits the 2-desc chain on queue 1 and polls the TX used
+     * ring with an rdtime deadline + V2_YIELD between polls (never a spin); a
+     * timeout parks fail-closed. */
+    w->regs = regs;
+    if (net_tx_frame(w, arp, (unsigned long)NET_ETH_MIN) != 0)
     {
         u_puts("NET: irq timeout\n");
         u_park();
     }
 
-    /* 8. Ack the device ISR, then consume the kernel IRQ notify bit
+    /* 9. Ack the device ISR, then consume the kernel IRQ notify bit
      * (pending: the kernel claimed at the PLIC before waking us). */
     isr = net_r(regs, NET_R_ISTATUS);
     if (isr)
@@ -1397,18 +1353,6 @@ static void net_phase2(struct net_wire *w)
     if ((bits & NET_IRQ_BIT) == 0)
         u_park(); /* completion unconfirmed: park with no marker */
     u_puts("NET: tx ok\n");
-
-    /* Hand the live device context to the service loop (still our stack:
-     * the caller's struct, filled here). */
-    w->regs = regs;
-    w->pa_tx = (uint64_t)pa_tx;
-    w->pa_rx = (uint64_t)pa_rx;
-    w->txf = txf;
-    w->rxf = rxf;
-    w->txa = txa;
-    w->txu = txu;
-    w->rxa = (struct net_avail *)(rxf + 64);
-    w->rxu = (volatile struct net_used *)(rxf + 1024);
 }
 
 void net_main(void)
@@ -1950,12 +1894,13 @@ void net_main(void)
         /* Wire RX: level-check the RX used ring every iteration (not only
          * when an IRQ bit is set: a completion that landed before this
          * loop's first V2_WAIT must still be observed). Completions are
-         * counted, not edge-compared: completion i lands at ring[i % 2]
+         * counted, not edge-compared: completion i lands at ring[i % qnum]
          * with used len = 12 (virtio header) + pktlen, packet bytes at
-         * rxf+2060. */
+         * rxf+2060. Each completion re-posts the single RX chain (the window
+         * keeps one chain in flight). */
         if (wire.rxu->idx != rx_seen)
         {
-            unsigned long wlen = (unsigned long)wire.rxu->ring[rx_seen % 2u].len;
+            unsigned long wlen = (unsigned long)wire.rxu->ring[rx_seen % wire.rx_qnum].len;
             uint32_t isr;
             net_fence(); /* acquire: DMA bytes land before the idx bump */
             rx_seen++;   /* consume one completion (wrap-safe uint16_t count) */
@@ -2441,13 +2386,8 @@ void net_main(void)
                 }
                 /* All other classes: classify-and-drop preserved (no marker). */
             }
-            /* Repost the RX chain for the next frame. */
-            wire.rxa->ring[wire.rxa->idx % 2u] = 0u;
-            net_fence();
-            wire.rxa->idx++;
-            net_fence();
-            net_w(wire.regs, NET_R_QNOTIFY, 0u);
-            net_fence();
+            /* Repost the RX chain for the next frame (one chain in flight). */
+            (void)net_rx_post(&wire);
         }
 
         /* Waiter expiry sweep, every pass (design Sec 4): each armed
