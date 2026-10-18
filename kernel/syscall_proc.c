@@ -254,11 +254,18 @@ long syscall_proc_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
         threads[child].notify = 0;
         threads[child].wait_kind = V2_WK_NONE;
         threads[child].state = T_RUNNABLE;
-        threads[child].regs[2] = u_sp[child];
-        threads[child].sepc = threads[cur].sepc + 4; /* return after ecall */
+        /* Resume the child at the parent's post-ecall PC. Dispatch already
+         * advanced threads[cur].sepc past the ecall (syscall.c INVOKE
+         * dispatch), so the child's sepc is that value VERBATIM: the old
+         * `+ 4` made the child skip a further instruction on return. */
+        threads[child].sepc = threads[cur].sepc;
         /* Copy registers (parent's a0..a7, sp, etc.) */
         for (int r = 0; r < 32; r++)
             threads[child].regs[r] = threads[cur].regs[r];
+        /* R1.1: the child runs on its OWN private stack, so its sp must be
+         * its own window, not the parent's. Set AFTER the copy (the copy
+         * would otherwise clobber it). */
+        threads[child].regs[2] = u_sp[child];
         threads[child].regs[10] = 0;   /* child returns 0 in a0 */
         threads[child].regs[11] = cur; /* child gets parent tid in a1 */
         rc = child;                    /* parent returns child tid in a0 */

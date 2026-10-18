@@ -5,8 +5,9 @@ echo "[1/4] Host unit tests"
 ABI="-I userspace/abi"
 LIBCINC="-I userspace/libc/include -I userspace/abi"
 # Shared include set for the seven shipping kernel/userspace suites added to
-# §1f (test_elf, test_frames, test_spawn_reuse, test_tcp, test_ipc_integration,
-# test_qube_destroy_auth, test_blk_hal, test_console_gui_layout). The two shell
+# §1f (test_elf, test_frames, test_spawn_reuse, test_fork_resume, test_tcp,
+# test_ipc_integration, test_qube_destroy_auth, test_blk_hal,
+# test_console_gui_layout). The two shell
 # suites keep their own per-suite flags: test_shell_readline takes
 # -I userspace/include because its included userspace/sh/shell_tty.c pulls in
 # services/ipc_helpers.h (without it the TU does not compile), and
@@ -160,6 +161,8 @@ run_test test_frames bash -c "gcc -O2 $SHIPINC -o /tmp/test_frames tests/test_fr
 # R1.6/K7: SPAWN slot reuse must reclaim cap-only frames (host-compiles the
 # real kernel/syscall_proc.c with stubbed siblings).
 run_test test_spawn_reuse bash -c "gcc -O2 $SHIPINC -o /tmp/test_spawn_reuse tests/test_spawn_reuse.c 2>&1 && /tmp/test_spawn_reuse"
+# R1.7/K5: FORK child resumes at the parent's post-ecall PC on its own stack.
+run_test test_fork_resume bash -c "gcc -O2 $SHIPINC -o /tmp/test_fork_resume tests/test_fork_resume.c 2>&1 && /tmp/test_fork_resume"
 run_test test_tcp bash -c "gcc -O2 $SHIPINC -o /tmp/test_tcp tests/test_tcp.c 2>&1 && /tmp/test_tcp"
 run_test test_ipc_integration bash -c "gcc -O2 $SHIPINC -o /tmp/test_ipc_integration tests/test_ipc_integration.c 2>&1 && /tmp/test_ipc_integration"
 run_test test_qube_destroy_auth bash -c "gcc -O2 $SHIPINC -o /tmp/test_qube_destroy_auth tests/test_qube_destroy_auth.c 2>&1 && /tmp/test_qube_destroy_auth"
