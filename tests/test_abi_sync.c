@@ -1,7 +1,7 @@
 /* tests/test_abi_sync.c — KAT: userspace/lib/moonlight.h must emit the
- * kernel V2 UABI numbers (kernel/kernel.h). A drift here (e.g. V1 seL4-style
- * numbers) makes shell/example ELFs trap wrong: putc(6) hits V2_WAIT,
- * yield(3) hits V2_SEND, send(2) parks the thread.
+ * kernel V2 UABI numbers (kernel/kinternal.h, the live shared header). A drift
+ * here (e.g. V1 seL4-style numbers) makes shell/example ELFs trap wrong:
+ * putc(6) hits V2_WAIT, yield(3) hits V2_SEND, send(2) parks the thread.
  *
  * Compile gate: any mismatch is a _Static_assert failure (build breaks
  * loudly instead of shipping a silent ABI skew). Run: gcc -I. -o
@@ -9,7 +9,7 @@
  */
 #include <stdio.h>
 
-#include "../kernel/kernel.h"
+#include "../kernel/kinternal.h"
 #include "../kernel/power.h"
 #include "../userspace/lib/moonlight.h"
 #include "../userspace/shell_exec.h"

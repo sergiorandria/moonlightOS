@@ -242,6 +242,18 @@ run_test test_spawn_reuse bash -c "gcc -O2 $SHIPINC -o /tmp/test_spawn_reuse tes
 run_test test_fork_resume bash -c "gcc -O2 $SHIPINC -o /tmp/test_fork_resume tests/test_fork_resume.c 2>&1 && /tmp/test_fork_resume"
 run_test test_tcp bash -c "gcc -O2 $SHIPINC -o /tmp/test_tcp tests/test_tcp.c 2>&1 && /tmp/test_tcp"
 run_test test_ipc_integration bash -c "gcc -O2 $SHIPINC -o /tmp/test_ipc_integration tests/test_ipc_integration.c 2>&1 && /tmp/test_ipc_integration"
+# IPC production policy modules are compiled into the S-mode image
+# (kernel/ipc_flow_control.c, ipc_priority.c, ipc_deadlock.c, kernel_monitor.c).
+# This host test pins their state-machine invariants; docs/IPC_PRODUCTION_MODULES.md
+# already describes it as gated, so gate it rather than let it rot ungated.
+run_test test_ipc_production bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_ipc_production tests/test_ipc_production.c kernel/ipc_flow_control.c kernel/ipc_priority.c kernel/ipc_deadlock.c kernel/kernel_monitor.c 2>&1 && /tmp/test_ipc_production"
+# Deterministic (fixed-seed) adversarial pass over the inline v2 queue code in
+# kernel/ipc.h used by syscall_ipc.c/syscall_asend.c.
+run_test fuzz_ipc_syscalls bash -c "gcc -Wall -Wextra -Werror -O2 -o /tmp/fuzz_ipc_syscalls tests/fuzz_ipc_syscalls.c 2>&1 && /tmp/fuzz_ipc_syscalls"
+# Compile-only: bench_ipc_production emits timings, not a pass/fail signal, so
+# running it in the gate would add noise. A build check keeps it from rotting;
+# run /tmp/bench_ipc_production manually when changing the queue path.
+run_test bench_ipc_production bash -c "gcc -Wall -Wextra -Werror -O2 -o /tmp/bench_ipc_production tests/bench_ipc_production.c 2>&1"
 run_test test_qube_destroy_auth bash -c "gcc -O2 $SHIPINC -o /tmp/test_qube_destroy_auth tests/test_qube_destroy_auth.c 2>&1 && /tmp/test_qube_destroy_auth"
 run_test test_blk_hal bash -c "gcc -O2 $SHIPINC -o /tmp/test_blk_hal tests/test_blk_hal.c 2>&1 && /tmp/test_blk_hal"
 run_test test_console_gui_layout bash -c "gcc -O2 $SHIPINC -o /tmp/test_console_gui_layout tests/test_console_gui_layout.c 2>&1 && /tmp/test_console_gui_layout"
