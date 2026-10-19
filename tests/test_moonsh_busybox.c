@@ -87,8 +87,14 @@ int main(void)
     run_check("pwd", "/");
     run_check("clear", "\x1b[2J");
     run_check("yield", "yielded OK");
-    run_check("true", "");
+    run_exact("true", "");
+    run_exact("false", "");
     run_check("which echo", "shell builtin");
+    run_check("which sort", "shell builtin");
+    run_check("which nosuchcmd", "not found");
+    run_check("help printf", "formatted print");
+    run_check("help sort", "sort lines");
+    run_check("help reboot", "SBI SRST");
 
     /* 2. Math & Expressions */
     run_exact("calc 2 + 2", "4\n");
@@ -362,7 +368,61 @@ int main(void)
     /* 12. Command Chaining with Semicolons */
     run_exact("echo A; echo B; echo C", "A\nB\nC\n");
 
-    /* 13. VFS node budget discipline (VFS_MAX_NODES=32): the suite must
+    /* 13. Command improvements: printf, $?, per-command expansion, quoting,
+     * which, and the previously-missing line filters. */
+    run_exact("printf '%s-%d\\n' hi 42", "hi-42\n");
+    run_exact("printf '%05d|%x|%X|%c|%%\\n' 42 255 255 A", "00042|ff|FF|A|%\n");
+    run_exact("printf '%-6s|\\n' ab", "ab    |\n");
+    run_exact("printf 'x\\n'", "x\n");
+
+    /* $? reports the real code (unknown command is 127, not 7). */
+    shell_exec_line("nosuchcmd");
+    run_exact("echo $?", "127\n");
+    /* Variables and $? resolve per command, so one line works. */
+    run_exact("true; echo rc=$?", "rc=0\n");
+    run_exact("false; echo rc=$?", "rc=1\n");
+    run_exact("export NAME=moonsh; echo NAME=$NAME", "NAME=moonsh\n");
+    shell_exec_line("unset NAME");
+    /* Single quotes suppress expansion; double quotes allow it; \$ escapes. */
+    shell_exec_line("export HOME_TEST=/tmp");
+    run_exact("echo 'literal $HOME_TEST'", "literal $HOME_TEST\n");
+    run_exact("echo \\$HOME_TEST", "$HOME_TEST\n");
+    run_exact("echo \"$HOME_TEST ok\"", "/tmp ok\n");
+    shell_exec_line("unset HOME_TEST");
+
+    /* sort / uniq / strings. */
+    run_exact("printf 'b\\na\\nc\\n' | sort", "a\nb\nc\n");
+    run_exact("printf 'b\\na\\nc\\n' | sort -r", "c\nb\na\n");
+    run_exact("printf '3\\n10\\n2\\n' | sort -n", "2\n3\n10\n");
+    run_exact("printf 'b\\na\\na\\n' | sort -u", "a\nb\n");
+    run_exact("printf 'a\\na\\nb\\n' | uniq -c", "      2 a\n      1 b\n");
+    run_exact("printf 'a\\na\\nb\\n' | uniq -d", "a\n");
+    run_exact("printf 'a\\na\\nb\\n' | uniq -u", "b\n");
+    run_check("strings -n 3 /etc/version", "0.3.0");
+
+    /* 14. Help stays in sync with the dispatch table: every builtin has a
+     * synopsis, so `help <cmd>` can describe it. */
+    {
+        int n = 0, bad = 0;
+        for (int i = 0; shell_builtins[i].name; i++)
+        {
+            n++;
+            if (!shell_builtins[i].syn || !shell_builtins[i].name[0] ||
+                !shell_builtins[i].func)
+            {
+                printf("FAIL: builtin '%s' missing help/impl\n", shell_builtins[i].name);
+                bad = 1;
+            }
+        }
+        if (bad || n < 40)
+        {
+            printf("FAIL: builtin table incomplete (%d rows)\n", n);
+            assert(0);
+        }
+        printf("PASS: all %d builtins documented\n", n);
+    }
+
+    /* 15. VFS node budget discipline (VFS_MAX_NODES=32): the suite must
      * clean up its scratch dirs (rm -r /sortt etc.) so later tests keep
      * headroom. Baseline image + legitimate leftovers sit near ~23. */
     {

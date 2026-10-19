@@ -82,8 +82,18 @@ static int sh_stdin_len = 0;
 /* Platform output hooks */
 extern void shell_platform_write(const char *s, int len);
 
+/* noinline on clang only: GCC rejects `inline` + `noinline`.  The target
+ * build (clang) needs it so the output primitives are emitted once instead
+ * of inlined into hundreds of call sites — that inlining cost ~23 KiB of
+ * .text and the user image window is a hard 32 pages. */
+#ifdef __clang__
+#define SH_NOINLINE __attribute__((noinline))
+#else
+#define SH_NOINLINE
+#endif
+
 /* Output primitives */
-static inline void sh_putc(char c)
+static inline SH_NOINLINE void sh_putc(char c)
 {
     if (sh_out_active.mode == OUT_TTY)
     {
@@ -106,7 +116,7 @@ static inline void sh_putc(char c)
     }
 }
 
-static inline void sh_puts(const char *s)
+static inline SH_NOINLINE void sh_puts(const char *s)
 {
     if (!s)
         return;
@@ -159,6 +169,88 @@ static inline void sh_print_hex(unsigned long v, int width)
         unsigned d = (v >> (i * 4)) & 0xF;
         sh_putc(d < 10 ? (char)('0' + d) : (char)('a' + d - 10));
     }
+}
+
+/* --- Buffer-oriented number formatting (printf, sort -n, ...) -----------
+ * Render into a caller buffer and return the length. Kept separate from the
+ * sh_print_* family so a field can be measured before it is padded.
+ *
+ * noinline: these are called from several printf specifier arms; inlining
+ * each copy costs several KiB of .text and the user image window is a hard
+ * 32 pages. */
+static inline SH_NOINLINE int sh_fmt_ulong(char *buf, unsigned long v)
+{
+    char tmp[24];
+    int n = 0, i = 0;
+    if (v == 0)
+        tmp[n++] = '0';
+    while (v > 0 && n < 23)
+    {
+        tmp[n++] = (char)('0' + (v % 10));
+        v /= 10;
+    }
+    while (n > 0)
+        buf[i++] = tmp[--n];
+    buf[i] = '\0';
+    return i;
+}
+
+static inline SH_NOINLINE int sh_fmt_long(char *buf, long v)
+{
+    int i = 0;
+    unsigned long u;
+    if (v < 0)
+    {
+        buf[i++] = '-';
+        u = (unsigned long)(-(v + 1)) + 1ul;
+    }
+    else
+    {
+        u = (unsigned long)v;
+    }
+    return i + sh_fmt_ulong(buf + i, u);
+}
+
+static inline SH_NOINLINE int sh_fmt_hex(char *buf, unsigned long v, int upper)
+{
+    const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    char tmp[17];
+    int n = 0, i = 0;
+    if (v == 0)
+        tmp[n++] = '0';
+    while (v > 0 && n < 16)
+    {
+        tmp[n++] = digits[v & 0xFu];
+        v >>= 4;
+    }
+    while (n > 0)
+        buf[i++] = tmp[--n];
+    buf[i] = '\0';
+    return i;
+}
+
+/* Emit `s` (length `len`) in a field of `width`, honouring printf's '-'
+ * (left align) and '0' (zero pad) flags.  A leading sign stays left of the
+ * zero padding. */
+static inline SH_NOINLINE void sh_emit_field(const char *s, int len, int width, int left, int zero)
+{
+    int pad = width > len ? width - len : 0;
+    int sign = (len > 0 && (s[0] == '-' || s[0] == '+')) ? 1 : 0;
+    if (left)
+    {
+        for (int i = 0; i < len; i++)
+            sh_putc(s[i]);
+        for (int i = 0; i < pad; i++)
+            sh_putc(' ');
+        return;
+    }
+    if (sign)
+        sh_putc(s[0]);
+    char pc = zero ? '0' : ' ';
+    for (int i = 0; i < pad; i++)
+        sh_putc(pc);
+    for (int i = sign; i < len; i++)
+        sh_putc(s[i]);
 }
 
 static inline void sh_print_size(uint32_t bytes)
@@ -330,9 +422,33 @@ static inline const char *sh_getenv(const char *name)
         return "";
     if (vfs_strcmp(name, "?") == 0)
     {
-        static char sbuf[8];
-        sbuf[0] = '0' + (sh_last_status & 7);
-        sbuf[1] = '\0';
+        /* Full decimal exit status (not a single masked digit): callers
+         * rely on $? to see the real code, e.g. 127 for an unknown
+         * command. */
+        static char sbuf[16];
+        char tmp[12];
+        int k = 0, n = 0;
+        int v = sh_last_status;
+        unsigned int u;
+        if (v < 0)
+        {
+            sbuf[k++] = '-';
+            u = (unsigned int)(-(v + 1)) + 1u; /* avoid -INT_MIN overflow */
+        }
+        else
+        {
+            u = (unsigned int)v;
+        }
+        if (u == 0)
+            tmp[n++] = '0';
+        while (u > 0 && n < 11)
+        {
+            tmp[n++] = (char)('0' + (u % 10u));
+            u /= 10u;
+        }
+        while (n > 0)
+            sbuf[k++] = tmp[--n];
+        sbuf[k] = '\0';
         return sbuf;
     }
     if (vfs_strcmp(name, "$") == 0)
@@ -494,47 +610,83 @@ void shell_test_reset(void)
 static inline void sh_expand_vars(const char *in, char *out, int max_out)
 {
     int i = 0, j = 0;
+    int in_single = 0, in_double = 0;
     while (in[i] && j < max_out - 1)
     {
-        if (in[i] == '$')
+        char c = in[i];
+
+        if (in_single)
         {
+            out[j++] = in[i++];
+            if (c == '\'')
+                in_single = 0;
+            continue;
+        }
+        if (c == '\'')
+        {
+            if (!in_double)
+                in_single = 1; /* inside "..." a ' is literal */
+            out[j++] = in[i++];
+            continue;
+        }
+        if (c == '"')
+        {
+            in_double = !in_double;
+            out[j++] = in[i++];
+            continue;
+        }
+        if (c == '\\' && in[i + 1] && (in[i + 1] == '$' || in[i + 1] == '"' || in[i + 1] == '\'' ||
+                                       in[i + 1] == '\\'))
+        {
+            out[j++] = in[i + 1]; /* \$ -> literal $, etc. */
+            i += 2;
+            continue;
+        }
+        if (c != '$')
+        {
+            out[j++] = in[i++];
+            continue;
+        }
+
+        /* '$': expand (unquoted or inside "..."). */
+        i++;
+        char var_name[32];
+        int vi = 0;
+        int braced = 0;
+        if (in[i] == '{')
+        {
+            braced = 1;
             i++;
-            char var_name[32];
-            int vi = 0;
-            int braced = 0;
-            if (in[i] == '{')
-            {
-                braced = 1;
-                i++;
-            }
+        }
 
-            if (in[i] == '?' || in[i] == '$')
-            {
-                var_name[vi++] = in[i++];
-            }
-            else
-            {
-                while (in[i] &&
-                       ((in[i] >= 'a' && in[i] <= 'z') || (in[i] >= 'A' && in[i] <= 'Z') ||
-                        (in[i] >= '0' && in[i] <= '9') || in[i] == '_') &&
-                       vi < 31)
-                {
-                    var_name[vi++] = in[i++];
-                }
-            }
-            if (braced && in[i] == '}')
-                i++;
-            var_name[vi] = '\0';
-
-            const char *val = sh_getenv(var_name);
-            while (*val && j < max_out - 1)
-            {
-                out[j++] = *val++;
-            }
+        if (in[i] == '?' || in[i] == '$')
+        {
+            var_name[vi++] = in[i++];
         }
         else
         {
-            out[j++] = in[i++];
+            while (in[i] &&
+                   ((in[i] >= 'a' && in[i] <= 'z') || (in[i] >= 'A' && in[i] <= 'Z') ||
+                    (in[i] >= '0' && in[i] <= '9') || in[i] == '_') &&
+                   vi < 31)
+            {
+                var_name[vi++] = in[i++];
+            }
+        }
+        if (braced && in[i] == '}')
+            i++;
+        var_name[vi] = '\0';
+
+        if (vi == 0 && !braced)
+        {
+            out[j++] = '$'; /* lone '$' (incl. unsupported $(( ))) stays literal */
+            continue;
+        }
+
+        const char *val = sh_getenv(var_name);
+        while (*val && j < max_out - 1)
+        {
+            out[j++] = *val++;
         }
     }
     out[j] = '\0';
@@ -604,121 +756,67 @@ void shell_exec_line(const char *line);
  * Builtin Applet Handlers
  * ============================================================================ */
 
+/* ============================================================================
+ * Command table
+ *
+ * The table itself is defined near the bottom of this header.  It is declared
+ * (tentatively) here so `help` and `which` can describe and resolve every
+ * builtin from a single source of truth instead of a second hand-kept list.
+ * ========================================================================== */
+
+typedef struct
+{
+    const char *name;
+    int (*func)(int argc, char **argv);
+    const char *syn; /* one-line help ("[-n] <tx>  print text") */
+    int show;        /* 1 = list in `help`; 0 = alias, hidden from the list */
+} builtin_cmd_t;
+
+static const builtin_cmd_t shell_builtins[]; /* tentative: filled in below */
+
+static inline const builtin_cmd_t *sh_find_builtin(const char *name)
+{
+    for (int i = 0; shell_builtins[i].name; i++)
+    {
+        if (vfs_strcmp(shell_builtins[i].name, name) == 0)
+            return &shell_builtins[i];
+    }
+    return NULL;
+}
+
 static inline int cmd_help(int argc, char **argv)
 {
     if (argc > 1)
     {
-        const char *t = argv[1];
-        if (vfs_strcmp(t, "echo") == 0)
-        {
-            sh_puts("echo [-n] [-e] <text>: print text (+ newline unless -n)\n");
-        }
-        else if (vfs_strcmp(t, "cat") == 0)
-        {
-            sh_puts("cat [-n] <file>: print file contents\n");
-        }
-        else if (vfs_strcmp(t, "ls") == 0)
-        {
-            sh_puts("ls [-lart] [-A] [-h] [-R] [-d] [-1] [-F] [-p] [-S] [dir]: list files\n");
-        }
-        else if (vfs_strcmp(t, "write") == 0)
-        {
-            sh_puts("write <file> <text...>: create + overwrite file with text\n");
-        }
-        else if (vfs_strcmp(t, "rm") == 0)
-        {
-            sh_puts("rm [-f] [-r] <file>: delete own closed file\n");
-        }
-        else if (vfs_strcmp(t, "kill") == 0)
-        {
-            sh_puts("kill [-STOP|-CONT] <tid>: destroy (default), suspend, resume\n");
-        }
-        else if (vfs_strcmp(t, "nice") == 0)
-        {
-            sh_puts("nice <tid> <prio>: retarget priority 0-255 (0 highest)\n");
-        }
-        else if (vfs_strcmp(t, "console") == 0)
-        {
-            sh_puts("console: show serial/VGA routing (split vs mirror)\n");
-        }
-        else if (vfs_strcmp(t, "calc") == 0 || vfs_strcmp(t, "expr") == 0)
-        {
-            sh_puts("calc <expr>: evaluate integer arithmetic expression (+ - * / % & | ^ << >> ( "
-                    "))\n");
-        }
-        else if (vfs_strcmp(t, "base64") == 0)
-        {
-            sh_puts("base64 [-d] [string or file]: encode or decode base64 data\n");
-        }
-        else if (vfs_strcmp(t, "crc32") == 0)
-        {
-            sh_puts("crc32 <file or text>: compute IEEE 802.3 CRC-32 checksum\n");
-        }
-        else
+        const builtin_cmd_t *e = sh_find_builtin(argv[1]);
+        if (!e || !e->syn)
         {
             sh_puts("moonsh: no help for '");
-            sh_puts(t);
+            sh_puts(argv[1]);
             sh_puts("'\n");
+            return 0;
         }
+        sh_puts(argv[1]);
+        sh_putc(' ');
+        sh_puts(e->syn);
+        sh_putc('\n');
         return 0;
     }
 
     sh_puts("moonsh builtins:\n");
-    sh_puts("  help [cmd]      this list (busybox works too)\n");
-    sh_puts("  echo [-n] <tx>  print text\n");
-    sh_puts("  printf <fmt>    formatted print\n");
-    sh_puts("  pwd             print working directory\n");
-    sh_puts("  cd [dir]        change directory\n");
-    sh_puts("  ls [-l -a -h]   list files (VFS)\n");
-    sh_puts("  cat [-n] <file> print file contents\n");
-    sh_puts("  touch <file>    create or update file timestamp\n");
-    sh_puts("  write <f> <tx>  create + overwrite file with text\n");
-    sh_puts("  rm [-f -r] <f>  delete own closed file\n");
-    sh_puts("  cp <src> <dst>  copy file\n");
-    sh_puts("  mv <src> <dst>  move / rename file\n");
-    sh_puts("  mkdir [-p] <d>  create directory\n");
-    sh_puts("  rmdir <d>       remove empty directory\n");
-    sh_puts("  head [-n N]     print first N lines\n");
-    sh_puts("  tail [-n N]     print last N lines\n");
-    sh_puts("  wc [-l -w -c]   word, line, char count\n");
-    sh_puts("  grep [-i -n -v] search pattern in file or input\n");
-    sh_puts("  stat <file>     file status and metadata\n");
-    sh_puts("  find [path]     find files\n");
-    sh_puts("  tee [-a] <f>    replicate input to stdout & file\n");
-    sh_puts("  hex <text>      hexdump argument bytes (hd works too)\n");
-    sh_puts("  base64 [-d]     encode or decode Base64\n");
-    sh_puts("  crc32 <file>    compute CRC-32 checksum\n");
-    sh_puts("  calc <expr>     integer calculator (expr too)\n");
-    sh_puts("  sort [-r -n]    sort lines\n");
-    sh_puts("  uniq [-c -d]    report or omit repeated lines\n");
-    sh_puts("  strings <file>  print printable strings\n");
-    sh_puts("  seq [s] [i] e   print sequence of numbers\n");
-    sh_puts("  yes [str]       output string repeatedly\n");
-    sh_puts("  rand [min max]  pseudo-random number generator\n");
-    sh_puts("  banner <text>   render 5x5 ASCII banner\n");
-    sh_puts("  test / [        test conditions (-z, -n, =, !=, -eq, -f, -d)\n");
-    sh_puts("  true / false    return 0 or 1\n");
-    sh_puts("  export / env    display or set environment variables\n");
-    sh_puts("  unset <var>     unset environment variable\n");
-    sh_puts("  source / .      execute shell script file\n");
-    sh_puts("  alias / unalias manage command aliases\n");
-    sh_puts("  which / type    identify command type\n");
-    sh_puts("  history         list recent commands (!! / !n repeat)\n");
-    sh_puts("  clear           clear screen (cls works too)\n");
-    sh_puts("  console         show serial/VGA routing\n");
-    sh_puts("  yield           yield the CPU (ecall test)\n");
-    sh_puts("  sleep <ticks>   wait N timer ticks\n");
-    sh_puts("  uptime          timer ticks since boot (ticks too)\n");
-    sh_puts("  date / time     system clock ticks\n");
-    sh_puts("  ver             OS version (version/uname too)\n");
-    sh_puts("  kbd             keyboard driver status\n");
-    sh_puts("  ps              threads + next pick (cooperative dispatch)\n");
-    sh_puts("  kill [-STOP]    destroy | suspend | resume tid\n");
-    sh_puts("  nice <tid> <p>  retarget priority 0-255 (0 highest)\n");
-    sh_puts("  mem             allocator + page-table usage (free too)\n");
-    sh_puts("  ipc             IPC subsystem table and status\n");
-    sh_puts("  dmesg           display kernel boot messages\n");
-    sh_puts("  poweroff        halt (reboot resets)\n");
+    for (int i = 0; shell_builtins[i].name; i++)
+    {
+        const builtin_cmd_t *e = &shell_builtins[i];
+        if (!e->show)
+            continue;
+        sh_puts("  ");
+        sh_puts(e->name);
+        int pad = 14 - (int)vfs_strlen(e->name);
+        while (pad-- > 0)
+            sh_putc(' ');
+        sh_puts(e->syn);
+        sh_putc('\n');
+    }
     return 0;
 }
 
@@ -779,6 +877,194 @@ static inline int cmd_echo(int argc, char **argv)
     }
     if (newline)
         sh_putc('\n');
+    return 0;
+}
+
+/* Parse a plain decimal or 0x-hex integer.  Deliberately not
+ * shell_eval_expr(): printf/strings call sites would otherwise each inline a
+ * copy of the expression parser and blow the 128 KiB user image window. */
+static inline SH_NOINLINE int sh_parse_int(const char *s, long *out)
+{
+    int i = 0, neg = 0;
+    unsigned long v = 0;
+    while (s[i] == ' ' || s[i] == '\t')
+        i++;
+    if (s[i] == '-' || s[i] == '+')
+    {
+        neg = (s[i] == '-');
+        i++;
+    }
+    if (s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X'))
+    {
+        i += 2;
+        if (!((s[i] >= '0' && s[i] <= '9') || ((s[i] | 0x20) >= 'a' && (s[i] | 0x20) <= 'f')))
+            return -1;
+        while ((s[i] >= '0' && s[i] <= '9') || ((s[i] | 0x20) >= 'a' && (s[i] | 0x20) <= 'f'))
+        {
+            int d = (s[i] <= '9') ? s[i] - '0' : ((s[i] | 0x20) - 'a' + 10);
+            v = v * 16u + (unsigned long)d;
+            i++;
+        }
+    }
+    else
+    {
+        if (s[i] < '0' || s[i] > '9')
+            return -1;
+        while (s[i] >= '0' && s[i] <= '9')
+        {
+            v = v * 10u + (unsigned long)(s[i] - '0');
+            i++;
+        }
+    }
+    *out = neg ? -(long)v : (long)v;
+    return 0;
+}
+
+/* Read one printf argument as an integer (0 when absent or malformed). */
+static inline long sh_printf_arg_int(int argc, char **argv, int *argi)
+{
+    long v = 0;
+    if (*argi < argc)
+    {
+        if (sh_parse_int(argv[*argi], &v) != 0)
+            v = 0;
+        (*argi)++;
+    }
+    return v;
+}
+
+/* printf <fmt> [args...]: %s %d %i %u %x %X %c %%, with '-'/'0' flags and
+ * a numeric field width, plus \n \t \r \e \\ escapes.  The format is re-run
+ * while arguments remain, matching POSIX printf. */
+static inline int cmd_printf(int argc, char **argv)
+{
+    if (argc < 2)
+        return 0;
+
+    const char *fmt = argv[1];
+    int argi = 2;
+
+    do
+    {
+        const char *f = fmt;
+        while (*f)
+        {
+            if (*f == '\\')
+            {
+                f++;
+                switch (*f)
+                {
+                case 'n':
+                    sh_putc('\n');
+                    break;
+                case 't':
+                    sh_putc('\t');
+                    break;
+                case 'r':
+                    sh_putc('\r');
+                    break;
+                case 'e':
+                    sh_putc('\x1b');
+                    break;
+                case '\\':
+                    sh_putc('\\');
+                    break;
+                case '\0':
+                    sh_putc('\\');
+                    f--;
+                    break;
+                default:
+                    sh_putc('\\');
+                    sh_putc(*f);
+                    break;
+                }
+                if (*f)
+                    f++;
+                continue;
+            }
+            if (*f != '%')
+            {
+                sh_putc(*f++);
+                continue;
+            }
+            f++; /* past '%' */
+            if (*f == '%')
+            {
+                sh_putc('%');
+                f++;
+                continue;
+            }
+
+            int left = 0, zero = 0;
+            while (*f == '-' || *f == '0')
+            {
+                if (*f == '-')
+                    left = 1;
+                else
+                    zero = 1;
+                f++;
+            }
+            int width = 0;
+            while (*f >= '0' && *f <= '9')
+            {
+                width = width * 10 + (*f - '0');
+                f++;
+            }
+
+            char num[24];
+            int len = 0;
+            char one[2] = {'\0', '\0'};
+            switch (*f)
+            {
+            case 's':
+            {
+                const char *sval = (argi < argc) ? argv[argi++] : "";
+                sh_emit_field(sval, (int)vfs_strlen(sval), width, left, 0);
+                break;
+            }
+            case 'd':
+            case 'i':
+                len = sh_fmt_long(num, sh_printf_arg_int(argc, argv, &argi));
+                sh_emit_field(num, len, width, left, zero);
+                break;
+            case 'u':
+                len = sh_fmt_ulong(num, (unsigned long)sh_printf_arg_int(argc, argv, &argi));
+                sh_emit_field(num, len, width, left, zero);
+                break;
+            case 'x':
+                len = sh_fmt_hex(num, (unsigned long)sh_printf_arg_int(argc, argv, &argi), 0);
+                sh_emit_field(num, len, width, left, zero);
+                break;
+            case 'X':
+                len = sh_fmt_hex(num, (unsigned long)sh_printf_arg_int(argc, argv, &argi), 1);
+                sh_emit_field(num, len, width, left, zero);
+                break;
+            case 'c':
+            {
+                int have = 0;
+                if (argi < argc)
+                {
+                    one[0] = argv[argi][0];
+                    have = (one[0] != '\0');
+                    argi++;
+                }
+                sh_emit_field(one, have ? 1 : 0, width, left, 0);
+                break;
+            }
+            case '\0':
+                sh_putc('%');
+                f--;
+                break;
+            default:
+                sh_putc('%');
+                sh_putc(*f);
+                break;
+            }
+            if (*f)
+                f++;
+        }
+    } while (argi < argc);
+
     return 0;
 }
 
@@ -1069,6 +1355,326 @@ static inline int cmd_calc(int argc, char **argv)
     return 0;
 }
 
+/* ============================================================================
+ * Line / byte filters (sort, uniq, strings)
+ *
+ * These read a named file or the pipe/stdin buffer.  The line table is static
+ * (it must outlive the sort loop); the /proc read buffer is a caller stack
+ * frame so the 32-page image window does not pay for it.
+ * ========================================================================== */
+#define SH_FILTER_MAX_LINES 64
+static const char *sh_filter_lines[SH_FILTER_MAX_LINES];
+static int sh_filter_lens[SH_FILTER_MAX_LINES];
+
+/* Resolve the filter input: a named file, else the pipe buffer.  Returns NULL
+ * if a named file is missing/unreadable; *out_len gets the byte length.
+ * `fbuf` is only used for synthesised /proc files; regular files are read in
+ * place from their VFS node, keeping this off the 4 KiB shell stack and out
+ * of .bss (the user image window is a hard 32 pages). */
+static inline SH_NOINLINE const char *sh_filter_input(int argc, char **argv, int start, char *fbuf,
+                                                      int fbuf_sz, int *out_len)
+{
+    *out_len = 0;
+    if (start >= argc)
+    {
+        *out_len = sh_stdin_data ? sh_stdin_len : 0;
+        return sh_stdin_data ? sh_stdin_data : "";
+    }
+    char resolved[VFS_PATH_MAX];
+    vfs_resolve_path(sh_cwd, argv[start], resolved, sizeof(resolved));
+    int idx = vfs_find(resolved);
+    if (idx < 0 || vfs_nodes[idx].is_dir)
+        return NULL;
+    int pidx = vfs_nodes[idx].parent_idx;
+    if (pidx >= 0 && vfs_strcmp(vfs_nodes[pidx].name, "proc") == 0)
+    {
+        int len = vfs_read_file(idx, fbuf, fbuf_sz);
+        if (len < 0)
+            return NULL;
+        *out_len = len;
+        return fbuf;
+    }
+    *out_len = (int)vfs_nodes[idx].size;
+    return vfs_nodes[idx].data;
+}
+
+/* Split `data` into lines (newline excluded) into the static table. */
+static inline SH_NOINLINE int sh_filter_split(const char *data, int len)
+{
+    int n = 0, i = 0;
+    while (i < len && n < SH_FILTER_MAX_LINES)
+    {
+        int s = i;
+        while (i < len && data[i] != '\n')
+            i++;
+        sh_filter_lines[n] = data + s;
+        sh_filter_lens[n] = i - s;
+        n++;
+        if (i < len)
+            i++; /* skip '\n' */
+    }
+    return n;
+}
+
+static inline SH_NOINLINE int sh_line_eq(const char *a, int alen, const char *b, int blen)
+{
+    if (alen != blen)
+        return 0;
+    for (int i = 0; i < alen; i++)
+        if (a[i] != b[i])
+            return 0;
+    return 1;
+}
+
+/* Leading integer, for sort -n (0 when the line has no number). */
+static inline SH_NOINLINE long sh_line_num(const char *s, int len)
+{
+    int i = 0;
+    while (i < len && (s[i] == ' ' || s[i] == '\t'))
+        i++;
+    int neg = 0;
+    if (i < len && (s[i] == '-' || s[i] == '+'))
+    {
+        neg = (s[i] == '-');
+        i++;
+    }
+    long v = 0;
+    while (i < len && s[i] >= '0' && s[i] <= '9')
+    {
+        v = v * 10 + (s[i] - '0');
+        i++;
+    }
+    return neg ? -v : v;
+}
+
+static inline SH_NOINLINE int sh_cmp_line(const char *a, int alen, const char *b, int blen, int numeric)
+{
+    if (numeric)
+    {
+        long va = sh_line_num(a, alen);
+        long vb = sh_line_num(b, blen);
+        if (va < vb)
+            return -1;
+        if (va > vb)
+            return 1;
+        return 0;
+    }
+    int n = alen < blen ? alen : blen;
+    for (int i = 0; i < n; i++)
+    {
+        unsigned char ca = (unsigned char)a[i], cb = (unsigned char)b[i];
+        if (ca != cb)
+            return ca < cb ? -1 : 1;
+    }
+    if (alen == blen)
+        return 0;
+    return alen < blen ? -1 : 1;
+}
+
+static inline int cmd_sort(int argc, char **argv)
+{
+    int opt_r = 0, opt_n = 0, opt_u = 0;
+    int start = 1;
+    while (start < argc && argv[start][0] == '-' && argv[start][1])
+    {
+        if (vfs_strcmp(argv[start], "--") == 0)
+        {
+            start++;
+            break;
+        }
+        for (int k = 1; argv[start][k]; k++)
+        {
+            if (argv[start][k] == 'r')
+                opt_r = 1;
+            else if (argv[start][k] == 'n')
+                opt_n = 1;
+            else if (argv[start][k] == 'u')
+                opt_u = 1;
+            else
+            {
+                sh_puts("sort: invalid option -- '");
+                sh_putc(argv[start][k]);
+                sh_puts("'\nusage: sort [-rnu] [file]\n");
+                return 1;
+            }
+        }
+        start++;
+    }
+
+    int len = 0;
+    char pbuf[VFS_FILE_MAX];
+    const char *data = sh_filter_input(argc, argv, start, pbuf, sizeof(pbuf), &len);
+    if (!data)
+    {
+        sh_puts("sort: cannot read input\n");
+        return 1;
+    }
+
+    int n = sh_filter_split(data, len);
+
+    for (int i = 1; i < n; i++)
+    {
+        const char *kp = sh_filter_lines[i];
+        int kl = sh_filter_lens[i];
+        int j = i - 1;
+        while (j >= 0)
+        {
+            int c = sh_cmp_line(sh_filter_lines[j], sh_filter_lens[j], kp, kl, opt_n);
+            if (opt_r)
+                c = -c;
+            if (c <= 0)
+                break;
+            sh_filter_lines[j + 1] = sh_filter_lines[j];
+            sh_filter_lens[j + 1] = sh_filter_lens[j];
+            j--;
+        }
+        sh_filter_lines[j + 1] = kp;
+        sh_filter_lens[j + 1] = kl;
+    }
+
+    for (int i = 0; i < n; i++)
+    {
+        if (opt_u && i > 0 &&
+            sh_cmp_line(sh_filter_lines[i - 1], sh_filter_lens[i - 1], sh_filter_lines[i],
+                        sh_filter_lens[i], opt_n) == 0)
+            continue;
+        for (int k = 0; k < sh_filter_lens[i]; k++)
+            sh_putc(sh_filter_lines[i][k]);
+        sh_putc('\n');
+    }
+    return 0;
+}
+
+static inline int cmd_uniq(int argc, char **argv)
+{
+    int opt_c = 0, opt_d = 0, opt_u = 0;
+    int start = 1;
+    while (start < argc && argv[start][0] == '-' && argv[start][1])
+    {
+        if (vfs_strcmp(argv[start], "--") == 0)
+        {
+            start++;
+            break;
+        }
+        for (int k = 1; argv[start][k]; k++)
+        {
+            if (argv[start][k] == 'c')
+                opt_c = 1;
+            else if (argv[start][k] == 'd')
+                opt_d = 1;
+            else if (argv[start][k] == 'u')
+                opt_u = 1;
+            else
+            {
+                sh_puts("uniq: invalid option -- '");
+                sh_putc(argv[start][k]);
+                sh_puts("'\nusage: uniq [-cdu] [file]\n");
+                return 1;
+            }
+        }
+        start++;
+    }
+
+    int len = 0;
+    char pbuf[VFS_FILE_MAX];
+    const char *data = sh_filter_input(argc, argv, start, pbuf, sizeof(pbuf), &len);
+    if (!data)
+    {
+        sh_puts("uniq: cannot read input\n");
+        return 1;
+    }
+
+    int n = sh_filter_split(data, len);
+
+    int i = 0;
+    while (i < n)
+    {
+        int j = i + 1;
+        while (j < n && sh_line_eq(sh_filter_lines[i], sh_filter_lens[i], sh_filter_lines[j],
+                                   sh_filter_lens[j]))
+            j++;
+        int count = j - i;
+        int dup = count > 1;
+        int emit = (!opt_d && !opt_u) || (opt_d && dup) || (opt_u && !dup);
+        if (emit)
+        {
+            if (opt_c)
+            {
+                char b[24];
+                int l = sh_fmt_ulong(b, (unsigned long)count);
+                for (int pad = 7 - l; pad > 0; pad--)
+                    sh_putc(' ');
+                sh_puts(b);
+                sh_putc(' ');
+            }
+            for (int k = 0; k < sh_filter_lens[i]; k++)
+                sh_putc(sh_filter_lines[i][k]);
+            sh_putc('\n');
+        }
+        i = j;
+    }
+    return 0;
+}
+
+static inline int cmd_strings(int argc, char **argv)
+{
+    int minlen = 4;
+    int start = 1;
+    while (start < argc && argv[start][0] == '-')
+    {
+        if (vfs_strcmp(argv[start], "-n") == 0 && start + 1 < argc)
+        {
+            long v = 0;
+            if (sh_parse_int(argv[start + 1], &v) == 0 && v > 0)
+                minlen = (int)v;
+            start += 2;
+        }
+        else if (argv[start][1] == 'n' && argv[start][2])
+        {
+            long v = 0;
+            if (sh_parse_int(argv[start] + 2, &v) == 0 && v > 0)
+                minlen = (int)v;
+            start++;
+        }
+        else
+        {
+            break;
+        }
+    }
+
+    int len = 0;
+    char pbuf[VFS_FILE_MAX];
+    const char *data = sh_filter_input(argc, argv, start, pbuf, sizeof(pbuf), &len);
+    if (!data)
+    {
+        sh_puts("strings: cannot read input\n");
+        return 1;
+    }
+
+    int i = 0;
+    while (i < len)
+    {
+        int s = i;
+        while (i < len)
+        {
+            unsigned char c = (unsigned char)data[i];
+            if ((c >= 0x20 && c < 0x7f) || c == '\t')
+                i++;
+            else
+                break;
+        }
+        if (i - s >= minlen)
+        {
+            for (int k = s; k < i; k++)
+                sh_putc(data[k]);
+            sh_putc('\n');
+        }
+        if (i == s)
+            i++;
+    }
+    return 0;
+}
+
 static inline int cmd_seq(int argc, char **argv)
 {
     int64_t start = 1, step = 1, last = 1;
@@ -1229,6 +1835,20 @@ static inline int cmd_banner(int argc, char **argv)
         sh_putc('\n');
     }
     return 0;
+}
+
+static inline int cmd_true(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    return 0;
+}
+
+static inline int cmd_false(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    return 1;
 }
 
 static inline int cmd_test(int argc, char **argv)
@@ -1401,6 +2021,7 @@ static inline int cmd_which(int argc, char **argv)
 {
     if (argc < 2)
         return 1;
+    int rc = 0;
     for (int i = 1; i < argc; i++)
     {
         const char *a = sh_get_alias(argv[i]);
@@ -1412,10 +2033,17 @@ static inline int cmd_which(int argc, char **argv)
             sh_putc('\n');
             continue;
         }
+        if (sh_find_builtin(argv[i]))
+        {
+            sh_puts(argv[i]);
+            sh_puts(": shell builtin\n");
+            continue;
+        }
         sh_puts(argv[i]);
-        sh_puts(": shell builtin\n");
+        sh_puts(": not found\n");
+        rc = 1;
     }
-    return 0;
+    return rc;
 }
 
 static inline int cmd_source(int argc, char **argv)
@@ -1796,52 +2424,107 @@ static inline int cmd_exit(int argc, char **argv)
 
 /* ============================================================================
  * Command Dispatch Table
+ *
+ * Single source of truth for dispatch, `help`, and `which`.  `syn` is the
+ * one-line help printed by `help <cmd>`; rows with show == 0 are aliases of
+ * the preceding primary and are kept out of the `help` listing.
  * ============================================================================ */
 
-typedef struct
-{
-    const char *name;
-    int (*func)(int argc, char **argv);
-} builtin_cmd_t;
+#define SH_HELP_HELP "[cmd]  list builtins, or describe one (busybox too)"
+#define SH_HELP_ECHO "[-n] [-e] <text>  print text (+ newline unless -n)"
+#define SH_HELP_HEX "<text>|file  hexdump bytes"
+#define SH_HELP_CRC "<file>|text  compute IEEE CRC-32"
+#define SH_HELP_CALC "<expr>  integer arithmetic (+ - * / % & | ^ << >>)"
+#define SH_HELP_TEST "<cond>  test (-z -n = != -eq -f -d)"
+#define SH_HELP_EXPORT "[name=value]  show or set environment variables"
+#define SH_HELP_SOURCE "<file>  execute a shell script"
+#define SH_HELP_WHICH "<cmd>  identify a command (builtin / alias / not found)"
+#define SH_HELP_CLEAR "clear the screen (cls too)"
+#define SH_HELP_UPTIME "time since boot (ticks too)"
+#define SH_HELP_VER "OS version (uname too)"
+#define SH_HELP_MEM "allocator + page-table usage (free too)"
+#define SH_HELP_EXIT "[code]  leave the shell"
 
-static const builtin_cmd_t shell_builtins[] = {{"help", cmd_help},       {"?", cmd_help},
-                                               {"busybox", cmd_help},    {"echo", cmd_echo},
-                                               {"printf", cmd_echo},     {"pwd", cmd_pwd},
-                                               {"cd", cmd_cd},           {"ls", cmd_ls},
-                                               {"cat", cmd_cat},         {"touch", cmd_touch},
-                                               {"write", cmd_write},     {"rm", cmd_rm},
-                                               {"cp", cmd_cp},           {"mv", cmd_mv},
-                                               {"mkdir", cmd_mkdir},     {"rmdir", cmd_rmdir},
-                                               {"head", cmd_head},       {"tail", cmd_tail},
-                                               {"wc", cmd_wc},           {"grep", cmd_grep},
-                                               {"stat", cmd_stat},       {"find", cmd_find},
-                                               {"tee", cmd_tee},         {"hex", cmd_hex},
-                                               {"hd", cmd_hex},          {"hexdump", cmd_hex},
-                                               {"xxd", cmd_hex},         {"base64", cmd_base64},
-                                               {"crc32", cmd_crc32},     {"sum", cmd_crc32},
-                                               {"calc", cmd_calc},       {"expr", cmd_calc},
-                                               {"seq", cmd_seq},         {"yes", cmd_yes},
-                                               {"rand", cmd_rand},       {"banner", cmd_banner},
-                                               {"test", cmd_test},       {"[", cmd_test},
-                                               {"true", cmd_help},       {"false", cmd_help},
-                                               {"export", cmd_export},   {"env", cmd_export},
-                                               {"set", cmd_export},      {"unset", cmd_unset},
-                                               {"source", cmd_source},   {".", cmd_source},
-                                               {"alias", cmd_alias},     {"unalias", cmd_unalias},
-                                               {"which", cmd_which},     {"type", cmd_which},
-                                               {"history", cmd_history}, {"clear", cmd_clear},
-                                               {"cls", cmd_clear},       {"console", cmd_console},
-                                               {"yield", cmd_yield},     {"sleep", cmd_sleep},
-                                               {"uptime", cmd_uptime},   {"ticks", cmd_uptime},
-                                               {"date", cmd_uptime},     {"time", cmd_uptime},
-                                               {"ver", cmd_uname},       {"version", cmd_uname},
-                                               {"uname", cmd_uname},     {"kbd", cmd_kbd},
-                                               {"ps", cmd_ps},           {"kill", cmd_kill},
-                                               {"nice", cmd_nice},       {"mem", cmd_mem},
-                                               {"free", cmd_mem},        {"ipc", cmd_ipc},
-                                               {"dmesg", cmd_dmesg},     {"poweroff", cmd_poweroff},
-                                               {"reboot", cmd_reboot},   {"exit", cmd_exit},
-                                               {"quit", cmd_exit},       {NULL, NULL}};
+static const builtin_cmd_t shell_builtins[] = {
+    {"help", cmd_help, SH_HELP_HELP, 1},
+    {"?", cmd_help, SH_HELP_HELP, 0},
+    {"busybox", cmd_help, SH_HELP_HELP, 0},
+    {"echo", cmd_echo, SH_HELP_ECHO, 1},
+    {"printf", cmd_printf, "<fmt> [args...]  formatted print (%s %d %u %x %c %%)", 1},
+    {"pwd", cmd_pwd, "print working directory", 1},
+    {"cd", cmd_cd, "[dir]  change directory (no arg: /)", 1},
+    {"ls", cmd_ls, "[-lart] [-A] [-h] [-R] [-d] [-1] [-F] [-p] [-S] [dir]  list files", 1},
+    {"cat", cmd_cat, "[-n] <file>...  print file contents", 1},
+    {"touch", cmd_touch, "<file>...  create or update file", 1},
+    {"write", cmd_write, "<file> <text...>  create + overwrite file", 1},
+    {"rm", cmd_rm, "[-f] [-r] <file>  delete own closed file", 1},
+    {"cp", cmd_cp, "<src> <dst>  copy file", 1},
+    {"mv", cmd_mv, "<src> <dst>  move / rename file", 1},
+    {"mkdir", cmd_mkdir, "[-p] <dir>  create directory", 1},
+    {"rmdir", cmd_rmdir, "<dir>  remove empty directory", 1},
+    {"head", cmd_head, "[-n N]  print first N lines", 1},
+    {"tail", cmd_tail, "[-n N]  print last N lines", 1},
+    {"wc", cmd_wc, "[-l -w -c]  word, line, char count", 1},
+    {"grep", cmd_grep, "[-i -n -v] <pattern> [file]  search text", 1},
+    {"stat", cmd_stat, "<file>  file status and metadata", 1},
+    {"find", cmd_find, "[path]  find files", 1},
+    {"tee", cmd_tee, "[-a] <file>  replicate input to stdout & file", 1},
+    {"hex", cmd_hex, SH_HELP_HEX, 1},
+    {"hd", cmd_hex, SH_HELP_HEX, 0},
+    {"hexdump", cmd_hex, SH_HELP_HEX, 0},
+    {"xxd", cmd_hex, SH_HELP_HEX, 0},
+    {"base64", cmd_base64, "[-d] [string|file]  encode or decode Base64", 1},
+    {"crc32", cmd_crc32, SH_HELP_CRC, 1},
+    {"sum", cmd_crc32, SH_HELP_CRC, 0},
+    {"calc", cmd_calc, SH_HELP_CALC, 1},
+    {"expr", cmd_calc, SH_HELP_CALC, 0},
+    {"sort", cmd_sort, "[-r] [-n] [-u] [file]  sort lines", 1},
+    {"uniq", cmd_uniq, "[-c] [-d] [-u] [file]  filter adjacent duplicate lines", 1},
+    {"strings", cmd_strings, "[-n N] [file]  print printable strings (default 4)", 1},
+    {"seq", cmd_seq, "[first] [incr] last  print a sequence of numbers", 1},
+    {"yes", cmd_yes, "[str]  output a string repeatedly", 1},
+    {"rand", cmd_rand, "[min max]  pseudo-random number", 1},
+    {"banner", cmd_banner, "<text>  render a 5x5 ASCII banner", 1},
+    {"test", cmd_test, SH_HELP_TEST, 1},
+    {"[", cmd_test, SH_HELP_TEST, 0},
+    {"true", cmd_true, "return 0", 1},
+    {"false", cmd_false, "return 1", 1},
+    {"export", cmd_export, SH_HELP_EXPORT, 1},
+    {"env", cmd_export, SH_HELP_EXPORT, 0},
+    {"set", cmd_export, SH_HELP_EXPORT, 0},
+    {"unset", cmd_unset, "<var>  unset environment variable", 1},
+    {"source", cmd_source, SH_HELP_SOURCE, 1},
+    {".", cmd_source, SH_HELP_SOURCE, 0},
+    {"alias", cmd_alias, "[name=value]  define or list aliases", 1},
+    {"unalias", cmd_unalias, "<name>  remove an alias", 1},
+    {"which", cmd_which, SH_HELP_WHICH, 1},
+    {"type", cmd_which, SH_HELP_WHICH, 0},
+    {"history", cmd_history, "list recent commands (!! / !n repeat)", 1},
+    {"clear", cmd_clear, SH_HELP_CLEAR, 1},
+    {"cls", cmd_clear, SH_HELP_CLEAR, 0},
+    {"console", cmd_console, "show serial/VGA routing (split vs mirror)", 1},
+    {"yield", cmd_yield, "yield the CPU (ecall test)", 1},
+    {"sleep", cmd_sleep, "<ticks>  wait N 100ms timer ticks", 1},
+    {"uptime", cmd_uptime, SH_HELP_UPTIME, 1},
+    {"ticks", cmd_uptime, SH_HELP_UPTIME, 0},
+    {"date", cmd_uptime, SH_HELP_UPTIME, 0},
+    {"time", cmd_uptime, SH_HELP_UPTIME, 0},
+    {"ver", cmd_uname, SH_HELP_VER, 1},
+    {"version", cmd_uname, SH_HELP_VER, 0},
+    {"uname", cmd_uname, "[-a -s -r -m]  system information", 0},
+    {"kbd", cmd_kbd, "keyboard driver status", 1},
+    {"ps", cmd_ps, "threads + next pick (cooperative dispatch)", 1},
+    {"kill", cmd_kill, "[-STOP|-CONT] <tid>  destroy | suspend | resume", 1},
+    {"nice", cmd_nice, "<tid> <prio>  retarget priority 0-255 (0 highest)", 1},
+    {"mem", cmd_mem, SH_HELP_MEM, 1},
+    {"free", cmd_mem, SH_HELP_MEM, 0},
+    {"ipc", cmd_ipc, "IPC subsystem table and status", 1},
+    {"dmesg", cmd_dmesg, "display kernel boot messages", 1},
+    {"poweroff", cmd_poweroff, "halt the machine (SBI SRST)", 1},
+    {"reboot", cmd_reboot, "reset the machine (SBI SRST)", 1},
+    {"exit", cmd_exit, SH_HELP_EXIT, 1},
+    {"quit", cmd_exit, SH_HELP_EXIT, 0},
+    {NULL, NULL, NULL, 0}};
 
 /* Single command execution */
 static inline int shell_exec_single_cmd(char *cmd_line)
@@ -2005,9 +2688,11 @@ void shell_exec_line(const char *line)
 
     sh_history_add(line);
 
-    /* Variable expansion */
+    /* Variable expansion is deferred to each simple command (below) so that
+     * `export X=1; echo $X` and `cmd; echo $?` observe fresh values.  Work on
+     * a mutable copy of the raw line: quotes must survive the split scans. */
     char exp_line[SHELL_LINE_MAX];
-    sh_expand_vars(line, exp_line, sizeof(exp_line));
+    vfs_strcpy(exp_line, line, sizeof(exp_line));
 
     /* Split on semicolons ';' outside quotes */
     char *cmd_ptr = exp_line;
@@ -2109,7 +2794,9 @@ void shell_exec_line(const char *line)
                 sh_stdin_len = stage_in_len;
                 sh_stdin_pos = 0;
 
-                shell_exec_single_cmd(segs[si]);
+                char stage_exp[SHELL_LINE_MAX];
+                sh_expand_vars(segs[si], stage_exp, sizeof(stage_exp));
+                shell_exec_single_cmd(stage_exp);
 
                 if (!last)
                 {
@@ -2124,7 +2811,9 @@ void shell_exec_line(const char *line)
         }
         else
         {
-            shell_exec_single_cmd(cmd_ptr);
+            char stage_exp[SHELL_LINE_MAX];
+            sh_expand_vars(cmd_ptr, stage_exp, sizeof(stage_exp));
+            shell_exec_single_cmd(stage_exp);
         }
 
         cmd_ptr = semicolon;
