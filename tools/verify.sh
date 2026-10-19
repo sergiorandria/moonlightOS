@@ -374,7 +374,7 @@ if [ -f kernel/build/moonlight.elf ]; then
     # Wait for the boot to reach steady state or a bounded ceiling. Two
     # terminal events are proven before exiting:
     #   (1) the R1.1 cross-thread probe resolved — the kernel fault
-    #       ("[fault] tcb=1 ...") when isolation holds, or the userspace
+    #       ("[fault] tcb=7 ...") when isolation holds, or the userspace
     #       success marker when it does not; and
     #   (2) cryptblk's boot demo resolved, which runs AFTER that probe:
     #       "CRYPT: rw ok" on success, or "no runnable left" when the whole
@@ -385,8 +385,8 @@ if [ -f kernel/build/moonlight.elf ]; then
     # real headroom instead of flaking on an arbitrary ceiling.
     for _ in $(seq 1 60); do
       faulted=0
-      grep -qF "[fault] tcb=1 cause=" /tmp/v2_qemu.log 2>/dev/null && faulted=1
-      grep -qF "XREAD: tid=1 read tid=0 stack" /tmp/v2_qemu.log 2>/dev/null && faulted=1
+      grep -qF "[fault] tcb=7 cause=" /tmp/v2_qemu.log 2>/dev/null && faulted=1
+      grep -qF "XREAD: tid=7 read tid=0 stack" /tmp/v2_qemu.log 2>/dev/null && faulted=1
       settled=0
       grep -qF "CRYPT: rw ok" /tmp/v2_qemu.log 2>/dev/null && settled=1
       grep -qF "no runnable left" /tmp/v2_qemu.log 2>/dev/null && settled=1
@@ -494,14 +494,23 @@ if [ -f kernel/build/moonlight.elf ]; then
     # if it answered the boot ping. Cold and warm disks both reach it.
     echo "$V2LOG" | grep -qxF "CRYPT: rw ok" && echo "v2 smoke: cryptblk rw round-trip" || { echo "v2 smoke: FAIL (no cryptblk read/write round-trip)"; QEMU_FAIL=1; }
     echo "$V2LOG" | grep -qxF "[ipc] send tcb=1 -> 4" && echo "v2 smoke: shell->tty live IPC" || { echo "v2 smoke: FAIL (no live IPC)"; QEMU_FAIL=1; }
+    # Positive shell liveness: tid 1 reached its interactive prompt loop. The
+    # prompt text renders only to the GUI framebuffer, so the shell emits this
+    # serial line (userspace/sh/shell_tty.c). Before the R1.1 probe moved to
+    # the kernel scratch thread (tid 7) the shell parked at boot and this line
+    # never appeared.
+    echo "$V2LOG" | grep -qxF "SHELL: moonsh prompt up" && echo "v2 smoke: shell prompt live" || { echo "v2 smoke: FAIL (shell never reached its prompt)"; QEMU_FAIL=1; }
     # R1.1 private per-thread stacks. Three-way pin:
     #   (1) the boot check pins tid 0's window at the region base, so the
     #       probe target below is really another thread's stack (not
     #       unmapped-everywhere memory, which would fault vacuously);
-    #   (2) tid 1's cross-read of that VA MUST fault (kernel parks tid 1 and
-    #       logs "[fault] tcb=1 ...") — proof the hardware walk has no leaf;
+    #   (2) tid 7's cross-read of that VA MUST fault (the kernel retires tid 7,
+    #       the throwaway U-mode scratch thread that runs test_cap_thread, and
+    #       logs "[fault] tcb=7 ...") — proof the hardware walk has no leaf.
+    #       The probe is NOT tid 1 (the shell) so its trap cannot park the
+    #       shell before its prompt;
     #   (3) the userspace success marker MUST be absent — if it appears, tid 0's
-    #       stack was reachable from tid 1 and isolation regressed.
+    #       stack was reachable from tid 7 and isolation regressed.
     echo "$V2LOG" | grep -qxF "XREAD: tid=0 stack base ok" && echo "v2 smoke: R1.1 tid0 stack base" || { echo "v2 smoke: FAIL (tid0 stack not at region base; probe would be vacuous)"; QEMU_FAIL=1; }
     # The REAL authored layout must register cleanly (no overlap, no
     # out-of-region window): kernel/user.c registers all 11 tids and kboot.c
@@ -512,17 +521,17 @@ if [ -f kernel/build/moonlight.elf ]; then
       echo "v2 smoke: FAIL (ustack layout BAD marker present)"
       QEMU_FAIL=1
     fi
-    # tid 1's cross-read of tid 0's stack base MUST fault. Pin BOTH the tid-1
-    # fault AND its address (0x81000000), so an unrelated tid-1 fault cannot
+    # tid 7's cross-read of tid 0's stack base MUST fault. Pin BOTH the tid-7
+    # fault AND its address (0x81000000), so an unrelated tid-7 fault cannot
     # satisfy the pin.
-    if echo "$V2LOG" | grep -F "[fault] tcb=1 cause=" | grep -qF "addr=0000000081000000"; then
-      echo "v2 smoke: R1.1 cross-thread read faulted (tid1 @0x81000000)"
+    if echo "$V2LOG" | grep -F "[fault] tcb=7 cause=" | grep -qF "addr=0000000081000000"; then
+      echo "v2 smoke: R1.1 cross-thread read faulted (tid7 @0x81000000)"
     else
-      echo "v2 smoke: FAIL (no tid-1 fault at addr=0x81000000; per-thread stacks not enforced)"
+      echo "v2 smoke: FAIL (no tid-7 fault at addr=0x81000000; per-thread stacks not enforced)"
       QEMU_FAIL=1
     fi
-    if echo "$V2LOG" | grep -qxF "XREAD: tid=1 read tid=0 stack"; then
-      echo "v2 smoke: FAIL (tid1 read tid0 stack — per-thread stacks NOT isolated)"
+    if echo "$V2LOG" | grep -qxF "XREAD: tid=7 read tid=0 stack"; then
+      echo "v2 smoke: FAIL (tid7 read tid0 stack — per-thread stacks NOT isolated)"
       QEMU_FAIL=1
     else
       echo "v2 smoke: R1.1 cross-thread read absent"

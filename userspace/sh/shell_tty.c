@@ -174,28 +174,19 @@ static void shell_probe_services(void)
     }
 }
 
-/* R1.1 cross-thread stack probe. tid 1 reads UBASE_STACK, the VA the kernel
- * pins to tid 0's private stack base (kernel/linker.ld .ustack_anchor, checked
- * at boot by "XREAD: tid=0 stack base ok"). With a private l0_stack table per
- * thread, tid 1 has NO leaf for that VA, so this load traps and the kernel
- * parks tid 1 ("[fault] tcb=1 ..."). If the mapping ever regresses (tid 0's
- * stack reachable from tid 1), the load returns and the marker below prints;
- * tools/verify.sh pins that marker ABSENT (fail-closed inverse assertion).
+/* Direct UART line (V2_PUTC), bypassing the TTY/console service. The
+ * console renders only to the GUI framebuffer, so this is how the shell
+ * emits a gate-visible serial marker.
  *
- * Runs in shell_main AFTER shell_probe_services() (all LIVE markers) and after
- * the TTY open, so parking here can never erase a liveness marker. */
+ * R1.1 (private per-thread stacks) is NO LONGER probed from this thread:
+ * a cross-thread read traps and the kernel retires the offender, which
+ * would park the shell before its prompt. The probe now runs in the
+ * kernel's throwaway U-mode scratch thread (kernel/user.c test_cap_thread,
+ * tid 7), whose retirement is harmless. See tools/verify.sh for the pins. */
 static void shell_uart_puts(const char *s)
 {
     while (*s)
         moonlight_putc(*s++);
-}
-
-static void shell_probe_stack_isolation(void)
-{
-    volatile uint8_t *other_stack = (volatile uint8_t *)0x81000000UL;
-    uint8_t v = *other_stack; /* faults unless another thread's stack leaked in */
-    (void)v;
-    shell_uart_puts("XREAD: tid=1 read tid=0 stack\n");
 }
 
 /*
@@ -236,9 +227,12 @@ void shell_main(void)
     shell_platform_write("Type 'help' or 'busybox' for available commands\n", 48);
     shell_platform_write("\n", 1);
 
-    /* R1.1: prove, in QEMU, that this thread cannot read another thread's
-     * private stack (see shell_probe_stack_isolation). */
-    shell_probe_stack_isolation();
+    /* R1.1 proof that tid 1 survived boot and reached its interactive
+     * prompt. The prompt itself renders only to the GUI framebuffer, so
+     * emit one serial line for the gate. If the shell is parked again
+     * (e.g. a cross-thread probe moved back here), this line never prints
+     * and verify.sh's "SHELL: moonsh prompt up" pin fails. */
+    shell_uart_puts("SHELL: moonsh prompt up\n");
 
     /* Main shell loop */
     for (;;)

@@ -90,17 +90,6 @@ static void upark(void)
         u_ecall3(V2_YIELD, 0, 0, 0); /* unreachable: park never returns */
 }
 
-/* Terminate self: V2_PARK with a0==1 frees our slot (T_DEAD) for reuse
- * by SPAWN/FORK/QCREATE. Use ONLY at a thread's true end (demo done):
- * exiting drops schedulability, and the reusing spawn reclaims frames.
- * Failure branches below keep upark() (a failed demo parks loudly). */
-static void udie(void)
-{
-    u_ecall3(V2_PARK, 1, 0, 0);
-    for (;;)
-        u_ecall3(V2_YIELD, 0, 0, 0); /* unreachable: exit never returns */
-}
-
 static long usend(unsigned long ep, const uint64_t *p, unsigned long n)
 {
     return u_ecall3(V2_SEND, (long)ep, (long)p, (long)n);
@@ -592,9 +581,57 @@ __attribute__((section(".utext"), noinline)) void test_cap_thread(void)
     uputc('N');
     uputc('P');
     uputc('\n'); /* negative-passed */
-    /* Demo complete (CAP/OK/DU/NP all printed): exit so tid 7 becomes a
-     * reusable spawn slot instead of a parked squatter. */
-    udie();
+
+    /* ---- R1.1 cross-thread stack probe (the gate's QEMU proof) ----
+     * tid 7 reads UBASE_STACK, the VA the kernel pins to tid 0's private
+     * stack base (linker.ld .ustack_anchor, checked at boot by "XREAD:
+     * tid=0 stack base ok"). With a private l0_stack table per thread,
+     * tid 7 has NO leaf for that VA, so this load traps ("[fault] tcb=7
+     * ... addr=0x81000000") and the kernel retires tid 7 via the R1.5
+     * reclaim (equivalent to the udie() this replaces). If the mapping
+     * ever regresses (tid 0's stack reachable from tid 7), the load
+     * returns and the marker below prints; the gate pins it ABSENT
+     * (fail-closed inverse assertion).
+     *
+     * The probe lives HERE, not in moonsh (tid 1), so the inevitable trap
+     * retires this throwaway scratch thread instead of parking the shell
+     * before its prompt. The demo's own markers (CAP/OK/DU/NP) all printed
+     * above, so retirement cannot erase them. */
+    volatile uint8_t *other_stack = (volatile uint8_t *)0x81000000UL;
+    uint8_t v = *other_stack; /* faults unless another thread's stack leaked in */
+    (void)v;
+    uputc('X');
+    uputc('R');
+    uputc('E');
+    uputc('A');
+    uputc('D');
+    uputc(':');
+    uputc(' ');
+    uputc('t');
+    uputc('i');
+    uputc('d');
+    uputc('=');
+    uputc('7');
+    uputc(' ');
+    uputc('r');
+    uputc('e');
+    uputc('a');
+    uputc('d');
+    uputc(' ');
+    uputc('t');
+    uputc('i');
+    uputc('d');
+    uputc('=');
+    uputc('0');
+    uputc(' ');
+    uputc('s');
+    uputc('t');
+    uputc('a');
+    uputc('c');
+    uputc('k');
+    uputc('\n');
+    /* Reached ONLY on regression: park loudly rather than fall off. */
+    upark();
 }
 
 /* Private per-thread stacks (R1.1). ustack_a is the .ustack_anchor section

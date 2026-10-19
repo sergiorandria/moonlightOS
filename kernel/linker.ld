@@ -25,7 +25,8 @@ SECTIONS {
      * inside the single 2 MB region at UBASE_STACK (VPN[1] 8 of the user
      * half). ustack_a is anchored first so tid 0's window base is exactly
      * UBASE_STACK; the kernel asserts that at boot ("XREAD: tid=0 stack base
-     * ok") and the QEMU cross-thread probe reads UBASE_STACK from tid 1. */
+     * ok") and the QEMU cross-thread probe (kernel/user.c test_cap_thread,
+     * tid 7) reads UBASE_STACK. */
     . = UBASE_STACK;
     .ustack : { *(.ustack_anchor) *(.ustack) }
     _user_end = .;

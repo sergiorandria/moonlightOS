@@ -138,7 +138,8 @@ void pagetable_init(void)
         root_pt_t[t][0] = pte_table(l1_m);
         root_pt_t[t][2] = pte_table(l1_t[t]);
     }
-    /* R1.1 anti-vacuity: the QEMU cross-thread probe (tid 1, shell) reads
+    /* R1.1 anti-vacuity: the QEMU cross-thread probe (kernel/user.c
+     * test_cap_thread, tid 7) reads
      * UBASE_STACK, so that VA MUST be tid 0's stack base (the linker script
      * anchors ustack_a first at UBASE_STACK). The gate asserts this marker,
      * so a layout reorder fails the gate instead of silently turning the
