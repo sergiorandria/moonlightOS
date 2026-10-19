@@ -169,11 +169,7 @@ build/gui/compositor.o: gui/compositor.c gui/wm.h gui/compositor.h
 	@mkdir -p build/gui
 	$(CC) $(CFLAGS_DRV) -I gui -c gui/compositor.c -o $@
 
-# Host-sim objects for unit tests (shell logic runs on the build machine).
-host-test-objs:
-	@echo "host tests compile shell.c directly (see tests/test_shell.c)"
-
 clean:
 	rm -rf build
 
-.PHONY: all clean drivers libc host-test-objs stubs
+.PHONY: all clean drivers libc stubs

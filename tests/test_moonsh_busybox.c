@@ -95,6 +95,10 @@ int main(void)
     run_check("help printf", "formatted print");
     run_check("help sort", "sort lines");
     run_check("help reboot", "SBI SRST");
+    /* No strong power hook in the host sim: builtins must print the fallback
+     * rather than call through a NULL hook (moved from the retired test_shell.c). */
+    run_check("poweroff", "poweroff: no kernel power hook");
+    run_check("reboot", "reboot: no kernel power hook");
 
     /* 2. Math & Expressions */
     run_exact("calc 2 + 2", "4\n");

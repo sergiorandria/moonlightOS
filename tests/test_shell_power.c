@@ -4,10 +4,10 @@
  * The shipped moonsh.elf links userspace/sh/shell_power.c, which provides a
  * STRONG moonsh_system_reset() that issues the V2_POWER syscall (kernel SBI
  * SRST). shell_core.h's hook is weak, so the host-sim build normally leaves
- * it NULL and the builtins print fallback text (tests/test_shell.c pins that
- * path). Here we provide the strong hook, mirroring the shipping ELF, and
- * assert the builtins take the REAL branch with action 0 (poweroff) / 1
- * (reboot) - the exact value shell_power.c passes to moonlight_power().
+ * it NULL and the builtins print fallback text (tests/test_moonsh_busybox.c
+ * pins that path). Here we provide the strong hook, mirroring the shipping
+ * ELF, and assert the builtins take the REAL branch with action 0 (poweroff) /
+ * 1 (reboot) - the exact value shell_power.c passes to moonlight_power().
  *
  * Run: gcc -O2 -no-pie -o /tmp/test_shell_power tests/test_shell_power.c \
  *          && /tmp/test_shell_power

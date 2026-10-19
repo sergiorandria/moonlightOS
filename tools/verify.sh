@@ -7,11 +7,11 @@ LIBCINC="-I userspace/libc/include -I userspace/abi"
 # Shared include set for the seven shipping kernel/userspace suites added to
 # §1f (test_elf, test_frames, test_spawn_reuse, test_fork_resume, test_tcp,
 # test_ipc_integration, test_qube_destroy_auth, test_blk_hal,
-# test_console_gui_layout). The two shell
+# test_console_gui_layout). The three shell
 # suites keep their own per-suite flags: test_shell_readline takes
 # -I userspace/include because its included userspace/sh/shell_tty.c pulls in
 # services/ipc_helpers.h (without it the TU does not compile), and
-# test_moonsh_busybox takes no -I dirs.
+# test_moonsh_busybox / test_shell_feed take no -I dirs.
 SHIPINC="-I userspace/include -I kernel -I userspace/abi -I userspace/libc/include -I userspace/net"
 
 # --- Fail aggregation for host tests ----------------------------------------
@@ -124,6 +124,77 @@ else
     FAILED=$((FAILED + 1))
   fi
 fi
+# §1e3 — user image window. Every ELF linked at V2_U_END is copied into the
+# per-thread 32-page window (V2_VPN_SLOTS); one page over and the boot-time
+# loader parks the spawn with a bare "[spawn] shell ELF FAIL; parked". That
+# failure is invisible to the host tests and only shows up in §4, so check the
+# ELF program headers here where the message can name the offending segment.
+# The limits are parsed from the kernel headers, never hardcoded, so the gate
+# tracks caps.h/ipc.h instead of drifting from them.
+echo "[1e3] user image window (0x80800000-linked ELFs must fit V2_VPN_SLOTS pages)"
+if ! command -v llvm-readelf >/dev/null 2>&1; then
+  echo "SKIP: user image window (llvm-readelf absent)"
+elif ! compgen -G "userspace/build/*.elf" >/dev/null 2>&1; then
+  echo "SKIP: user image window (no userspace/build/*.elf; §1e did not run)"
+elif python3 - <<'USER_WINDOW_PY'
+import glob, re, subprocess, sys
+
+def kdefine(path, name):
+    m = re.search(r'^\s*#define\s+' + name + r'\s+(\S+)', open(path).read(), re.M)
+    if not m:
+        print(f"FAIL: user image window: {name} not found in {path} (fail closed)")
+        sys.exit(1)
+    return m.group(1)
+
+try:
+    slots = int(kdefine('kernel/caps.h', 'V2_VPN_SLOTS').rstrip('ULul'), 0)
+    base = int(kdefine('kernel/ipc.h', 'V2_U_END').rstrip('ULul'), 0)
+except ValueError:
+    print("FAIL: user image window: cannot parse V2_VPN_SLOTS / V2_U_END")
+    sys.exit(1)
+
+bad, checked = [], 0
+for path in sorted(glob.glob('userspace/build/*.elf')):
+    out = subprocess.run(['llvm-readelf', '-l', path],
+                         capture_output=True, text=True)
+    if out.returncode != 0:
+        print(f"FAIL: user image window: llvm-readelf failed on {path}")
+        sys.exit(1)
+    loads = []
+    for line in out.stdout.splitlines():
+        f = line.split()
+        if len(f) >= 6 and f[0] == 'LOAD':      # type off vaddr paddr filesz memsz
+            loads.append((int(f[2], 16), int(f[5], 16)))
+    # Only v2 user images live at V2_U_END; linux_demo.elf is linked at
+    # 0x81000000 with user.ld and is not loaded through this window.
+    if not loads or loads[0][0] != base:
+        continue
+    checked += 1
+    for vaddr, memsz in loads:
+        npages = (memsz + 4095) // 4096
+        vpn = (vaddr - base) >> 12
+        if vpn + npages > slots:
+            bad.append(f"{path}: LOAD at {vaddr:#x} memsz {memsz:#x} spans "
+                       f"vpns {vpn}..{vpn + npages - 1}, past {slots - 1} "
+                       f"({vpn + npages - slots} page(s) over)")
+
+if bad:
+    print(f"FAIL: user image window: image exceeds {slots} pages "
+          f"({slots * 4096 // 1024} KiB at {base:#x})")
+    for line in bad:
+        print("  " + line)
+    print("  This would fail at boot as \"[spawn] <name> ELF FAIL; parked\".")
+    print("  Shrink the image (de-inline cold paths, move .bss to a shared frame).")
+    sys.exit(1)
+
+print(f"PASS: user image window ({checked} ELFs fit {slots} pages = "
+      f"{slots * 4096 // 1024} KiB at {base:#x})")
+USER_WINDOW_PY
+then
+  :
+else
+  FAILED=$((FAILED + 1))
+fi
 echo "[1f] v2 kernel build + Stage-2/3 host tests"
 run_test test_v2ipc bash -c "clang -Wall -Wextra -Werror -o /tmp/test_v2ipc tests/test_v2ipc.c 2>&1 && /tmp/test_v2ipc"
 run_test test_v2caps bash -c "clang -Wall -Wextra -Werror -o /tmp/test_v2caps tests/test_v2caps.c 2>&1 && /tmp/test_v2caps"
@@ -153,14 +224,15 @@ run_test test_power_sbi bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_power_sb
 run_test test_shell_power bash -c "gcc -O2 -no-pie -o /tmp/test_shell_power tests/test_shell_power.c 2>&1 && /tmp/test_shell_power"
 run_test test_shell_programs bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_shell_programs tests/test_shell_programs.c 2>&1 && /tmp/test_shell_programs"
 # --- Shipping-suite coverage (Task 0.4) -------------------------------------
-# Nine real suites that were never gated. The two shell suites cover the
+# Nine real suites that were never gated. The three shell suites cover the
 # shipping engine: test_moonsh_busybox #includes userspace/sh/shell_core.h and
 # test_shell_readline #includes userspace/sh/shell_tty.c (which pulls
-# shell_core.h -> shell_vfs.h), replacing the retired dead-engine tests
-# test_shell/test_shell_vfs. The other seven cover kernel/user memory, ELF
-# loading, TCP, IPC and device paths.
+# shell_core.h -> shell_vfs.h), while test_shell_feed ports the sh_feed KATs
+# from the retired dead-engine tests test_shell/test_shell_vfs. The other seven
+# cover kernel/user memory, ELF loading, TCP, IPC and device paths.
 run_test test_shell_readline bash -c "gcc -O2 -I userspace/include -o /tmp/test_shell_readline tests/test_shell_readline.c 2>&1 && /tmp/test_shell_readline"
 run_test test_moonsh_busybox bash -c "gcc -O2 -no-pie -o /tmp/test_moonsh tests/test_moonsh_busybox.c 2>&1 && /tmp/test_moonsh"
+run_test test_shell_feed bash -c "gcc -O2 -no-pie -o /tmp/test_shell_feed tests/test_shell_feed.c 2>&1 && /tmp/test_shell_feed"
 run_test test_elf bash -c "gcc -O2 $SHIPINC -o /tmp/test_elf tests/test_elf.c 2>&1 && /tmp/test_elf"
 run_test test_frames bash -c "gcc -O2 $SHIPINC -o /tmp/test_frames tests/test_frames.c 2>&1 && /tmp/test_frames"
 # R1.6/K7: SPAWN slot reuse must reclaim cap-only frames (host-compiles the
