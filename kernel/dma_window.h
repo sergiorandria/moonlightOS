@@ -70,7 +70,7 @@
  * avail % qnum. A converted driver computes the SAME qnum from its own
  * QUEUE_NUM_MAX read and indexes its used ring with it. ---- */
 #define V2_DMA_PAGE 4096UL
-#define V2_DMA_DESC_MAX 16u /* upper bound: one queue, one outstanding chain */
+#define V2_DMA_DESC_MAX 16u  /* upper bound: one queue's descriptor table */
 #define V2_DMA_DESC_BYTES 16u /* sizeof(v2_dma_desc): vpn/off/len/dir */
 #define V2_DMA_WORDS_PER_DESC (V2_DMA_DESC_BYTES / 8u)
 #define V2_DMA_DESC_OFF 0u
@@ -160,13 +160,57 @@ static inline int v2_dma_frame_eligible(const v2_caps_t *caps, unsigned long tid
     return 0;
 }
 
-/* v2_dma_one_outstanding is TRUE (busy) until the device has consumed the
- * chain the kernel last published: the used index must catch up to the avail
- * index before the next submit. 16-bit wrap is irrelevant here because at
- * most one chain is ever outstanding. */
+/* v2_dma_busy is TRUE while the device has not consumed the chain the kernel
+ * last published: the used index must catch up to the avail index. A
+ * multi-descriptor chain is one logical request that owns the whole
+ * descriptor table, so it is still admitted only into an idle queue. */
 static inline int v2_dma_busy(uint16_t avail_idx, uint16_t used_idx)
 {
     return avail_idx != used_idx;
+}
+
+/* Chains the device has not consumed yet. 16-bit subtraction keeps this exact
+ * across the avail index's 65536 wrap. */
+static inline unsigned v2_dma_in_flight(uint16_t avail_idx, uint16_t used_idx)
+{
+    return (unsigned)(uint16_t)(avail_idx - used_idx);
+}
+
+/* Room to publish a chain of n descriptors given that at most qnum may be
+ * outstanding. */
+static inline int v2_dma_room(uint16_t avail_idx, uint16_t used_idx, unsigned qnum, unsigned n)
+{
+    return v2_dma_in_flight(avail_idx, used_idx) + n <= qnum;
+}
+
+/* v2_dma_plan: where a chain of n descriptors goes, and whether the queue can
+ * take it (R1.4 window). ONE-outstanding is not enough for a device that
+ * batches events: the input device pops one descriptor PER event and rolls the
+ * whole batch back unless every event has a buffer, so the driver must keep a
+ * POOL of chains outstanding. A single-descriptor chain therefore ROTATES
+ * through the table (slot = avail % qnum) and up to qnum may be outstanding;
+ * each is a device's own buffer, and the driver maps the completion's id back
+ * to it. A multi-descriptor chain (virtio-blk's header/data/status) is one
+ * logical request: it keeps the head of the table and needs an idle queue, so
+ * a second chain can never overwrite its slots. Returns 1 and sets *slot on
+ * success; 0 (fail closed) otherwise. bound: qnum <= V2_DMA_DESC_MAX. */
+static inline int v2_dma_plan(uint16_t avail_idx, uint16_t used_idx, unsigned qnum, unsigned n, unsigned *slot)
+{
+    if (qnum == 0 || qnum > (unsigned)V2_DMA_DESC_MAX || n == 0 || n > qnum)
+        return 0;
+    if (n == 1)
+    {
+        if (!v2_dma_room(avail_idx, used_idx, qnum, 1u))
+            return 0; /* queue full: fail closed */
+        if (slot)
+            *slot = (unsigned)((unsigned)avail_idx % qnum);
+        return 1;
+    }
+    if (v2_dma_busy(avail_idx, used_idx))
+        return 0; /* a chain is in flight: the table is not free */
+    if (slot)
+        *slot = 0u;
+    return 1;
 }
 
 /* dev_leaf_readonly_owner: per-owner read-only transport leaf (R-A). An owner

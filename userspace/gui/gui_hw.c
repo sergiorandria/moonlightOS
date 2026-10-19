@@ -614,6 +614,11 @@ static void gui_find_input(volatile uint32_t **m, volatile uint32_t **k)
 static void gui_handle_key(uint16_t code, uint32_t value)
 {
     int pressed = (value != 0); /* 2 is the Linux input repeat value */
+    /* Live-key marker: one line per key EVENT the device delivered. This is
+     * the only UART proof that the input path (virtio-input -> gui -> console
+     * -> tty -> shell) reached userspace; it stays silent until a key
+     * arrives, so a headless boot is unaffected (tools/verify.sh pins it). */
+    u_puts("GUI: KEY\n");
     update_modifiers(&kbd_mods, code, pressed);
 
     /* Build modifier flags for IPC message */

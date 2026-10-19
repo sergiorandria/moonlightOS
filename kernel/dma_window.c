@@ -230,6 +230,7 @@ long syscall_dma_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
     uint16_t used;
     unsigned long tr = 0;
     uint32_t qnum;
+    unsigned slot = 0;
     volatile uint32_t *regs;
     if (op != V2_INV_DMA_SUBMIT)
         return V2_ERR_INVALID;
@@ -269,15 +270,14 @@ long syscall_dma_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
     }
     else if (q->ring_vpn != ring_vpn)
         return V2_ERR_INVALID; /* one ring frame per (transport, queue) */
-    /* One outstanding per queue, fail closed: the device must have consumed
-     * the chain the kernel last published (its used index reaches the avail
-     * index) before a new one may be posted. */
-    if (q->published)
-    {
-        used = dma_rd16(rpa.used_pa + 2u);
-        if (v2_dma_busy(q->avail_idx, used))
-            return V2_ERR_INVALID;
-    }
+    /* Bounded in-flight chains, fail closed: a SINGLE-buffer chain (a device's
+     * own buffer) rotates through the descriptor table so a whole event batch
+     * can be armed at once - the input device pops one descriptor PER event
+     * and rolls the batch back unless every event has a buffer. A
+     * multi-descriptor chain is one logical request and needs an idle queue
+     * (v2_dma_plan). Either way, nothing is written unless the queue can take
+     * the chain. */
+    used = q->published ? dma_rd16(rpa.used_pa + 2u) : 0u;
     avail = q->published ? q->avail_idx : 0u;
     /* The kernel performs the one-time bring-up from its own records: the
      * owner's leaf is READ-ONLY and it never programs the device. Negotiation
@@ -303,15 +303,16 @@ long syscall_dma_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
         q->qready = 1;
     }
     qnum = q->qnum;
-    if ((unsigned long)a2 > (unsigned long)qnum)
-        return V2_ERR_INVALID; /* chain longer than the device queue: fail closed */
+    if (!v2_dma_plan(avail, used, (unsigned)qnum, (unsigned)a2, &slot))
+        return V2_ERR_INVALID; /* queue full / chain owns the table: fail closed */
     /* Descriptor chain + available entry, written into the caller's frame.
-     * The avail slot is taken modulo the REAL queue length, not DESC_MAX. */
+     * The avail RING slot advances one per chain, modulo the REAL queue length
+     * (not DESC_MAX); the entry names the chain's head descriptor. */
     for (i = 0; i < (unsigned long)a2; i++)
     { /* bound: V2_DMA_DESC_MAX */
-        dma_wr_desc(rpa.desc_pa + i * V2_DMA_DESC_BYTES, &ent[i]);
+        dma_wr_desc(rpa.desc_pa + ((unsigned long)slot + i) * V2_DMA_DESC_BYTES, &ent[i]);
     }
-    dma_wr16(rpa.avail_pa + 4u + (unsigned long)(avail % (uint16_t)qnum) * 2u, 0u); /* chain head id 0 */
+    dma_wr16(rpa.avail_pa + 4u + (unsigned long)(avail % (uint16_t)qnum) * 2u, (uint16_t)slot);
     asm volatile("fence iorw,iorw" ::: "memory");
     dma_wr16(rpa.avail_pa + 2u, (uint16_t)(avail + 1u));
     asm volatile("fence iorw,iorw" ::: "memory");

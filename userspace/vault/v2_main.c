@@ -346,12 +346,13 @@ static int vault_read_hw(uint8_t *hw)
     }
     if (!done)
         return 0;
-    /* Single-desc chain: the completion names descriptor 0 with the 32B
-     * device-write length; anything else is a short/foreign read — fail
-     * closed, no partial bytes out. The used ring is only rng_qnum entries
-     * long, so index it modulo rng_qnum (the value the kernel programmed for
-     * QUEUE_NUM). */
-    if (*(volatile uint32_t *)(used + 4u + (unsigned long)(rng_seen % (uint16_t)rng_qnum) * 8u) != 0u)
+    /* Single-desc chain: the kernel publishes each one in the next descriptor
+     * slot, so completion k names slot k % rng_qnum with the 32B device-write
+     * length; anything else is a short/foreign read — fail closed, no partial
+     * bytes out. The used ring is only rng_qnum entries long, so index it
+     * modulo rng_qnum (the value the kernel programmed for QUEUE_NUM). */
+    if (*(volatile uint32_t *)(used + 4u + (unsigned long)(rng_seen % (uint16_t)rng_qnum) * 8u) !=
+        (uint32_t)(rng_seen % (uint16_t)rng_qnum))
         return 0;
     if (*(volatile uint32_t *)(used + 8u + (unsigned long)(rng_seen % (uint16_t)rng_qnum) * 8u) != 32u)
         return 0;

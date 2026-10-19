@@ -251,6 +251,52 @@ static int test_one_outstanding(void)
     return 0;
 }
 
+/* A single-descriptor chain is a device's own buffer, and it ROTATES through
+ * the descriptor table so up to qnum may be outstanding at once: the input
+ * device needs a POOL of event buffers, because one host event batch (a key
+ * press AND its release) is a single SYN_REPORT carrying several events, and
+ * the device pops one descriptor per event and rolls the WHOLE batch back
+ * unless every event has a buffer (QEMU: virtio_input_queue_full). A
+ * multi-descriptor chain is one logical request (virtio-blk's header/data/
+ * status) and keeps the head of the table, so it still requires an idle
+ * queue - the behaviour every converted multi-descriptor driver already
+ * relies on. */
+static int test_chain_plan(void)
+{
+    unsigned slot = 99u;
+    /* First single-buffer chain takes slot 0; the next rotates to slot 1. */
+    CHECK(v2_dma_plan(0, 0, 16u, 1u, &slot) == 1);
+    CHECK(slot == 0u);
+    CHECK(v2_dma_plan(1, 0, 16u, 1u, &slot) == 1);
+    CHECK(slot == 1u);
+    /* The whole table can be filled (16 outstanding buffers). */
+    CHECK(v2_dma_plan(15, 0, 16u, 1u, &slot) == 1);
+    CHECK(slot == 15u);
+    /* Full queue: fail closed, no room for one more. */
+    CHECK(v2_dma_plan(16, 0, 16u, 1u, &slot) == 0);
+    /* One completion frees exactly one slot and the rotation wraps modulo the
+     * REAL queue length the kernel programmed. */
+    CHECK(v2_dma_plan(16, 1, 16u, 1u, &slot) == 1);
+    CHECK(slot == 0u);
+    /* A device that caps its queue below our bound (rng: 8) rotates on 8. */
+    CHECK(v2_dma_plan(8, 1, 8u, 1u, &slot) == 1);
+    CHECK(slot == 0u);
+    /* Multi-descriptor chains keep the head of the table... */
+    CHECK(v2_dma_plan(0, 0, 16u, 3u, &slot) == 1);
+    CHECK(slot == 0u);
+    /* ...and are refused while any chain is outstanding (busy), because a
+     * second chain would overwrite the first one's slots. */
+    CHECK(v2_dma_plan(1, 0, 16u, 3u, &slot) == 0);
+    CHECK(v2_dma_plan(3, 2, 16u, 2u, &slot) == 0);
+    /* Degenerate geometry fails closed. */
+    CHECK(v2_dma_plan(0, 0, 16u, 17u, &slot) == 0); /* chain longer than queue */
+    CHECK(v2_dma_plan(0, 0, 0u, 1u, &slot) == 0);   /* no queue */
+    CHECK(v2_dma_plan(0, 0, 16u, 0u, &slot) == 0);  /* empty chain */
+    CHECK(v2_dma_in_flight(3, 1) == 2u);
+    CHECK(v2_dma_in_flight(0, 1) == 0xffffu); /* 16-bit wrap stays exact */
+    return 0;
+}
+
 /* Per-owner read-only leaf capability (R-A): an owner whose driver no longer
  * programs its own queue maps its transport page(s) read-only. After Task
  * 1.11 that is cryptblk (1.5), vault (1.11) and gui (1.11, both input
@@ -419,6 +465,8 @@ int main(void)
     if (test_bad_args() != 0)
         return 1;
     if (test_one_outstanding() != 0)
+        return 1;
+    if (test_chain_plan() != 0)
         return 1;
     if (test_readonly_policy() != 0)
         return 1;

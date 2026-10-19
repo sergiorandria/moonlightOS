@@ -10,10 +10,13 @@
  * (dev_leaf_readonly_owner). It publishes one device-writable event buffer
  * per V2_INV_DMA_SUBMIT to the kernel, which validates the buffer, writes the
  * descriptor chain + available entry into the driver's OWN ring page and
- * programs the queue registers. The driver only polls its own used ring, and
- * because the window keeps one chain in flight at a time it re-arms the single
- * buffer after every completion (events that arrive meanwhile queue in the
- * device). No V2_INV_FRAME_PA: no caller-supplied address reaches a device.
+ * programs the queue registers. The driver only polls its own used ring. The
+ * window publishes a POOL of single-buffer chains (one descriptor slot each,
+ * rotating), so this driver arms qnum buffers up front and re-arms one per
+ * completion: the device pops one descriptor PER event and drops the whole
+ * SYN_REPORT batch unless every event in it has a buffer (a single key press
+ * is a press AND a release), which a single in-flight buffer could never
+ * satisfy. No V2_INV_FRAME_PA: no caller-supplied address reaches a device.
  */
 
 #include <stdint.h>
@@ -74,9 +77,13 @@ static inline void virtio_fence(void) {
 }
 
 /*
- * Publish exactly one device-writable event buffer through the kernel DMA
- * window. The buffer is (ring page vpn, VI_BUF_OFF, 8, FROM_DEV); the kernel
- * resolves it against our own mappings and writes the descriptor itself.
+ * Publish the next device-writable event buffer through the kernel DMA window.
+ * The buffer is (ring page vpn, VI_BUF_OFF + next_slot*8, 8, FROM_DEV); the
+ * kernel resolves it against our own mappings and writes it into the next free
+ * descriptor slot, which is the id it will complete with. Buffers are named in
+ * submission order, so slot k always holds events[k] and a completion's id
+ * indexes the event directly. next_slot only advances on acceptance, so it
+ * mirrors the kernel's avail index and cannot drift on a refused submit.
  * Returns 1 if the kernel accepted the submit, 0 otherwise.
  */
 int virtio_input_arm(virtio_input_ring_t *ring)
@@ -88,7 +95,7 @@ int virtio_input_arm(virtio_input_ring_t *ring)
         return 0;
 
     d[0].vpn = (uint32_t)ring->ring_vpn;
-    d[0].off = (uint32_t)VI_BUF_OFF; /* past V2_DMA_RING_RESERVED (1024) */
+    d[0].off = (uint32_t)(VI_BUF_OFF + (unsigned)ring->next_slot * sizeof(struct virtio_input_event));
     d[0].len = (uint32_t)sizeof(struct virtio_input_event);
     d[0].dir = V2_DMA_DIR_FROM_DEV;
 
@@ -96,14 +103,17 @@ int virtio_input_arm(virtio_input_ring_t *ring)
     rc = u_invoke((long)V2_INV_DMA_SUBMIT, (long)(uintptr_t)d, 1L,
                   (long)(ring->ring_vpn |
                          (ring->transport_vpn1 << V2_DMA_A3_VPN1_SHIFT)));
-    return rc == 0;
+    if (rc != 0)
+        return 0;
+    ring->next_slot = (uint16_t)((ring->next_slot + 1u) % ring->qnum);
+    return 1;
 }
 
 /*
  * Initialize one VirtIO input device: probe it, mirror the queue geometry the
- * kernel will program, and publish the first event buffer. The kernel does the
- * one-time transport bring-up (negotiation + queue setup) on that first
- * submit. Returns 1 on success, 0 on failure.
+ * kernel will program, and publish the whole event-buffer pool. The kernel
+ * does the one-time transport bring-up (negotiation + queue setup) on the
+ * first submit. Returns 1 on success, 0 on failure.
  */
 int virtio_input_init(virtio_input_ring_t *ring, volatile uint32_t *transport,
                       unsigned long transport_vpn1)
@@ -134,6 +144,7 @@ int virtio_input_init(virtio_input_ring_t *ring, volatile uint32_t *transport,
     ring->transport_vpn1 = transport_vpn1;
     ring->transport = transport;
     ring->last_used_idx = 0;
+    ring->next_slot = 0;
 
     /* Fresh ring page: the loader zeroes .bss, but be explicit so a re-init
      * cannot inherit a stale used index. */
@@ -146,7 +157,16 @@ int virtio_input_init(virtio_input_ring_t *ring, volatile uint32_t *transport,
         ring->used.ring[i].len = 0;
     }
 
-    return virtio_input_arm(ring);
+    /* Arm the WHOLE pool: the device pops one descriptor per event and drops
+     * the batch unless every event in it has a buffer (a key press is a press
+     * AND a release in one SYN_REPORT), so one buffer would lose every
+     * keystroke. qnum single-buffer chains fit exactly in a fresh queue, so a
+     * refusal here means the geometry is wrong: fail closed, never run short. */
+    for (i = 0; i < (unsigned int)ring->qnum; i++) { /* bound: VI_SLOTS */
+        if (!virtio_input_arm(ring))
+            return 0;
+    }
+    return 1;
 }
 
 /*

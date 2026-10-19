@@ -11,9 +11,10 @@
  * kernel DMA window; the kernel validates the buffer, writes the descriptor
  * chain + available entry into the driver's OWN ring page (in the kernel's
  * layout), programs the queue registers and kicks. The driver only polls its
- * own used ring. Because the window posts ONE outstanding chain at a time,
- * the driver keeps exactly one event buffer in flight and re-arms it after
- * every completion (input events that arrive meanwhile queue in the device). */
+ * own used ring. The window publishes a POOL of single-buffer chains (one
+ * descriptor slot each), so the driver keeps qnum event buffers armed at once
+ * and re-arms each as it completes: the device pops one descriptor PER event
+ * and drops a whole SYN_REPORT batch unless every event in it has a buffer. */
 
 #ifndef VIRTIO_INPUT_H
 #define VIRTIO_INPUT_H
@@ -207,9 +208,12 @@ typedef struct {
  * the descriptor chain + available entry into [0, 1024); the device writes
  * the used ring @512 and the buffers the driver names (events[0] @1024). The
  * driver-private tail (>= 1152) is never named to the kernel and never written
- * by the device, so it is safe in the same page. One event buffer is in
- * flight at a time (the window's one-outstanding-chain rule): the buffer we
- * name is events[0] at V2_DMA_RING_RESERVED (1024), past the ring metadata. */
+ * by the device, so it is safe in the same page. The driver keeps a POOL of
+ * event buffers armed - up to qnum - because the device pops one descriptor
+ * per event and rolls a whole SYN_REPORT batch back unless every event in it
+ * has a buffer (a single key press is a press AND a release). Buffer k lives
+ * at VI_BUF_OFF + k*8 and the kernel publishes it in the k-th descriptor slot,
+ * so a completion's descriptor id indexes the event directly. */
 #define VI_USED_OFF 512
 #define VI_BUF_OFF 1024
 #define VI_SLOTS 16 /* V2_DMA_DESC_MAX (kernel/dma_window.h) */
@@ -221,6 +225,7 @@ typedef struct {
     volatile struct virtio_input_event events[VI_SLOTS]; /* @1024, device-written */
     uint16_t last_used_idx;             /* driver-private tail (>= 1152) */
     uint16_t qnum;                      /* programmed queue length (min(16, NUM_MAX)) */
+    uint16_t next_slot;                 /* buffer/slot the next arm publishes */
     unsigned long ring_vpn;             /* this page's vpn (a3 low bits) */
     unsigned long transport_vpn1;       /* which transport (a3 high bits) */
     volatile uint32_t *transport;       /* the READ-ONLY transport page */
@@ -238,49 +243,55 @@ int virtio_input_recycle(virtio_input_ring_t *ring, uint16_t queue_size,
                          uint16_t desc_id);
 void virtio_input_ack(virtio_input_ring_t *ring);
 void virtio_input_notify(virtio_input_ring_t *ring);
-/* Publish exactly one device-writable event buffer through the DMA window.
- * Returns 1 if the kernel accepted the submit, 0 otherwise. */
+/* Publish the next device-writable event buffer through the DMA window (see
+ * next_slot). Returns 1 if the kernel accepted the submit, 0 otherwise. */
 int virtio_input_arm(virtio_input_ring_t *ring);
 
-/* Return 1 iff exactly one completion is pending and it is well formed: the
- * window keeps one chain in flight, so a gap of more than one, a foreign
- * descriptor id, or a short completion is corrupt state (fail closed). */
+/* Return the number of completions the device has posted but the driver has
+ * not consumed. The driver keeps a pool of chains in flight, so this may be up
+ * to qnum; more than qnum can never have been published (fail closed). */
 static inline int virtio_input_pending(virtio_input_ring_t *ring)
 {
     uint16_t pending;
-    uint16_t used_slot;
     if (!ring || ring->qnum == 0 || ring->qnum > VI_SLOTS)
         return -1;
     pending = (uint16_t)(ring->used.idx - ring->last_used_idx);
-    if (pending == 0)
-        return 0;
-    if (pending != 1)
+    if (pending > ring->qnum)
         return -1;
-    used_slot = (uint16_t)(ring->last_used_idx % ring->qnum);
-    if (ring->used.ring[used_slot].id != 0u ||
-        ring->used.ring[used_slot].len < sizeof(struct virtio_input_event))
-        return -1;
-    return 1;
+    return (int)pending;
 }
 
-/* Return 1 with the completed descriptor (always slot 0), 0 if empty, -1 on
- * corrupt state. */
+/* Return 1 with the next completed descriptor id, whose slot holds the event,
+ * 0 if nothing is pending, -1 on corrupt state. */
 static inline int virtio_input_next(virtio_input_ring_t *ring, uint16_t queue_size,
                                     uint16_t *desc_id)
 {
+    uint16_t used_slot;
     int s = virtio_input_pending(ring);
     (void)queue_size;
-    if (s == 1 && desc_id)
-        *desc_id = 0u;
-    return s;
+    if (s <= 0)
+        return s;
+    used_slot = (uint16_t)(ring->last_used_idx % ring->qnum);
+    /* A completion names the descriptor slot the kernel published the chain
+     * in, so only a slot below the real queue length was ever published. */
+    if (ring->used.ring[used_slot].id >= (uint32_t)ring->qnum ||
+        ring->used.ring[used_slot].len < sizeof(struct virtio_input_event))
+        return -1;
+    if (desc_id)
+        *desc_id = (uint16_t)ring->used.ring[used_slot].id;
+    return 1;
 }
 
 /* Consume the current completion (advance last_used_idx). Pure: the caller
  * re-arms with virtio_input_arm()/virtio_input_recycle(). */
 static inline int virtio_input_complete(virtio_input_ring_t *ring, uint16_t desc_id)
 {
-    if (!ring || desc_id != 0u || virtio_input_pending(ring) != 1)
+    uint16_t used_slot;
+    if (!ring || virtio_input_pending(ring) <= 0)
         return 0;
+    used_slot = (uint16_t)(ring->last_used_idx % ring->qnum);
+    if (ring->used.ring[used_slot].id != (uint32_t)desc_id)
+        return 0; /* not the completion the caller was handed: fail closed */
     ring->last_used_idx++;
     return 1;
 }

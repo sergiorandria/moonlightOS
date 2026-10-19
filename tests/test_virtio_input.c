@@ -4,8 +4,9 @@
  * the descriptor chain + available entry into the driver's ring page and the
  * driver only polls its own used ring. These tests pin the ring PAGE LAYOUT
  * (the kernel's offsets: used @512, buffers @1024) and the pure completion
- * model (exactly one well-formed completion pending at a time). The submit
- * itself (virtio_input_arm) is a syscall and is covered by the kernel's
+ * model (a POOL of armed buffers: up to qnum well-formed completions, each
+ * naming the descriptor slot its event landed in). The submit itself
+ * (virtio_input_arm) is a syscall and is covered by the kernel's
  * tests/test_dma_window.c.
  *
  * Run: gcc -Wall -Wextra -Werror -o /tmp/test_virtio_input \
@@ -75,6 +76,54 @@ static int test_completion(void)
     return 0;
 }
 
+/* The device needs a POOL of buffers, not one. One host event batch (a key
+ * press AND its release, or a pointer move) is a single SYN_REPORT carrying
+ * several events; virtio_input_send pops ONE descriptor per event and, if any
+ * pop finds no buffer, unpop()s the whole batch and reports queue-full, so a
+ * single in-flight buffer loses EVERY event (QEMU trace:
+ * virtio_input_queue_full). The driver therefore keeps up to qnum chains
+ * outstanding: each completion names the descriptor slot whose buffer holds
+ * the event (the rotation the kernel programs), and the driver consumes them
+ * in order. */
+static int test_pool(void)
+{
+    virtio_input_ring_t ring;
+    uint16_t id = 0xffffu;
+    memset(&ring, 0, sizeof(ring));
+    ring.qnum = 16;
+
+    /* One batch of three events -> three completions, ids 0,1,2 (the rotating
+     * descriptor slots the kernel hands out), consumed in order. */
+    complete_one(&ring, 0u, sizeof(struct virtio_input_event));
+    complete_one(&ring, 1u, sizeof(struct virtio_input_event));
+    complete_one(&ring, 2u, sizeof(struct virtio_input_event));
+    CHECK(virtio_input_pending(&ring) == 3);
+    CHECK(virtio_input_next(&ring, 16, &id) == 1);
+    CHECK(id == 0u);
+    CHECK(virtio_input_complete(&ring, id) == 1);
+    CHECK(virtio_input_next(&ring, 16, &id) == 1);
+    CHECK(id == 1u);
+    CHECK(virtio_input_complete(&ring, id) == 1);
+    CHECK(virtio_input_next(&ring, 16, &id) == 1);
+    CHECK(id == 2u);
+    CHECK(virtio_input_complete(&ring, id) == 1);
+    CHECK(ring.last_used_idx == 3);
+    CHECK(virtio_input_pending(&ring) == 0);
+    CHECK(virtio_input_next(&ring, 16, &id) == 0);
+
+    /* The ids are descriptor slots, so a re-armed pool wraps: the 17th
+     * completion lands in slot 16 % 16 == 0. */
+    memset(&ring, 0, sizeof(ring));
+    ring.qnum = 16;
+    ring.last_used_idx = 16;
+    ring.used.idx = 16;
+    complete_one(&ring, 0u, sizeof(struct virtio_input_event));
+    CHECK(virtio_input_pending(&ring) == 1);
+    CHECK(virtio_input_next(&ring, 16, &id) == 1);
+    CHECK(id == 0u);
+    return 0;
+}
+
 static int test_fail_closed(void)
 {
     virtio_input_ring_t ring;
@@ -84,9 +133,10 @@ static int test_fail_closed(void)
     /* Uninitialised ring (qnum 0) is rejected. */
     CHECK(virtio_input_pending(&ring) == -1);
 
-    /* A foreign descriptor id (only slot 0 is ever named) is corrupt. */
+    /* A descriptor id at or past the real queue length can never have been
+     * published by the kernel: corrupt. */
     ring.qnum = 16;
-    complete_one(&ring, 3u, sizeof(struct virtio_input_event));
+    complete_one(&ring, 16u, sizeof(struct virtio_input_event));
     CHECK(virtio_input_next(&ring, 16, &id) == -1);
     CHECK(virtio_input_complete(&ring, 0u) == 0);
 
@@ -96,11 +146,10 @@ static int test_fail_closed(void)
     complete_one(&ring, 0u, 4u);
     CHECK(virtio_input_next(&ring, 16, &id) == -1);
 
-    /* More than one completion without a re-arm is corrupt (the window keeps
-     * one chain in flight). */
+    /* The device cannot complete more chains than the queue holds. */
     memset(&ring, 0, sizeof(ring));
     ring.qnum = 16;
-    ring.used.idx = 2;
+    ring.used.idx = 17;
     CHECK(virtio_input_pending(&ring) == -1);
     return 0;
 }
@@ -110,6 +159,8 @@ int main(void)
     if (test_layout() != 0)
         return 1;
     if (test_completion() != 0)
+        return 1;
+    if (test_pool() != 0)
         return 1;
     if (test_fail_closed() != 0)
         return 1;

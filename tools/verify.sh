@@ -363,26 +363,33 @@ if [ -f kernel/build/moonlight.elf ]; then
     fi
     # S4c input devices: virtio-keyboard/mouse over MMIO. Attached even
     # headless (-nographic feeds them no keys, but the dev-18 transports
-    # enumerate so kernel discovery + the userspace probe run; live
-    # typing instead needs a windowed/VNC display, see run_qemu.sh).
+    # enumerate so kernel discovery + the userspace probe run). A monitor
+    # socket is opened too, so the smoke can DRIVE the keyboard with `sendkey`
+    # after boot and assert the whole input path delivered it (below): the
+    # virtio-input queues are live under -display none, so this needs no
+    # windowed/VNC display (see run_qemu.sh for the interactive path).
+    V2MON=/tmp/v2_qemu_mon.sock
+    rm -f "$V2MON"
     $QEMU -M virt -m 256M -nographic -bios default -kernel kernel/build/moonlight.elf \
       -device virtio-net-device,netdev=n0 -netdev user,id=n0 -device virtio-rng-device \
       -global virtio-mmio.force-legacy=off -drive file=$DISK,format=raw,if=none,id=hd0 \
       -device virtio-blk-device,drive=hd0 -device bochs-display -device virtio-keyboard-device \
-      -device virtio-mouse-device > /tmp/v2_qemu.log 2>&1 &
+      -device virtio-mouse-device -monitor unix:$V2MON,server,nowait > /tmp/v2_qemu.log 2>&1 &
     QPID=$!
-    # Wait for the boot to reach steady state or a bounded ceiling. Two
+    # Wait for the boot to reach steady state or a bounded ceiling. Three
     # terminal events are proven before exiting:
     #   (1) the R1.1 cross-thread probe resolved — the kernel fault
     #       ("[fault] tcb=7 ...") when isolation holds, or the userspace
-    #       success marker when it does not; and
+    #       success marker when it does not;
     #   (2) cryptblk's boot demo resolved, which runs AFTER that probe:
     #       "CRYPT: rw ok" on success, or "no runnable left" when the whole
     #       system idles out (cryptblk parked). Without (2) the kill below
-    #       races the demo and the "CRYPT: rw ok" pin could never pass.
-    # Polling an explicit pair of conditions (not a fixed sleep) exits as soon
-    # as both are met, so the common path stays fast while a loaded host gets
-    # real headroom instead of flaking on an arbitrary ceiling.
+    #       races the demo and the "CRYPT: rw ok" pin could never pass; and
+    #   (3) the shell reached its interactive prompt, so the live-key
+    #       injection below can never type into a half-booted system.
+    # Polling explicit conditions (not a fixed sleep) exits as soon as they
+    # are met, so the common path stays fast while a loaded host gets real
+    # headroom instead of flaking on an arbitrary ceiling.
     for _ in $(seq 1 60); do
       faulted=0
       grep -qF "[fault] tcb=7 cause=" /tmp/v2_qemu.log 2>/dev/null && faulted=1
@@ -390,10 +397,57 @@ if [ -f kernel/build/moonlight.elf ]; then
       settled=0
       grep -qF "CRYPT: rw ok" /tmp/v2_qemu.log 2>/dev/null && settled=1
       grep -qF "no runnable left" /tmp/v2_qemu.log 2>/dev/null && settled=1
-      if [ "$faulted" = 1 ] && [ "$settled" = 1 ]; then break; fi
+      shellup=0
+      grep -qF "SHELL: moonsh prompt up" /tmp/v2_qemu.log 2>/dev/null && shellup=1
+      if [ "$faulted" = 1 ] && [ "$settled" = 1 ] && [ "$shellup" = 1 ]; then break; fi
       if ! kill -0 $QPID 2>/dev/null; then break; fi
       sleep 0.5
     done
+    # Live-key pin (S4c): drive the virtio-keyboard exactly as a user would,
+    # through the QEMU monitor, and prove the WHOLE input path delivered it
+    # (virtio-input -> gui -> console -> tty -> shell). This is the only way to
+    # exercise the device under -nographic. It is the end-to-end assertion for
+    # the DMA window's chain publishing: the input device pops one descriptor
+    # per event and ROLLS A WHOLE SYN_REPORT BATCH BACK unless every event has
+    # a buffer, so a window that admits only one outstanding chain silently
+    # loses every keystroke here (no marker below). python3 already backs the
+    # §1g gates, so the pin is only skipped on a host that lacks it.
+    INPUT_INJECTED=0
+    if [ -S "$V2MON" ] && command -v python3 >/dev/null 2>&1; then
+      INPUT_INJECTED=1
+      python3 - "$V2MON" <<'PYEOF' >/dev/null 2>&1 || true
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(sys.argv[1])
+s.settimeout(0.5)
+def cmd(c):
+    s.sendall((c + "\n").encode())
+    out = b""
+    deadline = time.time() + 3
+    while time.time() < deadline:
+        try:
+            chunk = s.recv(65536)
+        except Exception:
+            if out:
+                break
+            continue
+        if not chunk:
+            break
+        out += chunk
+        if out.rstrip().endswith(b"(qemu)"):
+            break
+    return out
+cmd("")
+for k in ("h", "e", "l", "p", "ret"):
+    cmd("sendkey %s" % k)
+PYEOF
+      # Bounded wait for the shell to consume the injected "help\n" (the tty
+      # logs the reader it woke, with the line length).
+      for _ in $(seq 1 20); do
+        grep -qF "TTY: waking reader tid=1" /tmp/v2_qemu.log 2>/dev/null && break
+        sleep 0.3
+      done
+    fi
     kill -9 $QPID 2>/dev/null || true
     wait $QPID 2>/dev/null || true
     # Strip NULs and CR: the SBI/QEMU serial path emits CRLF, so an exact
@@ -453,6 +507,18 @@ if [ -f kernel/build/moonlight.elf ]; then
     echo "$V2LOG" | grep -qxF "GUI: framebuffer initialised" && echo "v2 smoke: fb init" || { echo "v2 smoke: FAIL (no fb init)"; QEMU_FAIL=1; }
     echo "$V2LOG" | grep -qxF "GUI: keyboard ready" && echo "v2 smoke: kbd ready" || { echo "v2 smoke: FAIL (no kbd ready)"; QEMU_FAIL=1; }
     echo "$V2LOG" | grep -qxF "GUI: mouse ready" && echo "v2 smoke: mouse ready" || { echo "v2 smoke: FAIL (no mouse ready)"; QEMU_FAIL=1; }
+    # S4c live-key END-TO-END pin: the injected keystrokes reached userspace
+    # (gui consumed a key EVENT and logged it) AND were consumed by the shell
+    # (the tty woke tid=1 for the typed line). Both markers are absent if the
+    # input device never accepted a buffer batch — the pre-fix window admitted
+    # only ONE outstanding chain, so the device rolled every SYN_REPORT batch
+    # back and the shell never saw a keystroke.
+    if [ "$INPUT_INJECTED" = 1 ]; then
+      echo "$V2LOG" | grep -qxF "GUI: KEY" && echo "v2 smoke: live key event (gui)" || { echo "v2 smoke: FAIL (no key event reached the gui)"; QEMU_FAIL=1; }
+      echo "$V2LOG" | grep -qF "TTY: waking reader tid=1" && echo "v2 smoke: typed line reached the shell" || { echo "v2 smoke: FAIL (typed line never reached the shell)"; QEMU_FAIL=1; }
+    else
+      echo "SKIP: live-key pin (no QEMU monitor socket or python3)"
+    fi
     # Retired: "SHELL: thread 1 starting" was a phantom gate (721f9c7) - repo-wide
     # history shows no C source ever printed it, so gating it failed forever.
     # Shell liveness is covered by "[spawn] shell ELF ok" + the live-IPC gate

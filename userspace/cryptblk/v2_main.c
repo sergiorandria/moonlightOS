@@ -532,9 +532,10 @@ static int blk_req512(crypt_state_t *st, uint64_t lba, int is_write)
     bits = u_wait();
     if ((bits & BLK_IRQ_BIT) == 0)
         return -1; /* completion unconfirmed: fail closed */
-    /* Single-desc-id discipline: every request chains from desc 0 and the
-     * avail ring is pre-zeroed, so every entry names desc 0; the used
-     * slot for this op is expect_used % 16. */
+    /* Multi-descriptor chain discipline: a request chain owns the descriptor
+     * table and starts at desc 0 (the window admits it only into an idle
+     * queue), so the used entry for this op names desc 0 and lands in slot
+     * expect_used % 16. */
     if (us->ring[st->expect_used % 16u].id != 0u)
         return -1;
     if (*status != 0)
