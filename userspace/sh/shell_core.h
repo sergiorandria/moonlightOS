@@ -1760,11 +1760,11 @@ static inline int cmd_poweroff(int argc, char **argv)
     {
         sh_puts("powering off...\n");
         moonsh_system_reset(0);
-        sh_puts("moonsh: reset request returned (finisher absent?)\n");
+        sh_puts("moonsh: kernel refused the reset request\n");
     }
     else
     {
-        sh_puts("poweroff: test-finisher mapping\n");
+        sh_puts("poweroff: no kernel power hook\n");
     }
     return 0;
 }
@@ -1777,11 +1777,11 @@ static inline int cmd_reboot(int argc, char **argv)
     {
         sh_puts("rebooting...\n");
         moonsh_system_reset(1);
-        sh_puts("moonsh: reset request returned (finisher absent?)\n");
+        sh_puts("moonsh: kernel refused the reset request\n");
     }
     else
     {
-        sh_puts("reboot: test-finisher mapping\n");
+        sh_puts("reboot: no kernel power hook\n");
     }
     return 0;
 }

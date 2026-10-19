@@ -146,6 +146,11 @@ run_test test_virtio_input bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_virti
 run_test test_driver_bounds bash -c "gcc -Wall -Wextra -Werror -I userspace/abi -o /tmp/test_driver_bounds tests/test_driver_bounds.c 2>&1 && /tmp/test_driver_bounds"
 run_test test_rng bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_rng tests/test_rng.c 2>&1 && /tmp/test_rng"
 run_test test_abi_sync bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_abi_sync tests/test_abi_sync.c 2>&1 && /tmp/test_abi_sync"
+# Machine lifecycle (V2_POWER -> SBI SRST): the pure action/encoding model the
+# kernel TU consumes (kernel/power.h), and the shell's routing of poweroff /
+# reboot to the kernel hook (userspace/sh/shell_power.c).
+run_test test_power_sbi bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_power_sbi tests/test_power_sbi.c 2>&1 && /tmp/test_power_sbi"
+run_test test_shell_power bash -c "gcc -O2 -no-pie -o /tmp/test_shell_power tests/test_shell_power.c 2>&1 && /tmp/test_shell_power"
 run_test test_shell_programs bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_shell_programs tests/test_shell_programs.c 2>&1 && /tmp/test_shell_programs"
 # --- Shipping-suite coverage (Task 0.4) -------------------------------------
 # Nine real suites that were never gated. The two shell suites cover the
@@ -413,6 +418,7 @@ if [ -f kernel/build/moonlight.elf ]; then
     # loses every keystroke here (no marker below). python3 already backs the
     # §1g gates, so the pin is only skipped on a host that lacks it.
     INPUT_INJECTED=0
+    POWER_EXITED=0
     if [ -S "$V2MON" ] && command -v python3 >/dev/null 2>&1; then
       INPUT_INJECTED=1
       python3 - "$V2MON" <<'PYEOF' >/dev/null 2>&1 || true
@@ -447,6 +453,51 @@ PYEOF
         grep -qF "TTY: waking reader tid=1" /tmp/v2_qemu.log 2>/dev/null && break
         sleep 0.3
       done
+      # Machine-lifecycle END-TO-END pin: type `poweroff` at the live prompt.
+      # The shell reaches the kernel's V2_POWER syscall, which logs "POWER:
+      # shutdown requested" and issues SBI SRST; OpenSBI's generic platform
+      # turns that into a finisher write, so QEMU shuts down and the process
+      # exits on its own (the kill below becomes a no-op). The LOG line alone
+      # is not proof - it prints BEFORE the ecall - so the exit itself is the
+      # assertion (POWER_EXITED below). Reboot shares this exact SRST path
+      # (differing only in the reset type pinned by test_power_sbi); it is not
+      # booted here because a reset would restart the guest in a loop without
+      # -no-reboot.
+      python3 - "$V2MON" <<'PYEOF' >/dev/null 2>&1 || true
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(sys.argv[1])
+s.settimeout(0.5)
+def cmd(c):
+    s.sendall((c + "\n").encode())
+    out = b""
+    deadline = time.time() + 3
+    while time.time() < deadline:
+        try:
+            chunk = s.recv(65536)
+        except Exception:
+            if out:
+                break
+            continue
+        if not chunk:
+            break
+        out += chunk
+        if out.rstrip().endswith(b"(qemu)"):
+            break
+    return out
+cmd("")
+for k in ("p", "o", "w", "e", "r", "o", "f", "f", "ret"):
+    cmd("sendkey %s" % k)
+PYEOF
+      for _ in $(seq 1 40); do
+        kill -0 $QPID 2>/dev/null || break
+        sleep 0.25
+      done
+      if kill -0 $QPID 2>/dev/null; then
+        echo "v2 smoke: FAIL (poweroff did not halt QEMU)"
+      else
+        POWER_EXITED=1
+      fi
     fi
     kill -9 $QPID 2>/dev/null || true
     wait $QPID 2>/dev/null || true
@@ -472,41 +523,41 @@ PYEOF
     #   "GUI: Bochs VGA found" <- "GUI: Bochs VGA found (dev=...)"
     # Every other marker below is a whole line (verified against the kernel
     # kputs/u_puts emitters), so -x is exact and cannot match a substring.
-    echo "$V2LOG" | grep -qF "satp Sv39 on" && echo "v2 smoke: satp on" || { echo "v2 smoke: FAIL (no satp)"; QEMU_FAIL=1; }
-    echo "$V2LOG" | grep -qF "entering U-mode" && echo "v2 smoke: U-mode entry" || { echo "v2 smoke: FAIL (no U entry)"; QEMU_FAIL=1; }
-    echo "$V2LOG" | grep -qxF "INPUT: kbd found" && echo "v2 smoke: input kbd" || { echo "v2 smoke: FAIL (no input kbd)"; QEMU_FAIL=1; }
-    echo "$V2LOG" | grep -qxF "INPUT: mouse found" && echo "v2 smoke: input mouse" || { echo "v2 smoke: FAIL (no input mouse)"; QEMU_FAIL=1; }
-    echo "$V2LOG" | grep -qxF "GUI: bochs 800x600x32" && echo "v2 smoke: bochs mode" || { echo "v2 smoke: FAIL (no bochs mode)"; QEMU_FAIL=1; }
+    grep -qF "satp Sv39 on" <<<"$V2LOG" && echo "v2 smoke: satp on" || { echo "v2 smoke: FAIL (no satp)"; QEMU_FAIL=1; }
+    grep -qF "entering U-mode" <<<"$V2LOG" && echo "v2 smoke: U-mode entry" || { echo "v2 smoke: FAIL (no U entry)"; QEMU_FAIL=1; }
+    grep -qxF "INPUT: kbd found" <<<"$V2LOG" && echo "v2 smoke: input kbd" || { echo "v2 smoke: FAIL (no input kbd)"; QEMU_FAIL=1; }
+    grep -qxF "INPUT: mouse found" <<<"$V2LOG" && echo "v2 smoke: input mouse" || { echo "v2 smoke: FAIL (no input mouse)"; QEMU_FAIL=1; }
+    grep -qxF "GUI: bochs 800x600x32" <<<"$V2LOG" && echo "v2 smoke: bochs mode" || { echo "v2 smoke: FAIL (no bochs mode)"; QEMU_FAIL=1; }
     # R1.2 per-device MMIO: vm_wire_device_leaves maps exactly one page per
     # owner and asserts the five discovered indices are pairwise distinct.
     # The positive marker must be present; the fail-closed ALIAS marker must
     # be absent (it appears when two owners would share a device page, and
     # the kernel then maps zero pages everywhere).
-    echo "$V2LOG" | grep -qxF "DEVMMIO: owner pages distinct" && echo "v2 smoke: R1.2 owner pages distinct" || { echo "v2 smoke: FAIL (no R1.2 distinct marker)"; QEMU_FAIL=1; }
-    if echo "$V2LOG" | grep -qxF "DEVMMIO: owner pages ALIAS"; then
+    grep -qxF "DEVMMIO: owner pages distinct" <<<"$V2LOG" && echo "v2 smoke: R1.2 owner pages distinct" || { echo "v2 smoke: FAIL (no R1.2 distinct marker)"; QEMU_FAIL=1; }
+    if grep -qxF "DEVMMIO: owner pages ALIAS" <<<"$V2LOG"; then
       echo "v2 smoke: FAIL (R1.2 owner pages ALIAS present — two owners share a device page)"
       QEMU_FAIL=1
     else
       echo "v2 smoke: R1.2 owner pages alias absent"
     fi
-    echo "$V2LOG" | grep -qxF "[spawn] mem_server ELF ok" && echo "v2 smoke: mem spawn" || { echo "v2 smoke: FAIL (no mem spawn)"; QEMU_FAIL=1; }
-    echo "$V2LOG" | grep -qxF "[spawn] shell ELF ok" && echo "v2 smoke: shell spawn" || { echo "v2 smoke: FAIL (no shell spawn)"; QEMU_FAIL=1; }
-    echo "$V2LOG" | grep -qxF "[spawn] console ELF ok" && echo "v2 smoke: console spawn" || { echo "v2 smoke: FAIL (no console spawn)"; QEMU_FAIL=1; }
-    echo "$V2LOG" | grep -qxF "[spawn] tty ELF ok" && echo "v2 smoke: tty spawn" || { echo "v2 smoke: FAIL (no tty spawn)"; QEMU_FAIL=1; }
-    echo "$V2LOG" | grep -qxF "[spawn] vault ELF ok" && echo "v2 smoke: vault spawn" || { echo "v2 smoke: FAIL (no vault spawn)"; QEMU_FAIL=1; }
-    echo "$V2LOG" | grep -qxF "[spawn] cryptblk ELF ok" && echo "v2 smoke: cryptblk spawn" || { echo "v2 smoke: FAIL (no cryptblk spawn)"; QEMU_FAIL=1; }
-    echo "$V2LOG" | grep -qxF "[spawn] gui ELF ok" && echo "v2 smoke: gui spawn" || { echo "v2 smoke: FAIL (no gui spawn)"; QEMU_FAIL=1; }
-    echo "$V2LOG" | grep -qxF "Services: mem+console+tty+vault+cryptblk+gui up" && echo "v2 smoke: services up" || { echo "v2 smoke: FAIL (no services up)"; QEMU_FAIL=1; }
-    echo "$V2LOG" | grep -qxF "MEM-SRV" && echo "v2 smoke: MEM-SRV userspace" || { echo "v2 smoke: FAIL (no MEM-SRV)"; QEMU_FAIL=1; }
-    echo "$V2LOG" | grep -qF "DU: vpn0 mirrored" && echo "v2 smoke: DU real-frame proof" || { echo "v2 smoke: FAIL (no DU)"; QEMU_FAIL=1; }
-    echo "$V2LOG" | grep -qxF "NP" && echo "v2 smoke: NP negative-passed" || { echo "v2 smoke: FAIL (no NP)"; QEMU_FAIL=1; }
+    grep -qxF "[spawn] mem_server ELF ok" <<<"$V2LOG" && echo "v2 smoke: mem spawn" || { echo "v2 smoke: FAIL (no mem spawn)"; QEMU_FAIL=1; }
+    grep -qxF "[spawn] shell ELF ok" <<<"$V2LOG" && echo "v2 smoke: shell spawn" || { echo "v2 smoke: FAIL (no shell spawn)"; QEMU_FAIL=1; }
+    grep -qxF "[spawn] console ELF ok" <<<"$V2LOG" && echo "v2 smoke: console spawn" || { echo "v2 smoke: FAIL (no console spawn)"; QEMU_FAIL=1; }
+    grep -qxF "[spawn] tty ELF ok" <<<"$V2LOG" && echo "v2 smoke: tty spawn" || { echo "v2 smoke: FAIL (no tty spawn)"; QEMU_FAIL=1; }
+    grep -qxF "[spawn] vault ELF ok" <<<"$V2LOG" && echo "v2 smoke: vault spawn" || { echo "v2 smoke: FAIL (no vault spawn)"; QEMU_FAIL=1; }
+    grep -qxF "[spawn] cryptblk ELF ok" <<<"$V2LOG" && echo "v2 smoke: cryptblk spawn" || { echo "v2 smoke: FAIL (no cryptblk spawn)"; QEMU_FAIL=1; }
+    grep -qxF "[spawn] gui ELF ok" <<<"$V2LOG" && echo "v2 smoke: gui spawn" || { echo "v2 smoke: FAIL (no gui spawn)"; QEMU_FAIL=1; }
+    grep -qxF "Services: mem+console+tty+vault+cryptblk+gui up" <<<"$V2LOG" && echo "v2 smoke: services up" || { echo "v2 smoke: FAIL (no services up)"; QEMU_FAIL=1; }
+    grep -qxF "MEM-SRV" <<<"$V2LOG" && echo "v2 smoke: MEM-SRV userspace" || { echo "v2 smoke: FAIL (no MEM-SRV)"; QEMU_FAIL=1; }
+    grep -qF "DU: vpn0 mirrored" <<<"$V2LOG" && echo "v2 smoke: DU real-frame proof" || { echo "v2 smoke: FAIL (no DU)"; QEMU_FAIL=1; }
+    grep -qxF "NP" <<<"$V2LOG" && echo "v2 smoke: NP negative-passed" || { echo "v2 smoke: FAIL (no NP)"; QEMU_FAIL=1; }
     # Retired: "[sched] exited 7" can no longer print (klog is silenced at
     # boot-complete and no production path exits thread 7). Gating it
     # would fail forever; the liveness gate below covers scheduler health.
-    echo "$V2LOG" | grep -qF "GUI: Bochs VGA found" && echo "v2 smoke: vga bind" || { echo "v2 smoke: FAIL (no vga bind)"; QEMU_FAIL=1; }
-    echo "$V2LOG" | grep -qxF "GUI: framebuffer initialised" && echo "v2 smoke: fb init" || { echo "v2 smoke: FAIL (no fb init)"; QEMU_FAIL=1; }
-    echo "$V2LOG" | grep -qxF "GUI: keyboard ready" && echo "v2 smoke: kbd ready" || { echo "v2 smoke: FAIL (no kbd ready)"; QEMU_FAIL=1; }
-    echo "$V2LOG" | grep -qxF "GUI: mouse ready" && echo "v2 smoke: mouse ready" || { echo "v2 smoke: FAIL (no mouse ready)"; QEMU_FAIL=1; }
+    grep -qF "GUI: Bochs VGA found" <<<"$V2LOG" && echo "v2 smoke: vga bind" || { echo "v2 smoke: FAIL (no vga bind)"; QEMU_FAIL=1; }
+    grep -qxF "GUI: framebuffer initialised" <<<"$V2LOG" && echo "v2 smoke: fb init" || { echo "v2 smoke: FAIL (no fb init)"; QEMU_FAIL=1; }
+    grep -qxF "GUI: keyboard ready" <<<"$V2LOG" && echo "v2 smoke: kbd ready" || { echo "v2 smoke: FAIL (no kbd ready)"; QEMU_FAIL=1; }
+    grep -qxF "GUI: mouse ready" <<<"$V2LOG" && echo "v2 smoke: mouse ready" || { echo "v2 smoke: FAIL (no mouse ready)"; QEMU_FAIL=1; }
     # S4c live-key END-TO-END pin: the injected keystrokes reached userspace
     # (gui consumed a key EVENT and logged it) AND were consumed by the shell
     # (the tty woke tid=1 for the typed line). Both markers are absent if the
@@ -514,8 +565,17 @@ PYEOF
     # only ONE outstanding chain, so the device rolled every SYN_REPORT batch
     # back and the shell never saw a keystroke.
     if [ "$INPUT_INJECTED" = 1 ]; then
-      echo "$V2LOG" | grep -qxF "GUI: KEY" && echo "v2 smoke: live key event (gui)" || { echo "v2 smoke: FAIL (no key event reached the gui)"; QEMU_FAIL=1; }
-      echo "$V2LOG" | grep -qF "TTY: waking reader tid=1" && echo "v2 smoke: typed line reached the shell" || { echo "v2 smoke: FAIL (typed line never reached the shell)"; QEMU_FAIL=1; }
+      grep -qxF "GUI: KEY" <<<"$V2LOG" && echo "v2 smoke: live key event (gui)" || { echo "v2 smoke: FAIL (no key event reached the gui)"; QEMU_FAIL=1; }
+      grep -qF "TTY: waking reader tid=1" <<<"$V2LOG" && echo "v2 smoke: typed line reached the shell" || { echo "v2 smoke: FAIL (typed line never reached the shell)"; QEMU_FAIL=1; }
+      # Machine lifecycle: the typed `poweroff` reached the kernel (V2_POWER)
+      # AND the machine actually halted (SBI SRST -> QEMU exit).
+      grep -qxF "POWER: shutdown requested" <<<"$V2LOG" && echo "v2 smoke: poweroff reached the kernel" || { echo "v2 smoke: FAIL (poweroff never reached the kernel)"; QEMU_FAIL=1; }
+      if [ "$POWER_EXITED" = 1 ]; then
+        echo "v2 smoke: poweroff halted the machine (SBI SRST)"
+      else
+        echo "v2 smoke: FAIL (machine still running after poweroff)"
+        QEMU_FAIL=1
+      fi
     else
       echo "SKIP: live-key pin (no QEMU monitor socket or python3)"
     fi
@@ -543,29 +603,29 @@ PYEOF
     #   crypt_get_seed before parking. The "CRYPT: rw ok" pin below closes that
     #   ordering hole — it can only print after a real read+write round-trip
     #   through the kernel DMA window following a successful seed handoff.
-    echo "$V2LOG" | grep -qxF "LIVE: tid=2 ok" && echo "v2 smoke: live mem_server" || { echo "v2 smoke: FAIL (mem_server not live)"; QEMU_FAIL=1; }
-    echo "$V2LOG" | grep -qxF "LIVE: tid=3 ok" && echo "v2 smoke: live console" || { echo "v2 smoke: FAIL (console not live)"; QEMU_FAIL=1; }
-    echo "$V2LOG" | grep -qxF "LIVE: tid=4 ok" && echo "v2 smoke: live tty" || { echo "v2 smoke: FAIL (tty not live)"; QEMU_FAIL=1; }
-    echo "$V2LOG" | grep -qxF "LIVE: tid=8 ok" && echo "v2 smoke: live vault" || { echo "v2 smoke: FAIL (vault not live)"; QEMU_FAIL=1; }
+    grep -qxF "LIVE: tid=2 ok" <<<"$V2LOG" && echo "v2 smoke: live mem_server" || { echo "v2 smoke: FAIL (mem_server not live)"; QEMU_FAIL=1; }
+    grep -qxF "LIVE: tid=3 ok" <<<"$V2LOG" && echo "v2 smoke: live console" || { echo "v2 smoke: FAIL (console not live)"; QEMU_FAIL=1; }
+    grep -qxF "LIVE: tid=4 ok" <<<"$V2LOG" && echo "v2 smoke: live tty" || { echo "v2 smoke: FAIL (tty not live)"; QEMU_FAIL=1; }
+    grep -qxF "LIVE: tid=8 ok" <<<"$V2LOG" && echo "v2 smoke: live vault" || { echo "v2 smoke: FAIL (vault not live)"; QEMU_FAIL=1; }
     # R1.9 / S10 fixed: cryptblk (9) is placed in qube 7 (vault in qube 6 — the
     # two qubes its seed handoff's equality checks require) and now reaches its
     # service loop, so this is a positive liveness assertion. The prober pings
     # 9 too and drains all five replies, so the marker is deterministic.
-    echo "$V2LOG" | grep -qxF "LIVE: tid=9 ok" && echo "v2 smoke: live cryptblk" || { echo "v2 smoke: FAIL (cryptblk not live — S10)"; QEMU_FAIL=1; }
+    grep -qxF "LIVE: tid=9 ok" <<<"$V2LOG" && echo "v2 smoke: live cryptblk" || { echo "v2 smoke: FAIL (cryptblk not live — S10)"; QEMU_FAIL=1; }
     # cryptblk functional pin (R1.4/R1.9): a completed volume read+write proves
     # the whole seam — vault seed handoff, then a descriptor chain submitted
     # through V2_INV_DMA_SUBMIT and drained from the kernel-owned used ring.
     # "CRYPT: rw ok" prints only on that success path, so a cryptblk that parks
     # (S10) OR that the kernel's window validator rejects (R1.4) fails here even
     # if it answered the boot ping. Cold and warm disks both reach it.
-    echo "$V2LOG" | grep -qxF "CRYPT: rw ok" && echo "v2 smoke: cryptblk rw round-trip" || { echo "v2 smoke: FAIL (no cryptblk read/write round-trip)"; QEMU_FAIL=1; }
-    echo "$V2LOG" | grep -qxF "[ipc] send tcb=1 -> 4" && echo "v2 smoke: shell->tty live IPC" || { echo "v2 smoke: FAIL (no live IPC)"; QEMU_FAIL=1; }
+    grep -qxF "CRYPT: rw ok" <<<"$V2LOG" && echo "v2 smoke: cryptblk rw round-trip" || { echo "v2 smoke: FAIL (no cryptblk read/write round-trip)"; QEMU_FAIL=1; }
+    grep -qxF "[ipc] send tcb=1 -> 4" <<<"$V2LOG" && echo "v2 smoke: shell->tty live IPC" || { echo "v2 smoke: FAIL (no live IPC)"; QEMU_FAIL=1; }
     # Positive shell liveness: tid 1 reached its interactive prompt loop. The
     # prompt text renders only to the GUI framebuffer, so the shell emits this
     # serial line (userspace/sh/shell_tty.c). Before the R1.1 probe moved to
     # the kernel scratch thread (tid 7) the shell parked at boot and this line
     # never appeared.
-    echo "$V2LOG" | grep -qxF "SHELL: moonsh prompt up" && echo "v2 smoke: shell prompt live" || { echo "v2 smoke: FAIL (shell never reached its prompt)"; QEMU_FAIL=1; }
+    grep -qxF "SHELL: moonsh prompt up" <<<"$V2LOG" && echo "v2 smoke: shell prompt live" || { echo "v2 smoke: FAIL (shell never reached its prompt)"; QEMU_FAIL=1; }
     # R1.1 private per-thread stacks. Three-way pin:
     #   (1) the boot check pins tid 0's window at the region base, so the
     #       probe target below is really another thread's stack (not
@@ -577,26 +637,26 @@ PYEOF
     #       shell before its prompt;
     #   (3) the userspace success marker MUST be absent — if it appears, tid 0's
     #       stack was reachable from tid 7 and isolation regressed.
-    echo "$V2LOG" | grep -qxF "XREAD: tid=0 stack base ok" && echo "v2 smoke: R1.1 tid0 stack base" || { echo "v2 smoke: FAIL (tid0 stack not at region base; probe would be vacuous)"; QEMU_FAIL=1; }
+    grep -qxF "XREAD: tid=0 stack base ok" <<<"$V2LOG" && echo "v2 smoke: R1.1 tid0 stack base" || { echo "v2 smoke: FAIL (tid0 stack not at region base; probe would be vacuous)"; QEMU_FAIL=1; }
     # The REAL authored layout must register cleanly (no overlap, no
     # out-of-region window): kernel/user.c registers all 11 tids and kboot.c
     # logs this whole line from the aggregate result, so the gate pins the
     # authored layout rather than only tid 0.
-    echo "$V2LOG" | grep -qxF "XREAD: ustack layout ok" && echo "v2 smoke: R1.1 layout registers clean" || { echo "v2 smoke: FAIL (ustack layout registration rejected: overlap/out-of-region)"; QEMU_FAIL=1; }
-    if echo "$V2LOG" | grep -qxF "XREAD: ustack layout BAD"; then
+    grep -qxF "XREAD: ustack layout ok" <<<"$V2LOG" && echo "v2 smoke: R1.1 layout registers clean" || { echo "v2 smoke: FAIL (ustack layout registration rejected: overlap/out-of-region)"; QEMU_FAIL=1; }
+    if grep -qxF "XREAD: ustack layout BAD" <<<"$V2LOG"; then
       echo "v2 smoke: FAIL (ustack layout BAD marker present)"
       QEMU_FAIL=1
     fi
     # tid 7's cross-read of tid 0's stack base MUST fault. Pin BOTH the tid-7
     # fault AND its address (0x81000000), so an unrelated tid-7 fault cannot
     # satisfy the pin.
-    if echo "$V2LOG" | grep -F "[fault] tcb=7 cause=" | grep -qF "addr=0000000081000000"; then
+    if grep -F "[fault] tcb=7 cause=" <<<"$V2LOG" | grep -F "addr=0000000081000000" >/dev/null; then
       echo "v2 smoke: R1.1 cross-thread read faulted (tid7 @0x81000000)"
     else
       echo "v2 smoke: FAIL (no tid-7 fault at addr=0x81000000; per-thread stacks not enforced)"
       QEMU_FAIL=1
     fi
-    if echo "$V2LOG" | grep -qxF "XREAD: tid=7 read tid=0 stack"; then
+    if grep -qxF "XREAD: tid=7 read tid=0 stack" <<<"$V2LOG"; then
       echo "v2 smoke: FAIL (tid7 read tid0 stack — per-thread stacks NOT isolated)"
       QEMU_FAIL=1
     else

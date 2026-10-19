@@ -169,6 +169,11 @@ void s_trap_handler(uint64_t cause, uctx_t *ctx)
             sys_wait();
             return;
         }
+        else if (sys == V2_POWER)
+        {
+            sys_power();
+            return;
+        }
         else if (sys == V2_INVOKE)
         {
             uint64_t op = threads[cur].regs[10]; /* a0 */

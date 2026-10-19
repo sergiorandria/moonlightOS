@@ -88,6 +88,13 @@ int moonlight_yield(void)
     return (int)raw_ecall(MOONLIGHT_SYS_YIELD, 0, 0, 0);
 }
 
+int moonlight_power(int do_reset)
+{
+    /* V2_POWER: 0 = poweroff, 1 = reboot. On success the machine halts and
+     * this never returns; a negative return means the kernel refused. */
+    return (int)raw_ecall(MOONLIGHT_SYS_POWER, (long)do_reset, 0, 0);
+}
+
 int moonlight_retype(uint32_t untyped_cptr, uint32_t type, size_t size, uint32_t dest_cptr)
 {
     /* V1 Untyped-retype has no V2 equivalent: PT_ALLOC mints a zeroed frame
@@ -162,6 +169,11 @@ int moonlight_asend(uint32_t ep_cptr, void *msg)
 int moonlight_yield(void)
 {
     return 0;
+}
+int moonlight_power(int do_reset)
+{
+    (void)do_reset;
+    return -1; /* host-sim: there is no machine to halt */
 }
 int moonlight_retype(uint32_t untyped_cptr, uint32_t type, size_t size, uint32_t dest_cptr)
 {

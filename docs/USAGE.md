@@ -125,11 +125,13 @@ the framebuffer). Interrupts are still polled (`kbd_poll` drains ≤32 events +
 table + next pick), `mem` (pool/colors/PT pages), `kill [-STOP|-CONT] <tid>`
 (destroy = SIGKILL-like teardown, or suspend/resume), `nice <tid> <prio>`
 (retarget 0-255, 0 highest; budgets rotate via `sched_consume`),
-`poweroff|reboot` (SiFive test-finisher at
-`0x100000`), `console` (serial/VGA routing). Kernel-backed
-extras (`kbd` status line, `poweroff`) are weak
-hooks (`moonsh_kbd_status`, `moonsh_system_reset`): the `userspace` moonsh.elf
-build runs without them and prints the fallback text instead.
+`poweroff|reboot` (the kernel's `V2_POWER` syscall issues the SBI System
+Reset Extension from S-mode; only the shell/init thread, tid 1, may call it),
+`console` (serial/VGA routing). The `poweroff`/`reboot` builtins route through
+the `moonsh_system_reset` hook, which `userspace/sh/shell_power.c` defines for
+moonsh.elf, so they really halt/reset the machine. The `kbd` status line is
+still a weak hook (`moonsh_kbd_status`) with no target definition, so `kbd`
+prints its stub.
 
 ## 11. Scheduler dispatch, ps, mem
 

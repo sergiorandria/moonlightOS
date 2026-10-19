@@ -22,6 +22,11 @@
  * bump + proof replay (S4b). */
 #define NTHREADS 11 /* bound for all thread loops (<= V2_CAP_THREADS) */
 
+/* The one thread permitted to request machine lifecycle (V2_POWER): the
+ * shell/moonsh (tid 1), the machine's init/application. Every other
+ * compartment is a service or driver; a driver bug must not halt the box. */
+#define V2_T_INIT 1
+
 typedef struct
 {
     uint64_t regs[32];
@@ -87,6 +92,7 @@ _Static_assert(V2_NEP <= NTHREADS, "every endpoint needs an owning thread slot")
 #define V2_WAIT 6   /* (): take pending bits (a0) or block; a0 = bits */
 #define V2_INVOKE 7
 #define V2_ASEND 8 /* (ep, u_ptr, len): copy IN, queue or hand off, never block; a0 = 0 / -ERR */
+#define V2_POWER 9 /* (action): machine lifecycle; 0 = shutdown, 1 = reset. Only V2_T_INIT may call. */
 #define V2_INV_MINT 1
 #define V2_INV_GRANT 2
 #define V2_INV_MAP 3
@@ -252,6 +258,7 @@ void sys_asend(void);
 void sys_recv(void);
 void sys_notify(void);
 void sys_wait(void);
+void sys_power(void); /* V2_POWER: machine lifecycle (SBI SRST), V2_T_INIT only */
 int syscall_cap_handles(uint64_t op);
 long syscall_cap_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3);
 int syscall_mem_handles(uint64_t op);

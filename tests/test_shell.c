@@ -72,8 +72,8 @@ int main(void) {
     check("echo -n hi", "hi");
     check("help echo", "echo [-n]");
     check("help frobnicate", "no help");
-    check("poweroff", "test-finisher");
-    check("reboot", "test-finisher");
+    check("poweroff", "no kernel power hook");
+    check("reboot", "no kernel power hook");
     check("kill 3", "TODO in this build");
     check("kill -STOP 3", "TODO in this build");
     check("kill -CONT 3", "TODO in this build");

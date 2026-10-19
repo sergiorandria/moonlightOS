@@ -45,6 +45,13 @@ typedef struct
 #define MOONLIGHT_SYS_WAIT 6
 #define MOONLIGHT_SYS_INVOKE 7
 #define MOONLIGHT_SYS_ASEND 8
+#define MOONLIGHT_SYS_POWER 9 /* (action): machine lifecycle; only the init thread may call */
+
+/* V2_POWER actions (a0), mirroring kernel/power.h. Pinned by
+ * tests/test_abi_sync.c. On success the machine halts and the ecall never
+ * returns; a negative return means the firmware refused. */
+#define MOONLIGHT_POWER_OFF 0
+#define MOONLIGHT_POWER_REBOOT 1
 /* V2 IPC transfers at most V2_MSG_MAX words (kernel/ipc.h, currently 4).
  * moonlight_send/recv move exactly MOONLIGHT_SEND_WORDS leading words of
  * msg->words (struct header fields label/length/caps/sender_tcb are NOT
@@ -68,6 +75,11 @@ int moonlight_asend(uint32_t ep_cptr, void *msg);
 int moonlight_yield(void);
 int moonlight_retype(uint32_t untyped_cptr, uint32_t type, size_t size, uint32_t dest_cptr);
 int moonlight_cnode_copy(uint32_t dst, uint32_t src, uint32_t rights);
+
+/* Machine lifecycle (V2_POWER). do_reset: 0 = poweroff, 1 = reboot (see
+ * MOONLIGHT_POWER_*). On success the machine halts and this never returns;
+ * a negative return means the kernel refused (bad action, or not V2_T_INIT). */
+int moonlight_power(int do_reset);
 
 /* Debug console (polled UART today, console server later).
  * moonlight_getc returns 0-255, or -1 when RX is empty (never blocks). */

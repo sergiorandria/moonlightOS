@@ -10,10 +10,11 @@
 #include <stdio.h>
 
 #include "../kernel/kernel.h"
+#include "../kernel/power.h"
 #include "../userspace/lib/moonlight.h"
 #include "../userspace/shell_exec.h"
 
-/* Syscall numbers (a7): all 8, no gaps for drift to hide in. */
+/* Syscall numbers (a7): all 9, no gaps for drift to hide in. */
 _Static_assert(MOONLIGHT_SYS_YIELD == V2_YIELD, "yield must be V2_YIELD (0)");
 _Static_assert(MOONLIGHT_SYS_PUTC == V2_PUTC, "putc must be V2_PUTC (1)");
 _Static_assert(MOONLIGHT_SYS_PARK == V2_PARK, "park must be V2_PARK (2)");
@@ -23,6 +24,12 @@ _Static_assert(MOONLIGHT_SYS_NOTIFY == V2_NOTIFY, "notify must be V2_NOTIFY (5)"
 _Static_assert(MOONLIGHT_SYS_WAIT == V2_WAIT, "wait must be V2_WAIT (6)");
 _Static_assert(MOONLIGHT_SYS_INVOKE == V2_INVOKE, "invoke must be V2_INVOKE (7)");
 _Static_assert(MOONLIGHT_SYS_ASEND == V2_ASEND, "asend must be V2_ASEND (8)");
+_Static_assert(MOONLIGHT_SYS_POWER == V2_POWER, "power must be V2_POWER (9)");
+
+/* V2_POWER action catalog: the shell's do_reset arg is the SBI reset type's
+ * action, so a drift here would halt the wrong way. */
+_Static_assert(MOONLIGHT_POWER_OFF == V2_POWER_OFF, "poweroff action must match kernel/power.h");
+_Static_assert(MOONLIGHT_POWER_REBOOT == V2_POWER_REBOOT, "reboot action must match kernel/power.h");
 
 /* INVOKE sub-ops (a0) exposed by the lib */
 _Static_assert(MOONLIGHT_INV_MINT == V2_INV_MINT, "mint op must match");

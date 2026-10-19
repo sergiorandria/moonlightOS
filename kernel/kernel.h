@@ -84,6 +84,7 @@ _Static_assert(offsetof(uctx_t, sepc) == 256, "trap.S assumes sepc at offset 256
 #define V2_WAIT 6   /* (): take pending bits or block; a0 = bits */
 #define V2_INVOKE 7
 #define V2_ASEND 8 /* (ep, u_ptr, len): copy IN, queue or hand off, never block */
+#define V2_POWER 9 /* (action): machine lifecycle; 0 = shutdown, 1 = reset. Only the init thread may call. */
 #define V2_INV_MINT 1
 #define V2_INV_GRANT 2
 #define V2_INV_MAP 3
