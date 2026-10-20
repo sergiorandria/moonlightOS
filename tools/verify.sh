@@ -395,6 +395,70 @@ else
 fi
 ISABELLE_STATUS="SKIP"
 CHERI_STATUS="SKIP"
+# §1h — sanitizer pass (plan 5.2). The banners in test_frames.c/test_elf.c
+# already claimed the gate built them with ASan/UBSan; it did not. Keep this
+# as a separate instrumented stage so a finding is labelled as such, and use
+# -fno-sanitize-recover=all so UBSan aborts instead of printing and carrying
+# on. -O1 keeps the instrumented builds and runs bounded (test_elf's mutation
+# fuzz is the slowest at ~5 s).
+echo "[1h] host tests under ASan+UBSan"
+SAN_FLAGS=(-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all)
+SAN_ELF_ARGS=""
+for san_elf in userspace/build/*.elf; do
+  [ -e "$san_elf" ] || continue
+  if [ "$san_elf" = "userspace/build/linux_demo.elf" ]; then continue; fi
+  SAN_ELF_ARGS="$SAN_ELF_ARGS $san_elf"
+done
+run_test test_frames_san bash -c "gcc ${SAN_FLAGS[*]} $SHIPINC -o /tmp/test_frames_san tests/test_frames.c 2>&1 && /tmp/test_frames_san"
+run_test test_elf_san bash -c "gcc ${SAN_FLAGS[*]} $SHIPINC -o /tmp/test_elf_san tests/test_elf.c 2>&1 && /tmp/test_elf_san$SAN_ELF_ARGS"
+run_test test_moonsh_busybox_san bash -c "gcc ${SAN_FLAGS[*]} -no-pie -o /tmp/test_moonsh_san tests/test_moonsh_busybox.c 2>&1 && /tmp/test_moonsh_san"
+run_test test_shell_feed_san bash -c "gcc ${SAN_FLAGS[*]} -no-pie -o /tmp/test_shell_feed_san tests/test_shell_feed.c 2>&1 && /tmp/test_shell_feed_san"
+run_test test_shell_readline_san bash -c "gcc ${SAN_FLAGS[*]} -I userspace/include -o /tmp/test_shell_readline_san tests/test_shell_readline.c 2>&1 && /tmp/test_shell_readline_san"
+run_test test_shell_power_san bash -c "gcc ${SAN_FLAGS[*]} -no-pie -o /tmp/test_shell_power_san tests/test_shell_power.c 2>&1 && /tmp/test_shell_power_san"
+run_test test_ipc_production_san bash -c "gcc ${SAN_FLAGS[*]} -o /tmp/test_ipc_production_san tests/test_ipc_production.c kernel/ipc_flow_control.c kernel/ipc_priority.c kernel/ipc_deadlock.c kernel/kernel_monitor.c 2>&1 && /tmp/test_ipc_production_san"
+run_test fuzz_ipc_syscalls_san bash -c "gcc ${SAN_FLAGS[*]} -O2 -o /tmp/fuzz_ipc_syscalls_san tests/fuzz_ipc_syscalls.c 2>&1 && /tmp/fuzz_ipc_syscalls_san"
+# §1i — clang static analysis (plan 5.2). Analyzes every SRC_C TU with the
+# kernel's own freestanding target/flags so the checker sees what the build
+# sees. The generated initrd_data.c blob is skipped (no logic). The analyzer
+# exits 0 even when it reports, so findings are detected from the diagnostics;
+# -o /dev/null avoids .plist litter in the repo root.
+echo "[1i] clang static analysis (kernel SRC_C)"
+if ! command -v clang >/dev/null 2>&1; then
+  echo "SKIP: clang static analysis (clang absent)"
+else
+  ANALYZE_FLAGS=(--target=riscv64-unknown-elf -march=rv64imac -mabi=lp64 -O2
+                 -ffreestanding -nostdlib -fno-builtin -mcmodel=medany -mno-relax
+                 -Wall -Wextra -I"$(clang --print-resource-dir)/include"
+                 -fno-stack-protector -Wno-int-to-pointer-cast
+                 -Wno-pointer-to-int-cast -fno-delete-null-pointer-checks
+                 -fwrapv -fno-strict-aliasing -fno-strict-overflow)
+  KSRC_C="$(sed -n 's/^SRC_C = //p' kernel/Makefile)"
+  if [ -z "$KSRC_C" ]; then
+    echo "FAIL: static analysis: SRC_C not found in kernel/Makefile (fail closed)"
+    FAILED=$((FAILED + 1))
+  else
+    analyze_bad=0
+    analyze_n=0
+    for kf in $KSRC_C; do
+      if [ "$kf" = "initrd_data.c" ]; then continue; fi
+      analyze_n=$((analyze_n + 1))
+      if ! analyze_out="$(clang --analyze -o /dev/null "${ANALYZE_FLAGS[@]}" \
+                            -I kernel -I userspace/abi "kernel/$kf" 2>&1)"; then
+        analyze_bad=1
+      fi
+      if printf '%s\n' "$analyze_out" | grep -qE '(warning|error):'; then
+        echo "FAIL: static analysis: kernel/$kf"
+        printf '%s\n' "$analyze_out" | grep -E '(warning|error):' | head -5 | sed 's/^/  /'
+        analyze_bad=1
+      fi
+    done
+    if [ "$analyze_bad" -eq 0 ]; then
+      echo "PASS: static analysis ($analyze_n kernel TUs, no findings)"
+    else
+      FAILED=$((FAILED + 1))
+    fi
+  fi
+fi
 echo "[2/4] Isabelle/HOL proofs (requires Isabelle2025-2 + l4v)"
 if command -v isabelle &>/dev/null; then
   if isabelle build -D kernel/isabelle -v; then

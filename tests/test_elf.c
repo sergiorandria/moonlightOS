@@ -1,8 +1,10 @@
 /* tests/test_elf.c - host test for the kernel ELF front end + loader
  * (kernel/elf.h v2_elf_plan, kernel/elf.c v2_elf_load).
  *
- * Build with sanitizers (see `make -C kernel hosttest` / tools/verify.sh):
- *   clang -fsanitize=address,undefined -fno-sanitize-recover=all ...
+ * Built with ASan/UBSan by tools/verify.sh §1h:
+ *   gcc -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all ...
+ * The same stage names every real userspace ELF on the command line, so
+ * "real ELFs loaded" is not zero.
  *
  * What it proves:
  *   - a well-formed image plans and loads; bytes, BSS zeroing, rights,

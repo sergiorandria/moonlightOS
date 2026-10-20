@@ -1,7 +1,7 @@
 /* tests/test_frames.c - host test for kernel/frames.h (pool + owners) and
  * the kernel-authority revoke in kernel/caps.h (v2_revoke_frame).
  *
- * Built with ASan/UBSan by tools/verify.sh. */
+ * Built with ASan/UBSan by tools/verify.sh §1h. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
