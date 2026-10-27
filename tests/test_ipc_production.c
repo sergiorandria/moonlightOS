@@ -313,6 +313,13 @@ static int test_kernel_monitor(void)
     CHECK(kernel_monitor_get_subsys_stats((kernel_subsys_t)99) == 0);
     CHECK(kernel_monitor_get_subsys_stats((kernel_subsys_t)-1) == 0);
 
+    /* K11: ids are enum-bounded. KERNEL_SUBSYS_MAX used to pass the old
+     * 16-entry capacity check, get recorded, and then make the summary
+     * read subsys_names[10] past the 10-name table (ASan sees it here). */
+    (void)kernel_monitor_op_start((kernel_subsys_t)KERNEL_SUBSYS_MAX);
+    kernel_monitor_print_summary();
+    CHECK(kernel_monitor_get_global_stats()->total_operations == 1);
+
     /* Global counters advance with the tick. */
     g = kernel_monitor_get_global_stats();
     t0 = g->uptime_ticks;

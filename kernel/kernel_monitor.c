@@ -85,7 +85,7 @@ void kernel_monitor_init(void) {
  * Operation Tracking
  * ============================================================================ */
 uint64_t kernel_monitor_op_start(kernel_subsys_t subsys) {
-    if (subsys < 0 || subsys >= KERNEL_MONITOR_MAX_SUBSYSTEMS) {
+    if (subsys < 0 || subsys >= KERNEL_SUBSYS_MAX) {
         return 0;
     }
     subsys_stats[subsys].ops_total++;
@@ -94,7 +94,7 @@ uint64_t kernel_monitor_op_start(kernel_subsys_t subsys) {
 }
 
 void kernel_monitor_op_end(kernel_subsys_t subsys, uint64_t start, int success) {
-    if (subsys < 0 || subsys >= KERNEL_MONITOR_MAX_SUBSYSTEMS) {
+    if (subsys < 0 || subsys >= KERNEL_SUBSYS_MAX) {
         return;
     }
 
@@ -118,14 +118,14 @@ void kernel_monitor_op_end(kernel_subsys_t subsys, uint64_t start, int success) 
 }
 
 void kernel_monitor_op_success(kernel_subsys_t subsys) {
-    if (subsys < 0 || subsys >= KERNEL_MONITOR_MAX_SUBSYSTEMS) {
+    if (subsys < 0 || subsys >= KERNEL_SUBSYS_MAX) {
         return;
     }
     subsys_stats[subsys].ops_success++;
 }
 
 void kernel_monitor_op_failure(kernel_subsys_t subsys, int error_type) {
-    if (subsys < 0 || subsys >= KERNEL_MONITOR_MAX_SUBSYSTEMS) {
+    if (subsys < 0 || subsys >= KERNEL_SUBSYS_MAX) {
         return;
     }
 
@@ -152,7 +152,7 @@ void kernel_monitor_op_failure(kernel_subsys_t subsys, int error_type) {
 }
 
 void kernel_monitor_bytes(kernel_subsys_t subsys, uint64_t bytes) {
-    if (subsys < 0 || subsys >= KERNEL_MONITOR_MAX_SUBSYSTEMS) {
+    if (subsys < 0 || subsys >= KERNEL_SUBSYS_MAX) {
         return;
     }
     subsys_stats[subsys].bytes_processed += bytes;
@@ -160,21 +160,21 @@ void kernel_monitor_bytes(kernel_subsys_t subsys, uint64_t bytes) {
 
 /* Device-specific metrics */
 void kernel_monitor_device_discovered(kernel_subsys_t subsys) {
-    if (subsys < 0 || subsys >= KERNEL_MONITOR_MAX_SUBSYSTEMS) {
+    if (subsys < 0 || subsys >= KERNEL_SUBSYS_MAX) {
         return;
     }
     subsys_stats[subsys].device.devices_discovered++;
 }
 
 void kernel_monitor_device_initialized(kernel_subsys_t subsys) {
-    if (subsys < 0 || subsys >= KERNEL_MONITOR_MAX_SUBSYSTEMS) {
+    if (subsys < 0 || subsys >= KERNEL_SUBSYS_MAX) {
         return;
     }
     subsys_stats[subsys].device.devices_initialized++;
 }
 
 void kernel_monitor_device_failed(kernel_subsys_t subsys) {
-    if (subsys < 0 || subsys >= KERNEL_MONITOR_MAX_SUBSYSTEMS) {
+    if (subsys < 0 || subsys >= KERNEL_SUBSYS_MAX) {
         return;
     }
     subsys_stats[subsys].device.devices_failed++;
@@ -184,7 +184,7 @@ void kernel_monitor_device_failed(kernel_subsys_t subsys) {
  * Statistics Access
  * ============================================================================ */
 const kernel_subsys_stats_t *kernel_monitor_get_subsys_stats(kernel_subsys_t subsys) {
-    if (subsys < 0 || subsys >= KERNEL_MONITOR_MAX_SUBSYSTEMS) {
+    if (subsys < 0 || subsys >= KERNEL_SUBSYS_MAX) {
         return NULL;
     }
     return &subsys_stats[subsys];
@@ -218,8 +218,12 @@ void kernel_monitor_print_summary(void) {
         "Device", "IRQ", "Memory", "Caps", "Sched",
         "ELF", "Qube", "Console", "PCI", "Virtio"
     };
+    /* K11: the report indexes this table by subsystem id, so the table and
+     * the enum must not drift apart (stats are enum-bounded above). */
+    _Static_assert(sizeof(subsys_names) / sizeof(subsys_names[0]) == KERNEL_SUBSYS_MAX,
+                   "subsys_names must cover exactly KERNEL_SUBSYS_MAX entries");
 
-    for (int i = 0; i < KERNEL_MONITOR_MAX_SUBSYSTEMS; i++) {
+    for (int i = 0; i < KERNEL_SUBSYS_MAX; i++) {
         if (subsys_stats[i].ops_total == 0) {
             continue;  /* Skip unused subsystems */
         }
