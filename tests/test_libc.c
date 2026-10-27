@@ -302,6 +302,34 @@ int main(void) {
                   0,
               "prec/null");
         CHECK(strcmp(b, "abc|(null)") == 0, "prec/null vals");
+        CHECK(snprintf(b, sizeof(b), "%.4d", 42) == 4 &&
+                  strcmp(b, "0042") == 0,
+              "integer precision");
+        CHECK(snprintf(b, sizeof(b), "[%.0d]", 0) == 2 &&
+                  strcmp(b, "[]") == 0,
+              "zero precision drops digits");
+        CHECK(snprintf(b, sizeof(b), "[%5.0d]", 0) == 7 &&
+                  strcmp(b, "[     ]") == 0,
+              "zero precision width");
+        CHECK(snprintf(b, sizeof(b), "%08.3d", 42) == 8 &&
+                  strcmp(b, "     042") == 0,
+              "precision disables zero pad");
+        CHECK(snprintf(b, sizeof(b), "%+05d", 42) == 5 &&
+                  strcmp(b, "+0042") == 0,
+              "sign zero pad");
+        CHECK(snprintf(b, sizeof(b), "#%#x %#X %#o %#x", 0x2au, 0x2au, 8u,
+                       0u) == 16 &&
+                  strcmp(b, "#0x2a 0X2A 010 0") == 0,
+              "alternate form");
+        CHECK(snprintf(b, sizeof(b), "%#08x", 0x2au) == 8 &&
+                  strcmp(b, "0x00002a") == 0,
+              "alternate zero pad");
+        CHECK(snprintf(b, sizeof(b), "%#8.4x", 0x2au) == 8 &&
+                  strcmp(b, "  0x002a") == 0,
+              "alternate width precision");
+        CHECK(snprintf(b, sizeof(b), "%.3x %#.3o %#.2o", 5u, 8u, 8u) == 11 &&
+                  strcmp(b, "005 010 010") == 0,
+              "hex/octal precision");
         {
             char small[4];
             int r = snprintf(small, sizeof(small), "abcdef");

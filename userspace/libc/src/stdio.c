@@ -34,8 +34,8 @@ static void __ml_emitn(__ML_OUT *o, const char *s, size_t n) {
 static size_t __ml_num(__ML_OUT *o, unsigned long long v, int base,
                        const char *digits, int width, int prec, int flags) {
     char tmp[64];
-    int n = 0, neg = 0, i, pad;
-    (void)prec;
+    int n = 0, neg = 0, i, pad, zeros, signlen, plen = 0;
+    unsigned long long orig = v;
     if ((flags & 32) && base == 10) {
         /* signed */
         if ((long long)v < 0) {
@@ -44,23 +44,43 @@ static size_t __ml_num(__ML_OUT *o, unsigned long long v, int base,
         }
     }
     if (v == 0) {
-        tmp[n++] = '0';
+        /* An explicit zero precision prints no digits for value 0. */
+        if (prec != 0) tmp[n++] = '0';
     } else {
         while (v > 0 && n < 63) {
             tmp[n++] = digits[v % (unsigned)base];
             v /= (unsigned)base;
         }
     }
-    pad = width - n - neg - ((flags & 8) && !neg ? 1 : 0) -
-          ((flags & 16) && !neg && !(flags & 8) ? 1 : 0);
+    /* '#' (flags & 4): octal gains a leading 0, hex gains 0x/0X when
+     * nonzero. Both count toward width and may raise the precision. */
+    if (flags & 4) {
+        if (base == 8) {
+            if (n == 0 || tmp[n - 1] != '0') tmp[n++] = '0';
+        } else if (base == 16 && orig != 0) {
+            plen = 2;
+        }
+    }
+    zeros = prec > n ? prec - n : 0;
+    signlen = neg || (flags & 8) || ((flags & 16) && !(flags & 8)) ? 1 : 0;
+    pad = width - signlen - plen - n - zeros;
     if (pad < 0) pad = 0;
-    if (!(flags & 1) && !(flags & 2))
+    /* An explicit precision disables the '0' flag for integers (C99
+     * 7.19.6.1); the zero flag then pads digits rather than spaces. */
+    if (!(flags & 1) && (flags & 2) && prec < 0) {
+        zeros += pad;
+        pad = 0;
+    }
+    if (!(flags & 1))
         for (i = 0; i < pad; i++) __ml_emit(o, ' ');
     if (neg) __ml_emit(o, '-');
     else if (flags & 8) __ml_emit(o, '+');
     else if (flags & 16) __ml_emit(o, ' ');
-    if (!(flags & 1) && (flags & 2))
-        for (i = 0; i < pad; i++) __ml_emit(o, '0');
+    if (plen) {
+        __ml_emit(o, '0');
+        __ml_emit(o, digits[10] == 'A' ? 'X' : 'x');
+    }
+    for (i = 0; i < zeros; i++) __ml_emit(o, '0');
     for (i = n - 1; i >= 0; i--) __ml_emit(o, tmp[i]);
     if (flags & 1)
         for (i = 0; i < pad; i++) __ml_emit(o, ' ');
