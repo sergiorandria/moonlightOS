@@ -204,6 +204,9 @@ run_test test_qargs bash -c "clang -Wall -Wextra -Werror -o /tmp/test_qargs test
 run_test test_netfw bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_netfw tests/test_netfw.c 2>&1 && /tmp/test_netfw"
 run_test test_aead bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_aead tests/test_aead.c 2>&1 && /tmp/test_aead"
 run_test test_crypt bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_crypt tests/test_crypt.c 2>&1 && /tmp/test_crypt"
+# R3.1 seed handoff: four words from vault qube 6 or fail closed; two
+# independently reseeded DRBG streams must derive different KEKs.
+run_test test_fde_seed bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_fde_seed tests/test_fde_seed.c 2>&1 && /tmp/test_fde_seed"
 run_test test_argon2id bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_argon2id tests/test_argon2id.c 2>&1 && /tmp/test_argon2id"
 run_test test_gui bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_gui tests/test_gui.c 2>&1 && /tmp/test_gui"
 run_test test_irq bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_irq tests/test_irq.c 2>&1 && /tmp/test_irq"
@@ -760,6 +763,11 @@ PYEOF
     # service loop, so this is a positive liveness assertion. The prober pings
     # 9 too and drains all five replies, so the marker is deterministic.
     grep -qxF "LIVE: tid=9 ok" <<<"$V2LOG" && echo "v2 smoke: live cryptblk" || { echo "v2 smoke: FAIL (cryptblk not live — S10)"; QEMU_FAIL=1; }
+    # R3.1 / S1: cryptblk accepted the vault's full four-word seed reply.
+    # Before the fix the vault answered one word (R_OK) and cryptblk folded
+    # request constants into the KEK; that shape prints no marker because
+    # crypt_get_seed now rejects any reply shorter than four words.
+    grep -qxF "CRYPT: seed 4w" <<<"$V2LOG" && echo "v2 smoke: cryptblk seed handoff (4 words)" || { echo "v2 smoke: FAIL (vault seed handoff is not four words — R3.1/S1)"; QEMU_FAIL=1; }
     # cryptblk functional pin (R1.4/R1.9): a completed volume read+write proves
     # the whole seam — vault seed handoff, then a descriptor chain submitted
     # through V2_INV_DMA_SUBMIT and drained from the kernel-owned used ring.

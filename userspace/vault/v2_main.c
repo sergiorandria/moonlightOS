@@ -18,13 +18,17 @@
  *                                   VMK through the T_KEY handoff)
  *   T_KEY     [8, slot, 0, 0]       vault -> cryptblk (keyless notice)
  *   T_KEY_ACK [10, slot, 0, 0]      cryptblk -> vault (handoff ack)
- *   RANDOM_REQ [11, nonce, 0, 0]    cryptblk -> vault (entropy reseed)
- *   reply     [0] = OK, [-1] = INVALID
+ *   RANDOM_REQ [11, nonce, 0, 0]    cryptblk -> vault (entropy reseed + seed)
+ *   reply     [w0, w1, w2, w3] = 32 fresh DRBG seed bytes (LE),
+ *             or a one-word [-1] = INVALID/DENY on failure
  *
- * RANDOM arm (Task 3): cryptblk-qube7-only (sqb != 7 -> [-1] DENY,
+ * RANDOM arm (Task 3 / R3.1): cryptblk-qube7-only (sqb != 7 -> [-1] DENY,
  * GUI qube0-only precedent); the 32B device sample is mixed with
- * rdtime + service-delta via rng_mix_ok and reseeds the DRBG. Short
- * reads and timeouts also DENY, fail-closed.
+ * rdtime + service-delta via rng_mix_ok and reseeds the DRBG. The four
+ * reply words are then generated from that reseeded DRBG, so every boot's
+ * seed (and therefore the volume KEK) differs. Short reads, reseed and
+ * generate failures also DENY, fail-closed; cryptblk rejects anything
+ * shorter than four words.
  *
  * DENY-direct discipline (same as the S3 firewall, userspace/firewall/
  * v2_main.c: direct T_CALLs never carry approval, so every T_CALL gets
@@ -66,6 +70,7 @@
 #include <stdint.h>
 
 #include "services/ipc_protocol.h"
+#include "services/seed_handoff.h"
 #include "../../kernel/qube.h"
 #include "../crypt/kdf_production.h"
 #include "../cryptblk/slot.h"
@@ -159,14 +164,13 @@
  * T_CALL DENY-direct arm). Allowlist is cryptblk qube7-only
  * (sqb != 7 -> R_DENY), mirroring the old GUI qube0-only deliver gate
  * (that code lived in userspace/gui/v2_main.c, removed in the GUI
- * restructure; the pattern survives here). NOTE: legacy qube-demo
- * numbering — production boot runs everything in qube 0, and this ELF
- * is currently not packed (see mkinitrd.sh). On success the 32B device
- * sample is mixed
- * with rdtime + service_delta via rng_mix_ok and reseeds this ELF's
- * production DRBG (kdf_production.h single owner,
- * drbg_reseed_production with 256 claimed bits); the reply is
- * [0] = OK, [-1] = DENY.
+ * restructure; the pattern survives here). The shipped boot places vault
+ * in qube 6 and cryptblk in qube 7 (kernel/kboot.c qube_of[]), so this
+ * arm is reachable; it is exercised by the cryptblk boot seam. On success
+ * the 32B device sample is mixed with rdtime + service_delta via
+ * rng_mix_ok and reseeds this ELF's production DRBG (kdf_production.h
+ * single owner, drbg_reseed_production with 256 claimed bits); the reply
+ * is four fresh DRBG words, or [-1] = DENY.
  *
  * service_delta note: the brief assumes an IRQ path, but the vault owns no
  * IRQ line (the kernel raises notify bits only for tids 6/9), so
@@ -176,8 +180,6 @@
 #define RNG_TID 8
 #define RNG_EP 8
 #define RANDOM_REQ 11
-#define RANDOM_RESP 12
-#define R_OK 0L
 #define R_DENY (-1L)
 
 #define RNG_UVA 0x80A00000UL
@@ -647,6 +649,8 @@ void vault_main(void)
             unsigned long req_qb;
             uint8_t hw[32];
             uint8_t mixed[32];
+            uint8_t seed[V2_SEED_BYTES];
+            uint64_t seed_words[V2_SEED_WORDS];
             uint64_t now;
             uint64_t service_delta;
             req_qb = sqb;
@@ -660,6 +664,10 @@ void vault_main(void)
                 hw[i] = 0;
                 mixed[i] = 0;
             }
+            for (i = 0; i < V2_SEED_BYTES; i++) /* bound: 32 (seed bytes) */
+                seed[i] = 0;
+            for (i = 0; i < V2_SEED_WORDS; i++) /* bound: 4 (reply words) */
+                seed_words[i] = 0;
             now = u_rdtime();
             service_delta = now - rng_last_t;
             if (!vault_read_hw(hw) || !rng_mix_ok(hw, 32u, now, service_delta, mixed))
@@ -677,13 +685,30 @@ void vault_main(void)
             {
                 crypt_wipe(hw, sizeof(hw));
                 crypt_wipe(mixed, sizeof(mixed));
+                crypt_wipe(seed, sizeof(seed));
                 u_reply(snd, R_DENY);
                 continue;
             }
+            /* R3.1: the reply IS the seed. Export 32 fresh DRBG bytes as
+             * four words (the maximum one IPC message can carry); the
+             * reseed above is what makes them differ boot-to-boot. A
+             * generate failure denies instead of shipping a short reply
+             * that cryptblk would (correctly) reject. */
+            if (drbg_generate_production(seed, sizeof(seed)) != 0)
+            {
+                crypt_wipe(hw, sizeof(hw));
+                crypt_wipe(mixed, sizeof(mixed));
+                crypt_wipe(seed, sizeof(seed));
+                u_reply(snd, R_DENY);
+                continue;
+            }
+            v2_seed_bytes_to_words(seed, seed_words);
             rng_last_t = now;
             crypt_wipe(hw, sizeof(hw));
             crypt_wipe(mixed, sizeof(mixed));
-            u_reply(snd, R_OK);
+            crypt_wipe(seed, sizeof(seed));
+            u_send(snd, seed_words, V2_SEED_WORDS);
+            crypt_wipe(seed_words, sizeof(seed_words)); /* SEND copied it into the kernel */
             continue;
         }
 

@@ -24,24 +24,25 @@
  *   reply [0, ...] = OK (+ payload), [-1] = INVALID
  *
  * Boot demo (self-contained, single-flight, net-phase2 precedent): the
- * ELF brings up its OWN driver + disk, attests the vault RANDOM service
- * (RANDOM_REQ on EP8, R_OK from vault qube6 on EP9 — rendezvous queues +
- * blocks until the vault serves), derives the KEK, and prints the CRYPT:
- * markers. The vault-mediated T_KEY release path below
- * (key_consume) is the production shape — same grant slot, same ack tag,
- * same canary check — reached via AdminVM-attended flows, not at boot.
+ * ELF brings up its OWN driver + disk, requests the vault RANDOM service
+ * (RANDOM_REQ on EP8; four seed words back from vault qube6 on EP9 —
+ * rendezvous queues + blocks until the vault serves), derives the KEK,
+ * and prints the CRYPT: markers. The vault-mediated T_KEY release path
+ * below (key_consume) is the production shape — same grant slot, same ack
+ * tag, same canary check — reached via AdminVM-attended flows, not at boot.
  * Single-flight is structural: one request in flight (driver), one RECV
  * per service-loop iteration, no state held across iterations except the
  * VMK + mounted superblock.
  *
- * Seed honesty (dev-grade seed, production KDF): the boot demo derives
- * its KEK from the vault-attested seed words via pbkdf2_hmac_sha256 with
- * the per-volume header salt at KDF_ITERS_DEFAULT iterations (600K,
- * OWASP 2023; no compiled-in passphrase). The attestation nonce is public
- * wire bytes, so secrecy still rests on future AdminVM passphrase entry,
- * documented, never compiled in. Format folds rdtime into the production
- * DRBG (fresh salt/VMK per format; production hardware-RNG seeding is
- * future work, audit-deferred).
+ * Seed honesty (R3.1): the boot demo derives its KEK from 32 fresh
+ * vault-DRBG bytes (four reply words) via pbkdf2_hmac_sha256 with the
+ * per-volume header salt at KDF_ITERS_DEFAULT iterations (600K, OWASP
+ * 2023; no compiled-in passphrase). The vault reseeds from virtio-rng
+ * before generating the words, so the seed — and the KEK — differs
+ * boot-to-boot; a reply shorter than four words is rejected fail-closed.
+ * Secrecy rests on the vault seed never leaving the two services, not on
+ * the public request nonce. Format folds rdtime into the production DRBG
+ * (fresh salt/VMK per format).
  *
  * Sector layout (4K sectors; disk 256M = 65536 sectors of 512B LBA):
  *   0..1 header (HEADER_SECTORS; USED bytes 568 all in sector 0)
@@ -67,6 +68,7 @@
 #include <stdint.h>
 
 #include "services/ipc_protocol.h"
+#include "services/seed_handoff.h"
 #include "../../kernel/qube.h"
 #include "../crypt/aead.h"
 #include "../crypt/kdf_production.h"
@@ -192,11 +194,11 @@ typedef struct {
 #define CR_SUPER_MAGIC 0x3142535450595243UL /* "CRYPTSB1" LE */
 #define CR_SUPER_NFILES 2UL
 
-/* Production: KEK derives from vault RANDOM seed + per-volume salt via
- * pbkdf2_hmac_sha256 (no compiled-in vectors, no fixed format seed). The seed
- * words arrive through crypt_get_seed below (RANDOM_REQ on EP8, R_OK
- * from vault qube6 on EP9); the format salt/VMK come from fresh
- * drbg_generate_production bytes (no fixed DRBG seed). */
+/* Production: KEK derives from the vault's fresh four-word RANDOM seed +
+ * per-volume salt via pbkdf2_hmac_sha256 (no compiled-in vectors, no fixed
+ * format seed). The seed arrives through crypt_get_seed below (RANDOM_REQ
+ * on EP8; four words from vault qube6 on EP9, R3.1); the format salt/VMK
+ * come from fresh drbg_generate_production bytes (no fixed DRBG seed). */
 /* Production KDF work factor (OWASP 2023): format stamps new slots at
  * KDF_ITERS_DEFAULT. Unlock honors the per-slot stored iters, so
  * pre-migration volumes (8192-iter demo factor) keep unlocking. */
@@ -318,32 +320,12 @@ static long u_recv(unsigned long ep, uint64_t *buf, unsigned long cap,
     return r_a0;
 }
 
-/* Production seed handoff: the 32B KEK password arrives via the vault
- * RANDOM service, never from a compiled-in vector. The 4 attested reply
- * words expand LE into 32 seed bytes (4 word reads, bounded); every
- * failure path wipes. Returns 1 ok, 0 denied.
- *
- * Ledger note: Task-3 RANDOM replies carry no seed bytes and grant no
- * frame (RANDOM_RESP 12 stays reserved), so a literal frame-READ has no
- * source; the handoff folds the attested reply words themselves. The
- * per-volume header salt in the PBKDF2 below keeps every volume's KEK
- * distinct. */
-static int vault_seed_to_local(const uint64_t *w, uint8_t *seed_out)
-{
-    unsigned i;
-    unsigned k;
-    if (!w || !seed_out)
-        return 0;
-    for (i = 0; i < 4; i++) { /* bound: 4 (attested reply words) */
-        uint64_t word = w[i];
-        for (k = 0; k < 8; k++) /* bound: 8 (bytes per word) */
-            seed_out[i * 8u + k] = (uint8_t)(word >> (8u * k));
-    }
-    return 1;
-}
-
-/* Production: KEK derives from vault RANDOM seed + per-volume salt via
- * pbkdf2_hmac_sha256 (no compiled-in vectors, no fixed format seed). */
+/* Production seed handoff (R3.1): the 32-byte KDF password is the vault's
+ * four-word RANDOM reply, never a compiled-in vector or request constant.
+ * The reply is accepted only when it is the full V2_SEED_WORDS from the
+ * vault's qube; a short reply (the pre-fix one-word R_OK, which left the
+ * request constants in the seed) fails closed. Every failure path wipes.
+ * Returns 1 ok, 0 denied. */
 static int crypt_get_seed(uint8_t *seed_out)
 {
     uint64_t req[4];
@@ -357,10 +339,11 @@ static int crypt_get_seed(uint8_t *seed_out)
      * land here while we wait for the vault's seed reply (our boot handoff and
      * our service loop share endpoint 9). Answer such a probe and keep waiting,
      * so the ping neither corrupts the seed handoff nor makes the LIVE marker
-     * timing-dependent. Any other reply is the vault's and is validated. */
+     * timing-dependent. The ping is exactly one word: a four-word seed is
+     * never mistaken for it, even if its first word collides. */
     for (;;) { /* bound: inf - until the vault's attested reply arrives */
         n = u_recv(9u, req, 4, &snd, &sqb, &ovf);
-        if (n >= 1 && (unsigned long)req[0] == (unsigned long)MSG_PING) {
+        if (n == 1 && (unsigned long)req[0] == (unsigned long)MSG_PING) {
             uint64_t pong[1];
             pong[0] = (uint64_t)MSG_PONG;
             u_send(snd, pong, 1);
@@ -368,8 +351,10 @@ static int crypt_get_seed(uint8_t *seed_out)
         }
         break;
     }
-    if (n < 1 || req[0] != 0u || sqb != 6u) return 0; /* vault qube6 R_OK only */
-    return vault_seed_to_local(req, seed_out); /* 4x word-READ handoff, bounded, wiped */
+    if (ovf != 0 || !v2_seed_reply_ok(n, sqb))
+        return 0; /* short/truncated/foreign-qube reply: no seed */
+    v2_seed_words_to_bytes(req, seed_out); /* 4 words -> 32 bytes, LE */
+    return 1;
 }
 
 static long u_invoke(long op, long a1, long a2, long a3)
@@ -1290,10 +1275,11 @@ void cryptblk_main(void)
     u_puts("CRYPT: up\n");
     blk_bringup(&st);
 
-    /* Single vault attestation per boot: the seed words are identical on
-     * every fetch (attested fixed reply words), so one RANDOM_REQ
-     * round-trip serves both the format and unlock legs (single-flight,
-     * minimal IPC). Wiped after the unlock leg on every path below. */
+    /* Single vault seed fetch per boot: the reply is 32 fresh DRBG bytes
+     * (four words) generated from the vault's reseeded stream, so the KEK
+     * differs boot-to-boot. One RANDOM_REQ round-trip serves both the
+     * format and unlock legs (single-flight, minimal IPC). Wiped after the
+     * unlock leg on every path below. */
     for (i = 0; i < 32UL; i++) /* bound: 32 (seed bytes) */
         seed[i] = 0;
     if (!crypt_get_seed(seed)) {
@@ -1301,6 +1287,7 @@ void cryptblk_main(void)
         cr_demo_fail();
         return;
     }
+    u_puts("CRYPT: seed 4w\n");
 
     /* Provision leg (idempotent): valid header => reuse ("volume ok");
      * absent magic => vault-seeded format ("formatted"). The smoke gate

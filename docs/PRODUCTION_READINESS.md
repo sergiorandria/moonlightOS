@@ -101,7 +101,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 
 | ID | Sev | Finding | Evidence |
 |----|-----|---------|----------|
-| S1 | **Critical** | FDE root key is publicly derivable: cryptblk requests a 4-word seed but the vault replies 1 word; 3 seed words stay as the request constants (`0x9e4b,0,0`), so the KEK is a fixed function of the plaintext on-disk salt. | `cryptblk/v2_main.c:374-383`, `vault/v2_main.c:736` |
+| S1 | **Critical** | **FIXED 2026-10-27 (R3.1).** The FDE root key was publicly derivable: cryptblk requested a 4-word seed but the vault replied 1 word (`R_OK`), so 3 seed words stayed as the request constants (`0x9e4b,0,0`) and the KEK was a fixed function of the plaintext on-disk salt. The vault now reseeds its production DRBG from the virtio-rng sample and replies with four fresh words; cryptblk accepts the reply only when it is exactly 4 words from vault qube 6 (truncation/foreign qube fail closed) and expands all 32 bytes into the seed. Pins: `tests/test_fde_seed.c` (short reply rejected; two reseeds derive different KEKs) and the QEMU marker `CRYPT: seed 4w`. | `userspace/vault/v2_main.c` RANDOM arm, `userspace/cryptblk/v2_main.c` `crypt_get_seed`, `userspace/include/services/seed_handoff.h`; pins `tools/verify.sh` |
 | S2 | **High** | Console ANSI parser increments `ansi_param_count` unbounded, then loops to it reading `ansi_params[8]` → OOB. | `console.c:389-397` |
 | S3 | **High** | Console/TTY trust the IPC `len` field and copy `len` bytes from a 16/32-byte buffer → stack OOB read. | `console.c:242`, `tty.c:145` |
 | S4 | **High** | Shipping shell maps `true`/`false`→`cmd_help` and `printf`→`cmd_echo`; fabricated `ps/mem/ipc/dmesg` and `/proc` (incl. wrong ISA string). | `shell_core.h:1809,1826`, `shell_vfs.h:374` |
@@ -172,7 +172,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 - **R2.6** IPC backpressure bits MUST not collide with the user notify namespace.
 
 ### Phase 3 — Correctness bugs
-- **R3.1** The FDE KEK MUST derive from fresh CSPRNG bytes; cryptblk MUST fail closed unless the full seed arrives. (S1)
+- **R3.1** The FDE KEK MUST derive from fresh CSPRNG bytes; cryptblk MUST fail closed unless the full seed arrives. (S1) — **Satisfied 2026-10-27:** vault answers RANDOM_REQ with four freshly generated DRBG words (qube 7 requester only), cryptblk rejects any reply that is not exactly four words from vault qube 6, and `test_fde_seed` pins the short-reply rejection plus boot-to-boot KEK divergence.
 - **R3.2** `malloc` MUST reject overflowing sizes; the allocator MUST be thread-safe; `realloc` MUST handle aligned blocks. (N1, N8)
 - **R3.3** `errno` MUST be thread-local. (N3)
 - **R3.4** Detached threads MUST be reaped; stacks unmapped. (N4)
