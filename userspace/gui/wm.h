@@ -1,6 +1,7 @@
-/* userspace/gui/wm.h - Window-manager math stub (S4b+). Pure C.
+/* userspace/gui/wm.h - Window-manager placement math (S4b+). Pure C.
  * Surfaces stay in surf.h; this names on-screen windows. No LFB touch:
- * the gui ELF (tid 10) is the only compositor that may paint. */
+ * the gui ELF (tid 10) is the only compositor that may paint; the
+ * occlusion/z-order bookkeeping lives in compositor.c. */
 #ifndef GUI_WM_H
 #define GUI_WM_H
 
