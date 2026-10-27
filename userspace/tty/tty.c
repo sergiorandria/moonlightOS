@@ -31,7 +31,11 @@ static void handle_app_ioctl(const msg_tty_ioctl_t *msg, uint32_t sender);
  * ----------------------------------------------------------------------- */
 static inline void dbg_putc(char c)
 {
+#ifdef __riscv
     asm volatile("li a7, 1; mv a0, %0; ecall" ::"r"((long)(unsigned char)c) : "a0", "a7");
+#else
+    (void)c; /* host unit tests link this TU; no RISC-V UART there */
+#endif
 }
 static inline void dbg_puts(const char *s)
 {
@@ -150,8 +154,9 @@ static void handle_console_input(const msg_console_input_t *msg)
         return;
 
     tty_state_t *tty = &ttys[msg->tty_id];
+    uint32_t len = ipc_payload_len(msg->len, sizeof(msg->data));
 
-    for (uint32_t i = 0; i < msg->len; i++)
+    for (uint32_t i = 0; i < len; i++)
     {
         tty_input_char(tty, msg->data[i]);
     }
@@ -199,6 +204,10 @@ static void handle_app_read(const msg_app_read_t *msg, uint32_t sender)
 
     tty_state_t *tty = &ttys[msg->tty_id];
 
+    /* The reply payload is TTY_BUF_SIZE; max_len is sender-controlled and
+     * must not drive tty_read_* past resp.data (S3). */
+    uint32_t max_len = ipc_payload_len(msg->max_len, TTY_BUF_SIZE);
+
     /* If data is already available, reply immediately */
     if (tty->flags & TTY_FLAG_CANON)
     {
@@ -207,7 +216,7 @@ static void handle_app_read(const msg_app_read_t *msg, uint32_t sender)
             msg_app_read_resp_t resp;
             resp.msg_type = MSG_ACK;
             resp.msg_id = msg->msg_id;
-            resp.len = (uint32_t)tty_read_line(tty, resp.data, msg->max_len);
+            resp.len = (uint32_t)tty_read_line(tty, resp.data, max_len);
             ipc_reply(sender, &resp, sizeof(resp));
             return;
         }
@@ -219,7 +228,7 @@ static void handle_app_read(const msg_app_read_t *msg, uint32_t sender)
             msg_app_read_resp_t resp;
             resp.msg_type = MSG_ACK;
             resp.msg_id = msg->msg_id;
-            resp.len = (uint32_t)tty_read_raw(tty, resp.data, msg->max_len);
+            resp.len = (uint32_t)tty_read_raw(tty, resp.data, max_len);
             ipc_reply(sender, &resp, sizeof(resp));
             return;
         }
@@ -231,7 +240,7 @@ static void handle_app_read(const msg_app_read_t *msg, uint32_t sender)
         tty_pending_read_t *slot = &tty->pending_readers[tty->pending_count++];
         slot->reader_tid = sender;
         slot->msg_id = msg->msg_id;
-        slot->max_len = msg->max_len > TTY_BUF_SIZE ? TTY_BUF_SIZE : msg->max_len;
+        slot->max_len = ipc_payload_len(msg->max_len, TTY_BUF_SIZE);
         dbg_puts("TTY: read deferred for tid=");
         dbg_putc('0' + (sender % 10));
         dbg_putc('\n');
@@ -265,7 +274,7 @@ static void handle_app_write(const msg_app_write_t *msg, uint32_t sender)
     tty_state_t *tty = &ttys[msg->tty_id];
 
     /* Write to console via TTY → Console service */
-    tty_output_string(tty, msg->data, msg->len);
+    tty_output_string(tty, msg->data, ipc_payload_len(msg->len, sizeof(msg->data)));
 }
 
 /*

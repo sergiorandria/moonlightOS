@@ -260,6 +260,9 @@ run_test bench_ipc_production bash -c "gcc -Wall -Wextra -Werror -O2 -o /tmp/ben
 run_test test_qube_destroy_auth bash -c "gcc -O2 $SHIPINC -o /tmp/test_qube_destroy_auth tests/test_qube_destroy_auth.c 2>&1 && /tmp/test_qube_destroy_auth"
 run_test test_blk_hal bash -c "gcc -O2 $SHIPINC -o /tmp/test_blk_hal tests/test_blk_hal.c 2>&1 && /tmp/test_blk_hal"
 run_test test_console_gui_layout bash -c "gcc -O2 $SHIPINC -o /tmp/test_console_gui_layout tests/test_console_gui_layout.c 2>&1 && /tmp/test_console_gui_layout"
+# R3.8: console/tty receive-side bounds. Drives the real service main loops
+# with scripted IPC whose len/max_len exceed the concrete struct payload.
+run_test test_service_bounds bash -c "gcc -Wall -Wextra -Werror -I userspace/include -I userspace/console -I userspace/tty -I userspace/abi -o /tmp/test_service_bounds tests/test_service_bounds.c userspace/console/console.c userspace/tty/tty.c 2>&1 && /tmp/test_service_bounds"
 # R1.1 private per-thread stacks: host model for kernel/stack_layout.h
 # (register/top/lo/hi bounds + pairwise-disjoint layout inside UBASE_STACK).
 run_test test_stack_isolation bash -c "clang -Wall -Wextra -Werror -o /tmp/test_stack_isolation tests/test_stack_isolation.c 2>&1 && /tmp/test_stack_isolation"
@@ -419,6 +422,7 @@ run_test test_shell_feed_san bash -c "gcc ${SAN_FLAGS[*]} -no-pie -o /tmp/test_s
 run_test test_shell_readline_san bash -c "gcc ${SAN_FLAGS[*]} -I userspace/include -o /tmp/test_shell_readline_san tests/test_shell_readline.c 2>&1 && /tmp/test_shell_readline_san"
 run_test test_shell_power_san bash -c "gcc ${SAN_FLAGS[*]} -no-pie -o /tmp/test_shell_power_san tests/test_shell_power.c 2>&1 && /tmp/test_shell_power_san"
 run_test test_ipc_production_san bash -c "gcc ${SAN_FLAGS[*]} -o /tmp/test_ipc_production_san tests/test_ipc_production.c kernel/ipc_flow_control.c kernel/ipc_priority.c kernel/ipc_deadlock.c kernel/kernel_monitor.c 2>&1 && /tmp/test_ipc_production_san"
+run_test test_service_bounds_san bash -c "gcc ${SAN_FLAGS[*]} -I userspace/include -I userspace/console -I userspace/tty -I userspace/abi -o /tmp/test_service_bounds_san tests/test_service_bounds.c userspace/console/console.c userspace/tty/tty.c 2>&1 && ASAN_OPTIONS=detect_leaks=0 /tmp/test_service_bounds_san"
 run_test fuzz_ipc_syscalls_san bash -c "gcc ${SAN_FLAGS[*]} -O2 -o /tmp/fuzz_ipc_syscalls_san tests/fuzz_ipc_syscalls.c 2>&1 && /tmp/fuzz_ipc_syscalls_san"
 # §1i — clang static analysis (plan 5.2). Analyzes every SRC_C TU with the
 # kernel's own freestanding target/flags so the checker sees what the build

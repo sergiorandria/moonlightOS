@@ -227,7 +227,7 @@ static void handle_tty_write(const msg_tty_write_t *msg)
 
     console_state_t *cons = &consoles[msg->tty_id];
     uint32_t ox = cons->cursor_x, oy = cons->cursor_y, os = cons->puts_sent;
-    console_write(cons, msg->data, msg->len);
+    console_write(cons, msg->data, ipc_payload_len(msg->len, sizeof(msg->data)));
 
     /* Paint the tail run: the shell blocks on its next read right after a
      * burst, so an unflushed tail would leave the prompt invisible until
@@ -246,15 +246,16 @@ static void handle_tty_write(const msg_tty_write_t *msg)
 static void handle_kernel_boot_log(const msg_kernel_boot_log_t *msg)
 {
     console_state_t *cons = &consoles[0]; /* Boot log goes to console 0 */
+    uint32_t len = ipc_payload_len(msg->len, sizeof(msg->data));
 
     /* Append to boot log buffer */
-    for (uint32_t i = 0; i < msg->len && cons->boot_log_len < 4096; i++)
+    for (uint32_t i = 0; i < len && cons->boot_log_len < 4096; i++)
     {
         cons->boot_log[cons->boot_log_len++] = msg->data[i];
     }
 
     /* Display immediately */
-    console_write(cons, msg->data, msg->len);
+    console_write(cons, msg->data, len);
     console_flush_run(cons);
 
     /* Update display if console 0 is active */
@@ -375,7 +376,7 @@ void console_process_ansi(console_state_t *cons, char ch)
         {
             cons->ansi_state = 2;
             cons->ansi_param_count = 0;
-            for (int i = 0; i < 8; i++)
+            for (int i = 0; i < CONSOLE_ANSI_MAX_PARAMS; i++)
                 cons->ansi_params[i] = 0;
         }
         else
@@ -390,20 +391,27 @@ void console_process_ansi(console_state_t *cons, char ch)
         if (ch >= '0' && ch <= '9')
         {
             /* Build parameter */
-            if (cons->ansi_param_count < 8)
+            if (cons->ansi_param_count < CONSOLE_ANSI_MAX_PARAMS)
             {
                 cons->ansi_params[cons->ansi_param_count] = cons->ansi_params[cons->ansi_param_count] * 10 + (ch - '0');
             }
         }
         else if (ch == ';')
         {
-            /* Next parameter */
-            cons->ansi_param_count++;
+            /* Next parameter. Cap at the last usable slot: the terminating
+             * command consumes count+1 entries, so an uncapped count let a
+             * long "1;1;..." sequence drive the SGR loop past
+             * ansi_params[8] (S2). Extra parameters are dropped, which is
+             * the terminal-safe behavior. */
+            if (cons->ansi_param_count + 1 < CONSOLE_ANSI_MAX_PARAMS)
+                cons->ansi_param_count++;
         }
         else
         {
-            /* Command character */
-            cons->ansi_param_count++;
+            /* Command character. At most ANSI_MAX_PARAMS entries exist. */
+            uint32_t param_count = cons->ansi_param_count + 1;
+            if (param_count > CONSOLE_ANSI_MAX_PARAMS)
+                param_count = CONSOLE_ANSI_MAX_PARAMS;
 
             switch (ch)
             {
@@ -427,7 +435,7 @@ void console_process_ansi(console_state_t *cons, char ch)
 
             case 'm': /* Graphics mode (colors: flush, rest of run is stale) */
                 console_flush_run(cons);
-                for (uint32_t i = 0; i < cons->ansi_param_count; i++)
+                for (uint32_t i = 0; i < param_count; i++)
                 {
                     uint32_t param = cons->ansi_params[i];
                     if (param == 0)

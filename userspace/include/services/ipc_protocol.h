@@ -20,6 +20,17 @@
 
 #include <stdint.h>
 
+/*
+ * R3.8: a received message's own length field is untrusted. Every receiver
+ * that iterates or copies a variable-length payload must clamp it to the
+ * concrete struct's array capacity (sizeof(msg->data)), or a peer can make
+ * the service read/write past the 32-byte inline IPC buffer.
+ */
+static inline uint32_t ipc_payload_len(uint32_t len, uint32_t capacity)
+{
+    return len > capacity ? capacity : len;
+}
+
 /* ============================================================================
  * Service Endpoint Identifiers
  * ============================================================================ */

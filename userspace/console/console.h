@@ -48,6 +48,9 @@ typedef struct
     uint8_t attr; /* Attribute flags */
 } console_cell_t;
 
+/* ANSI CSI parameter list bound (also the ansi_params[] capacity). */
+#define CONSOLE_ANSI_MAX_PARAMS 8
+
 /* Console state (one per virtual console) */
 typedef struct
 {
@@ -63,7 +66,7 @@ typedef struct
 
     /* ANSI parser state */
     uint32_t ansi_state; /* 0=normal, 1=escape, 2=bracket, 3=params */
-    uint32_t ansi_params[8];
+    uint32_t ansi_params[CONSOLE_ANSI_MAX_PARAMS];
     uint32_t ansi_param_count;
 
     /* Boot log buffer (for console 0 only) */
