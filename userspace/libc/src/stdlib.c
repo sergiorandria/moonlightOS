@@ -514,14 +514,43 @@ static __ML_HDR ml_base = {&ml_base, 0};
 static __ML_HDR *ml_freep = 0;
 static size_t ml_heap_total = 0; /* bytes ever requested from sbrk */
 
+/* R3.2: the heap is shared by real threads, so every free-list mutation
+ * is serialized. A spinlock is enough: critical sections are a few
+ * pointer writes, U-mode runs on one hart, and the A extension is part
+ * of every build target (-march=rv64imac / host x86). No allocating call
+ * is made while the lock is held (sbrk is a raw syscall), so it cannot
+ * self-deadlock. */
+static volatile int ml_lock_word = 0;
+
+static void ml_lock(void) {
+    while (__atomic_exchange_n(&ml_lock_word, 1, __ATOMIC_ACQUIRE)) {
+        /* spin; the holder is a handful of instructions away */
+    }
+}
+
+static void ml_unlock(void) {
+    __atomic_store_n(&ml_lock_word, 0, __ATOMIC_RELEASE);
+}
+
 /* Aligned-block registry (payload -> malloc base; free() consults it).
- * Bounded: posix_memalign fails ENOMEM when full (documented). */
+ * Bounded: posix_memalign fails ENOMEM when full (documented). `align`
+ * is kept so realloc can rebuild an aligned block with the same
+ * alignment (R3.2/N8). */
 #define ML_ALIGNED_MAX 64
 static struct {
     void *aligned;
     void *raw;
+    size_t align;
 } ml_al_tab[ML_ALIGNED_MAX];
 static int ml_al_n = 0;
+
+/* Caller must hold ml_lock. Returns the table index or -1. */
+static int ml_al_find(void *aligned) {
+    int i;
+    for (i = 0; i < ml_al_n; i++)
+        if (ml_al_tab[i].aligned == aligned) return i;
+    return -1;
+}
 
 /* Link a free block into the circular list (coalescing neighbors).
  * Takes the HEADER pointer: callers convert payload <-> header with an
@@ -551,6 +580,9 @@ static void ml_link(__ML_HDR *bp) {
 static __ML_HDR *ml_more(size_t units) {
     __ML_HDR *p;
     if (units < ML_MIN_UNITS) units = ML_MIN_UNITS;
+    /* sbrk takes a signed byte count and the arena arithmetic must not
+     * wrap: refuse a request that cannot be expressed. */
+    if (units > (size_t)INTPTR_MAX / ML_UNIT) return 0;
     p = sbrk((intptr_t)(units * ML_UNIT));
     if (p == (void *)-1) return 0;
     p->units = units;
@@ -563,7 +595,15 @@ void *malloc(size_t n) {
     __ML_HDR *prev, *p;
     size_t units;
     if (n == 0) n = 1;
+    /* R3.2/N1: reject a size whose header arithmetic wraps. Without this
+     * the unit count collapses and malloc returns a block far smaller
+     * than n, which the caller then overruns. */
+    if (n > (size_t)-1 - ML_UNIT) {
+        errno = ENOMEM;
+        return 0;
+    }
     units = (n + ML_UNIT - 1) / ML_UNIT + 1;
+    ml_lock();
     if (ml_freep == 0) ml_base.next = ml_freep = prev = &ml_base;
     else prev = ml_freep;
     for (p = prev->next;; prev = p, p = p->next) {
@@ -576,12 +616,14 @@ void *malloc(size_t n) {
                 p->units = units;
             }
             ml_freep = prev;
+            ml_unlock();
             return (void *)(p + 1);
         }
         if (p == ml_freep) {
             p = ml_more(units);
             if (!p) {
                 errno = ENOMEM;
+                ml_unlock();
                 return 0;
             }
         }
@@ -592,16 +634,17 @@ void free(void *ap) {
     __ML_HDR *bp;
     int i;
     if (!ap) return;
+    ml_lock();
     /* Aligned blocks (posix_memalign/aligned_alloc) are registered
      * below: translate back to the malloc'd base first. */
-    for (i = 0; i < ml_al_n; i++)
-        if (ml_al_tab[i].aligned == ap) {
-            ap = ml_al_tab[i].raw;
-            ml_al_tab[i] = ml_al_tab[--ml_al_n];
-            break;
-        }
+    i = ml_al_find(ap);
+    if (i >= 0) {
+        ap = ml_al_tab[i].raw;
+        ml_al_tab[i] = ml_al_tab[--ml_al_n];
+    }
     bp = (__ML_HDR *)(uintptr_t)ap - 1;
     ml_link(bp);
+    ml_unlock();
 }
 
 void *calloc(size_t n, size_t sz) {
@@ -620,18 +663,47 @@ void *calloc(size_t n, size_t sz) {
 void *realloc(void *p, size_t n) {
     __ML_HDR *bp;
     size_t old;
+    size_t delta;
     void *q;
+    void *raw;
+    size_t align;
+    int i;
     if (!p) return malloc(n);
     if (n == 0) {
         free(p);
         return 0;
     }
-    bp = (__ML_HDR *)(uintptr_t)p - 1;
-    old = (bp->units - 1) * ML_UNIT;
-    if (old >= n) return p;
-    q = malloc(n);
-    if (!q) return 0;
-    memcpy(q, p, old);
+    /* An aligned pointer has no header at p-1 (the header lives at the
+     * raw base registered by posix_memalign). Reading p-1 would treat
+     * alignment slack as a block size and corrupt the heap (R3.2/N8):
+     * translate first, then rebuild with the same alignment. */
+    ml_lock();
+    i = ml_al_find(p);
+    if (i >= 0) {
+        raw = ml_al_tab[i].raw;
+        align = ml_al_tab[i].align;
+        delta = (size_t)((uintptr_t)p - (uintptr_t)raw);
+    } else {
+        raw = p;
+        align = 0;
+        delta = 0;
+    }
+    ml_unlock();
+    bp = (__ML_HDR *)(uintptr_t)raw - 1;
+    old = (bp->units - 1) * ML_UNIT; /* payload capacity of the raw block */
+    if (delta < old) old -= delta;   /* bytes usable from the aligned p */
+    else old = 0;
+    if (old >= n) return p;          /* shrink/no-op: contents + alignment kept */
+    if (align != 0) {
+        if (posix_memalign(&q, align, n) != 0) {
+            errno = ENOMEM;
+            return 0;
+        }
+    } else {
+        q = malloc(n);
+        if (!q) return 0;
+    }
+    memcpy(q, p, old < n ? old : n);
     free(p);
     return q;
 }
@@ -691,17 +763,30 @@ int posix_memalign(void **pp, size_t align, size_t n) {
     *pp = 0;
     if (!ml_is_pow2(align) || align < sizeof(void *)) return EINVAL;
     if (n == 0) n = 1;
-    if (ml_al_n >= ML_ALIGNED_MAX) return ENOMEM;
-    if (n > (size_t)-1 - align) return ENOMEM;
-    total = n + align;
+    if (n > (size_t)-1 - align - ML_UNIT) return ENOMEM;
+    /* Room for n bytes at an aligned address that starts at or after the
+     * raw payload (raw + header), plus the alignment slack. */
+    total = n + align + ML_UNIT;
     raw = malloc(total);
     if (!raw) return ENOMEM;
-    a = ((uintptr_t)raw + align - 1) & ~(align - 1);
-    /* a == raw is possible (already aligned): still register, so a
-     * later free() takes the table path to the same base. */
+    /* Align strictly INSIDE the payload (raw + ML_UNIT, never raw or the
+     * header bytes): handing the caller a == raw (or a inside the header)
+     * would let its first write overwrite the block header (R3.2/N8). */
+    a = ((uintptr_t)raw + ML_UNIT + align - 1) & ~(align - 1);
+    /* Register aligned -> raw (and the alignment itself, for realloc)
+     * atomically with the capacity check: two threads must not both see
+     * a free slot and overwrite each other's entry. */
+    ml_lock();
+    if (ml_al_n >= ML_ALIGNED_MAX) {
+        ml_unlock();
+        free(raw);
+        return ENOMEM;
+    }
     ml_al_tab[ml_al_n].aligned = (void *)a;
     ml_al_tab[ml_al_n].raw = raw;
+    ml_al_tab[ml_al_n].align = align;
     ml_al_n++;
+    ml_unlock();
     *pp = (void *)a;
     return 0;
 }
@@ -1078,9 +1163,23 @@ void lcong48(unsigned short param[7]) {
 
 size_t malloc_usable_size(void *p) {
     __ML_HDR *h;
+    void *raw = p;
+    size_t delta = 0;
+    size_t u;
+    int i;
     if (!p) return 0;
-    h = (__ML_HDR *)p - 1;
-    return h->units * ML_UNIT;
+    ml_lock();
+    i = ml_al_find(p);
+    if (i >= 0) {
+        raw = ml_al_tab[i].raw;
+        delta = (size_t)((uintptr_t)p - (uintptr_t)raw);
+    }
+    h = (__ML_HDR *)raw - 1;
+    u = (h->units - 1) * ML_UNIT; /* payload capacity, excluding header */
+    if (delta < u) u -= delta;
+    else u = 0;
+    ml_unlock();
+    return u;
 }
 
 struct mallinfo mallinfo(void) {
@@ -1089,6 +1188,7 @@ struct mallinfo mallinfo(void) {
     size_t free_bytes = 0;
     int free_blks = 0;
     memset(&mi, 0, sizeof(mi));
+    ml_lock();
     if (ml_freep) {
         p = ml_freep;
         do {
@@ -1105,6 +1205,7 @@ struct mallinfo mallinfo(void) {
                             ? ml_heap_total - free_bytes
                             : 0);
     mi.keepcost = mi.fordblks;
+    ml_unlock();
     return mi;
 }
 

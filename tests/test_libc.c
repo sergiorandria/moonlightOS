@@ -24,6 +24,7 @@
 #include <sys/stat.h>
 #include <sys/mman.h>
 #include <stdarg.h>
+#include <pthread.h>
 
 /* ---- test-local syscall layer (replaces unistd.c/file.c) ---- */
 
@@ -185,6 +186,45 @@ static int emit_v(FILE *f, const char *fmt, ...) {
     return r;
 }
 
+/* R3.2: concurrent malloc/free/realloc. Host-only: glibc provides the
+ * threads (its own internal allocations use hidden aliases), so this
+ * drives the REAL libc allocator above from four threads at once. Without
+ * the heap lock the K&R free list corrupts and this faults or wedges. */
+static int alloc_thread_fail;
+
+/* Launder an absurd size through volatile so GCC's compile-time
+ * -Walloc-size-larger-than diagnostic does not fire: the point of the
+ * test is the runtime overflow check, not a literal allocation. */
+static size_t huge_alloc_size(size_t delta) {
+    volatile size_t max = (size_t)-1;
+    return max - delta;
+}
+
+static void *alloc_worker(void *arg) {
+    long id = (long)(intptr_t)arg;
+    int i;
+    for (i = 0; i < 2000; i++) {
+        size_t n = (size_t)((i * 37 + (int)id * 11) % 512 + 1);
+        unsigned char *p = malloc(n);
+        if (!p) {
+            __atomic_store_n(&alloc_thread_fail, 1, __ATOMIC_RELAXED);
+            return 0;
+        }
+        memset(p, (int)(id + i), n);
+        if (i % 3 == 0) {
+            unsigned char *q = realloc(p, n + 64);
+            if (!q) {
+                free(p);
+                __atomic_store_n(&alloc_thread_fail, 1, __ATOMIC_RELAXED);
+                return 0;
+            }
+            p = q;
+        }
+        free(p);
+    }
+    return 0;
+}
+
 int main(void) {
     dprintf(2, "=== test_libc ===\n");
 
@@ -268,6 +308,17 @@ int main(void) {
         CHECK(q != 0, "realloc shrink");
         free(q);
         CHECK(malloc(0) != 0, "malloc 0");
+        /* R3.2/N1: a size whose header arithmetic would wrap must fail
+         * cleanly instead of returning an undersized block. */
+        errno = 0;
+        CHECK(malloc(huge_alloc_size(0)) == 0 && errno == ENOMEM,
+              "malloc SIZE_MAX");
+        errno = 0;
+        CHECK(malloc(huge_alloc_size(8)) == 0 && errno == ENOMEM,
+              "malloc SIZE_MAX-8");
+        errno = 0;
+        CHECK(malloc(huge_alloc_size(4096)) == 0 && errno == ENOMEM,
+              "malloc huge");
         {
             /* many mixed sizes, then free all (no crash, reuse works) */
             void *v[64];
@@ -275,6 +326,20 @@ int main(void) {
             for (i = 0; i < 64; i += 2) free(v[i]);
             for (i = 1; i < 64; i += 2) free(v[i]);
             CHECK(malloc(4096) != 0, "reuse after free");
+        }
+        {
+            pthread_t th[4];
+            long k;
+            int made = 0;
+            __atomic_store_n(&alloc_thread_fail, 0, __ATOMIC_RELAXED);
+            for (k = 0; k < 4; k++)
+                if (pthread_create(&th[k], 0, alloc_worker,
+                                   (void *)(intptr_t)k) == 0)
+                    made++;
+            for (k = 0; k < made; k++) pthread_join(th[k], 0);
+            CHECK(made == 4 &&
+                      !__atomic_load_n(&alloc_thread_fail, __ATOMIC_RELAXED),
+                  "threaded malloc/free/realloc");
         }
     }
 
@@ -512,11 +577,44 @@ int main(void) {
             memset(p, 0x5A, 100);
             free(p);
         }
+        /* Alignments <= the header size used to point inside the raw
+         * header (a == raw for 16, raw+8 for 8): writing the payload
+         * then corrupted the block header (R3.2/N8). */
+        CHECK(posix_memalign(&p, 16, 100) == 0 && p != 0 &&
+                  ((uintptr_t)p & 15) == 0,
+              "pmalign 16");
+        if (p) {
+            memset(p, 0x6B, 100);
+            free(p);
+        }
+        CHECK(posix_memalign(&p, 8, 3) == 0 && p != 0 &&
+                  ((uintptr_t)p & 7) == 0,
+              "pmalign 8 small");
+        if (p) {
+            memset(p, 0x6B, 3);
+            p = realloc(p, 4096);
+            CHECK(p != 0 && ((uintptr_t)p & 7) == 0, "pmalign 8 realloc");
+            free(p);
+        }
         p = aligned_alloc(64, 128);
         CHECK(p != 0 && ((uintptr_t)p & 63) == 0, "aligned_alloc");
         if (p) {
+            char *q;
             memset(p, 0xA5, 128);
-            free(p);
+            /* R3.2/N8: realloc an aligned block must translate to its raw
+             * base, keep the alignment, and preserve the payload. Before
+             * the fix it read a header out of alignment slack. */
+            q = realloc(p, 4096);
+            CHECK(q != 0 && ((uintptr_t)q & 63) == 0,
+                  "aligned realloc grow");
+            if (q) {
+                CHECK(q[0] == (char)0xA5 && q[127] == (char)0xA5,
+                      "aligned realloc contents");
+                q = realloc(q, 64);
+                CHECK(q != 0 && ((uintptr_t)q & 63) == 0,
+                      "aligned realloc shrink");
+                free(q);
+            }
         }
         CHECK(aligned_alloc(64, 100) == 0, "aligned size multiple");
         CHECK(mblen("A", 1) == 1 && mblen("", 1) == 0, "mblen");

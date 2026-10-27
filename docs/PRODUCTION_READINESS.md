@@ -116,14 +116,14 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 
 | ID | Sev | Finding | Evidence |
 |----|-----|---------|----------|
-| N1 | **Critical** | `malloc` integer overflow for huge `n` → undersized block → heap overflow; allocator is not thread-safe. | `userspace/libc/src/stdlib.c:566` |
+| N1 | **Critical** | **FIXED 2026-10-27 (R3.2).** `malloc` integer overflow for huge `n` returned an undersized block (heap overflow), and the K&R free list had no locking despite real threads. `malloc` now rejects sizes whose header arithmetic wraps (and `sbrk` byte counts beyond `INTPTR_MAX`), and every free-list/aligned-registry mutation runs under an atomic spinlock (critical sections allocate nothing, so it cannot self-deadlock). Pins: `malloc(SIZE_MAX…)` returns NULL/ENOMEM and a four-thread malloc/free/realloc stress (removing the lock segfaults it). | `userspace/libc/src/stdlib.c`; `tests/test_libc.c` |
 | N2 | **High** | TCP checksum computed over Ethernet wire length in the socket seam but IP total length in the demux path → padded frames (bare ACKs) silently dropped. | `net/tcp.h:325`/`net/sock.c:278` vs `net/stack.c:259` |
 | N3 | **High** | `errno` is a single global while the libc provides real threads. | `userspace/libc/src/errno.c:5` |
 | N4 | **High** | Detached threads never reaped (permanent `EAGAIN` after 16); stacks never `munmap`'d. | `userspace/libc/src/pthread.c:308-311` |
 | N5 | **High** | `vsnprintf` ignores integer precision and `#`. | `userspace/libc/src/stdio.c:34-38` |
 | N6 | **Med** | UDP builder writes the TTL macro into the IP flags byte. | `net/stack.c:353,355` |
 | N7 | **Med** | `rename` is copy-then-truncate (not atomic; partial destination on failure). | `userspace/libc/src/stdio.c:1488-1506` |
-| N8 | **Med** | `realloc` mishandles aligned allocations (heap corruption). | `userspace/libc/src/stdlib.c:629` |
+| N8 | **Med** | **FIXED 2026-10-27 (R3.2).** `realloc` mishandled aligned allocations: it read a header out of alignment slack, and `posix_memalign` could return an address inside the raw header (`a == raw` for 16-byte alignment, `raw+8` for 8). The aligned registry now records the raw base and alignment; `realloc` translates to the raw base, copies only the usable capacity, and rebuilds with the same alignment; aligned addresses start at or after the payload, and the allocation reserves header + alignment slack. Pin: aligned grow/shrink keeps 64/16/8 alignment and contents. | `userspace/libc/src/stdlib.c`; `tests/test_libc.c` |
 | N9 | **Med** | `strtok`/`strsignal`/`realpath` use globals under threads; ARP seeds the gateway with our own MAC; UDP zero-checksum rejected. | `libc/src/string.c:197`, `net/arp_cache.c:122`, `net/stack.c:427` |
 
 ### E. Verification / build / docs
@@ -173,7 +173,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 
 ### Phase 3 — Correctness bugs
 - **R3.1** The FDE KEK MUST derive from fresh CSPRNG bytes; cryptblk MUST fail closed unless the full seed arrives. (S1) — **Satisfied 2026-10-27:** vault answers RANDOM_REQ with four freshly generated DRBG words (qube 7 requester only), cryptblk rejects any reply that is not exactly four words from vault qube 6, and `test_fde_seed` pins the short-reply rejection plus boot-to-boot KEK divergence.
-- **R3.2** `malloc` MUST reject overflowing sizes; the allocator MUST be thread-safe; `realloc` MUST handle aligned blocks. (N1, N8)
+- **R3.2** `malloc` MUST reject overflowing sizes; the allocator MUST be thread-safe; `realloc` MUST handle aligned blocks. (N1, N8) — **Satisfied 2026-10-27:** overflow and unexpressible `sbrk` sizes fail with ENOMEM; free-list and aligned-registry mutations are serialized by an atomic spinlock (a four-thread stress without the lock segfaults); aligned `realloc` translates to the raw base, preserves the alignment, and copies only usable bytes.
 - **R3.3** `errno` MUST be thread-local. (N3)
 - **R3.4** Detached threads MUST be reaped; stacks unmapped. (N4)
 - **R3.5** `vsnprintf` MUST honour integer precision and `#`. (N5)
