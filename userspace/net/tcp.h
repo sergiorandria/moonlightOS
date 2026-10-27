@@ -49,6 +49,26 @@ static inline int tcp_hdr_ok(const uint8_t *f, unsigned long len)
     return 1;
 }
 
+/* TCP segment length from the IP total-length field, not the Ethernet
+ * wire length. Short frames are padded to 60 bytes; padding is not part
+ * of the segment and must not enter the pseudo-header length, otherwise
+ * every padded frame (notably bare ACKs, 14+20+20 = 54 on the wire) fails
+ * the checksum at the socket seam while stack.c demux accepts it.
+ * Returns 0 when the IP total length cannot cover the TCP header. */
+static inline unsigned tcp_seg_len(const uint8_t *f, unsigned long len)
+{
+    unsigned ihl, off, doff, tot;
+    if (!tcp_hdr_ok(f, len))
+        return 0;
+    ihl = ip_ihl_bytes(f, len);
+    off = ETH_HDR_LEN + ihl;
+    tot = (unsigned)(((unsigned)f[ETH_HDR_LEN + 2] << 8) | (unsigned)f[ETH_HDR_LEN + 3]);
+    doff = (unsigned)(f[off + 12] >> 4) * 4u;
+    if (tot - ihl < doff)
+        return 0;
+    return tot - ihl;
+}
+
 static inline uint16_t tcp_dport(const uint8_t *f, unsigned long len)
 {
     unsigned ihl, off;
@@ -299,7 +319,7 @@ static inline void tcp_park_ack(const struct net_tcp_conn *c, const uint8_t *f, 
 static inline int net_tcp_input_at(struct net_tcp_conn *c, const uint8_t *f, unsigned long len, uint8_t *out,
                                    unsigned long *outlen, uint64_t now)
 {
-    unsigned ihl, off, i;
+    unsigned ihl, off, i, seglen;
     uint32_t sip, seq, ack;
     unsigned flags;
     uint16_t ck;
@@ -322,7 +342,8 @@ static inline int net_tcp_input_at(struct net_tcp_conn *c, const uint8_t *f, uns
         return 0;
     if (net_ip_checksum(f + ETH_HDR_LEN, ihl) != 0)
         return 0;
-    if (net_tcp_checksum(sip, (uint32_t)NET_IP_SELF, f + off, (unsigned)(len - (unsigned long)off)) != 0)
+    seglen = tcp_seg_len(f, len);
+    if (!seglen || net_tcp_checksum(sip, (uint32_t)NET_IP_SELF, f + off, seglen) != 0)
         return 0;
     flags = (unsigned)f[off + 13];
     if (flags & (unsigned)TCP_RST)

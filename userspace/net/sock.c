@@ -256,7 +256,7 @@ int net_sock_tcp_syn(int id, const uint8_t *dmac, uint32_t rip, uint16_t rport, 
 static int net_sock_tw_ack(const struct net_tcp_conn *c, const uint8_t *f, unsigned long len, uint8_t *out,
                            unsigned long *outlen)
 {
-    unsigned ihl, off, doff, flags;
+    unsigned ihl, off, doff, flags, seglen;
     uint32_t sip;
     unsigned long pay;
     if (!c || !f || !out || !outlen)
@@ -275,13 +275,14 @@ static int net_sock_tw_ack(const struct net_tcp_conn *c, const uint8_t *f, unsig
         return 0;
     if (net_ip_checksum(f + ETH_HDR_LEN, ihl) != 0)
         return 0;
-    if (net_tcp_checksum(sip, (uint32_t)NET_IP_SELF, f + off, (unsigned)(len - (unsigned long)off)) != 0)
+    seglen = tcp_seg_len(f, len);
+    if (!seglen || net_tcp_checksum(sip, (uint32_t)NET_IP_SELF, f + off, seglen) != 0)
         return 0;
     flags = (unsigned)f[off + 13];
     if (flags & (unsigned)TCP_RST)
         return 0;
     doff = (unsigned)(f[off + 12] >> 4) * 4u;
-    pay = len - ((unsigned long)off + (unsigned long)doff);
+    pay = (unsigned long)seglen - (unsigned long)doff;
     if (!(flags & (unsigned)TCP_FIN) && pay == 0)
         return 0;
     tcp_park_ack(c, f, sip, out, outlen);

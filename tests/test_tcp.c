@@ -501,6 +501,20 @@ int main(void)
         CHECK(rep[14 + 20 + 13] == (uint8_t)TCP_ACK);
         CHECK(t->state == NET_TCP_TIME_WAIT);
         CHECK(net_waiter_match(8094, &wowner) == c4);
+        /* R3.6/N2: Ethernet pads the 54-byte FIN-ACK to 60. The seam must
+         * checksum the IP total length (40), not the wire length (60):
+         * wire length changes the pseudo-header length, so the padded
+         * duplicate FIN used to fail the checksum and drop instead of
+         * re-ACKing. */
+        {
+            uint8_t padded[60];
+            CHECK(flen == 54);
+            memcpy(padded, fr, flen);
+            memset(padded + flen, 0, sizeof(padded) - flen);
+            CHECK(net_sock_tcp_input(c4, padded, sizeof(padded), rep, &rl2) == 1);
+            CHECK(rl2 == sizeof(rep));
+            CHECK(rep[14 + 20 + 13] == (uint8_t)TCP_ACK);
+        }
         CHECK(net_sock_close(c4) == 0);
         /* Early FIN-ACK (ack covers only the pre-FIN edge: the peer had
          * not seen our FIN) still closes exactly once. */
