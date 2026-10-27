@@ -64,4 +64,18 @@ static inline int ip_hdr_ok(const uint8_t *f, unsigned long len)
     return 1;
 }
 
+/* Emit the IPv4 fields that are easy to shift by one: total length
+ * (16-17), the flags/fragment halfword (20-21; 0x4000 = DF, no fragment)
+ * and the TTL/protocol pair (22/23). Writing the TTL into the flags byte
+ * was a latent field corruption (R3.7/N6). */
+static inline void ip_put_meta(uint8_t *out, uint16_t total_len, uint8_t proto, uint8_t ttl)
+{
+    out[16] = (uint8_t)(total_len >> 8);
+    out[17] = (uint8_t)(total_len & 0xFFu);
+    out[20] = 0x40u; /* DF, no fragment */
+    out[21] = 0x00u;
+    out[22] = ttl;
+    out[23] = proto;
+}
+
 #endif /* NET_IP_H */

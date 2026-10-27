@@ -346,14 +346,9 @@ int net_stack_udp_send(uint32_t dst_ip, uint16_t dst_port, uint16_t src_port,
     ip_len = IP_MIN + (unsigned long)UDP_HDR_LEN + len;
     frame_out[14] = IP_VER_IHL;
     frame_out[15] = IP_TOS_DSCP;
-    frame_out[16] = (uint8_t)(ip_len >> 8);
-    frame_out[17] = (uint8_t)(ip_len & 0xFFu);
     frame_out[18] = 0x12;
     frame_out[19] = 0x34;
-    frame_out[20] = IP_TTL_DEFAULT;
-    frame_out[21] = 0x00;
-    frame_out[22] = 64;
-    frame_out[23] = IP_PROTO_UDP;
+    ip_put_meta(frame_out, (uint16_t)ip_len, IP_PROTO_UDP, IP_TTL_DEFAULT);
     frame_out[24] = 0;
     frame_out[25] = 0;
     stack_ip_put(frame_out, 26, sip);

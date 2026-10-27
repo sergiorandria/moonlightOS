@@ -234,6 +234,17 @@ int main(void)
 {
     uint8_t arp[42];
     uint8_t ip[34];
+    /* R3.7/N6: the TTL belongs in the TTL byte (22); the flags/fragment
+     * halfword (20-21) must stay 0x4000 (DF). A builder that writes the
+     * TTL at 20 corrupts flags and leaves a hardcoded TTL at 22. */
+    {
+        uint8_t h[24];
+        memset(h, 0xAA, sizeof(h));
+        ip_put_meta(h, 0x0029u, IP_PROTO_UDP, 42u);
+        CHECK(h[16] == 0x00 && h[17] == 0x29);
+        CHECK(h[20] == 0x40 && h[21] == 0x00);
+        CHECK(h[22] == 42u && h[23] == IP_PROTO_UDP);
+    }
     memset(arp, 0, sizeof(arp));
     arp[12] = 0x08;
     arp[13] = 0x06;
@@ -467,7 +478,8 @@ int main(void)
         CHECK(flen == sizeof(expect));
         CHECK(memcmp(frame, expect, sizeof(expect)) == 0);
         CHECK(frame[12] == 0x08 && frame[13] == 0x00);
-        CHECK(frame[14] == 0x45 && frame[22] == 64 && frame[23] == IP_PROTO_UDP);
+        CHECK(frame[14] == 0x45 && frame[20] == 0x40 && frame[21] == 0x00 && frame[22] == IP_TTL_DEFAULT &&
+              frame[23] == IP_PROTO_UDP);
         CHECK(frame[34] == 0xC0 && frame[35] == 0x00);
         CHECK(frame[36] == 0x00 && frame[37] == 0x35);
         CHECK(frame[38] == 0x00 && frame[39] == 0x15);
