@@ -448,6 +448,20 @@ static int test_net_shape(void)
     return 0;
 }
 
+/* D7: a modern virtio transport must negotiate VIRTIO_F_VERSION_1. */
+static int test_version_1(void)
+{
+    uint32_t drv_hi = 0xDEADBEEFu;
+    CHECK(!v2_dma_negotiate_features(0u, &drv_hi));
+    CHECK(drv_hi == 0xDEADBEEFu); /* unchanged on refusal */
+    CHECK(v2_dma_negotiate_features(V2_VIRTIO_F_VERSION_1, &drv_hi));
+    CHECK(drv_hi == V2_VIRTIO_F_VERSION_1);
+    CHECK(v2_dma_negotiate_features(0xFFFFFFFFu, &drv_hi));
+    CHECK(drv_hi == V2_VIRTIO_F_VERSION_1); /* no optional features offered */
+    CHECK(!v2_dma_negotiate_features(V2_VIRTIO_F_VERSION_1, 0));
+    return 0;
+}
+
 int main(void)
 {
     if (test_op_number() != 0)
@@ -477,6 +491,8 @@ int main(void)
     if (test_gui_shape() != 0)
         return 1;
     if (test_net_shape() != 0)
+        return 1;
+    if (test_version_1() != 0)
         return 1;
     puts("PASS: test_dma_window");
     return 0;

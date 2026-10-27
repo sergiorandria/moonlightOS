@@ -156,16 +156,26 @@ static void dma_wr_desc(unsigned long pa, const v2_dma_ring_entry_t *e)
  * owner parks). */
 static int dma_device_negotiate(volatile uint32_t *regs)
 {
+    uint32_t dev_hi;
+    uint32_t drv_hi;
     regs[V2_MMIO_STATUS / 4u] = 0u; /* reset */
     asm volatile("fence iorw,iorw" ::: "memory");
     regs[V2_MMIO_STATUS / 4u] = V2_MMIO_STATUS_ACK | V2_MMIO_STATUS_DRIVER;
     asm volatile("fence iorw,iorw" ::: "memory");
-    /* No driver features: read the device set to advance the handshake, then
-     * offer zero (the pre-conversion drivers' policy). */
+    /* Modern transport: read both device-feature words, then offer
+     * VIRTIO_F_VERSION_1 (bit 32) and nothing optional. A device without
+     * the bit is legacy-only; fail closed rather than issue a handshake it
+     * will reject. */
     regs[V2_MMIO_DEVICE_FEATURES_SEL / 4u] = 0u;
     (void)regs[V2_MMIO_DEVICE_FEATURES / 4u];
+    regs[V2_MMIO_DEVICE_FEATURES_SEL / 4u] = 1u;
+    dev_hi = regs[V2_MMIO_DEVICE_FEATURES / 4u];
+    if (!v2_dma_negotiate_features(dev_hi, &drv_hi))
+        return 0;
     regs[V2_MMIO_DRIVER_FEATURES_SEL / 4u] = 0u;
     regs[V2_MMIO_DRIVER_FEATURES / 4u] = 0u;
+    regs[V2_MMIO_DRIVER_FEATURES_SEL / 4u] = 1u;
+    regs[V2_MMIO_DRIVER_FEATURES / 4u] = drv_hi;
     regs[V2_MMIO_STATUS / 4u] = V2_MMIO_STATUS_ACK | V2_MMIO_STATUS_DRIVER | V2_MMIO_STATUS_FEATURES_OK;
     asm volatile("fence iorw,iorw" ::: "memory");
     if (!(regs[V2_MMIO_STATUS / 4u] & V2_MMIO_STATUS_FEATURES_OK))

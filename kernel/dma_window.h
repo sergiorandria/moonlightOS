@@ -57,6 +57,20 @@
 #define V2_MMIO_STATUS_DRIVER_OK 4u
 #define V2_MMIO_STATUS_FEATURES_OK 8u
 
+/* VirtIO 1.x feature bit 32 lives in the high word (page 1, bit 0). A modern
+ * transport MUST accept it before the device will keep FEATURES_OK set; a
+ * driver that offers zero features is a legacy-only handshake. Keep the
+ * decision pure so the D7 policy is host-testable. */
+#define V2_VIRTIO_F_VERSION_1 1u /* high-word bit 0 == feature bit 32 */
+
+static inline int v2_dma_negotiate_features(uint32_t dev_hi, uint32_t *drv_hi)
+{
+    if (!drv_hi || !(dev_hi & V2_VIRTIO_F_VERSION_1))
+        return 0;
+    *drv_hi = V2_VIRTIO_F_VERSION_1;
+    return 1;
+}
+
 /* ---- Ring geometry. The kernel OWNS this layout: a converted driver names
  * only its ring frame's vpn and polls its own used ring. The split is
  * desc[V2_DMA_DESC_MAX] @0, avail @256, used @512, driver buffers from 1024.
