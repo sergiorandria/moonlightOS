@@ -29,7 +29,13 @@ int moonlight_yield(void);
  * @param msg_size   Size of message in bytes
  * @param resp       Pointer to response buffer (can be NULL)
  * @param resp_size  Size of response buffer
- * @return 0 on success, negative on error
+ * @return Bytes copied to resp (0 when no response was requested), or
+ *         negative on error
+ *
+ * Replies are matched on the low-level sender plus the request msg_id
+ * injected at bytes 4-7 (a zero msg_id is accepted for services that do
+ * not echo it). Traffic that does not match is kept in a bounded stash and
+ * returned by the next ipc_recv() for this thread.
  */
 int ipc_send_sync(uint32_t sender_tid, uint32_t target_tid, const void *msg, uint32_t msg_size, void *resp,
                   uint32_t resp_size);
@@ -68,8 +74,12 @@ int ipc_reply(uint32_t target_tid, const void *resp, uint32_t resp_size);
 /**
  * Check flow control status (queue pressure notification).
  *
+ * A SEND that the kernel refuses with V2_ERR_OVERFLOW latches bit 0 in
+ * this thread's helper state. The check clears the latch (read-to-clear),
+ * so a caller sees each overflow exactly once and can back off.
+ *
  * @param my_tid This thread's TID
- * @return Non-zero if flow control notification is pending (bit 0), 0 otherwise
+ * @return Non-zero once after an overflow (bit 0), 0 otherwise
  */
 uint32_t ipc_check_flow_control(uint32_t my_tid);
 
