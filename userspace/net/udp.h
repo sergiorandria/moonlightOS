@@ -1,4 +1,5 @@
-/* userspace/net/udp.h - UDP header view. Stub: parse only, no sockets. */
+/* userspace/net/udp.h - UDP header view + validation. Datagram queues and
+ * sockets live in sock.c / the net ELF; this header is the pure parser. */
 #ifndef NET_UDP_H
 #define NET_UDP_H
 

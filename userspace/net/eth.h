@@ -1,6 +1,6 @@
 /* userspace/net/eth.h - Ethernet header parse. Pure C, host-testable.
- * No MMIO. The live net ELF (v2_main.c) owns the NIC; this layer is the
- * next protocol stub above T_FWD frames. */
+ * No MMIO. The live net ELF (v2_main.c) owns the NIC; this is the first
+ * protocol layer applied to T_FWD frames. */
 #ifndef NET_ETH_H
 #define NET_ETH_H
 

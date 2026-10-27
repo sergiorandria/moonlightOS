@@ -1,6 +1,7 @@
-/* userspace/net/stack.h - Net stack stub API. Userspace only.
- * The kernel never includes this. RX-from-wire and sockets are future
- * work; classify() is the fail-closed parse used by tests and the stub. */
+/* userspace/net/stack.h - Net stack API (pure, host-testable). userspace only.
+ * The kernel never includes this. classify() is the fail-closed parse used
+ * by tests and by the live v2_main RX path; UDP/TCP socket state lives in
+ * sock.c behind the net ELF's S_* RPC. */
 #ifndef NET_STACK_H
 #define NET_STACK_H
 

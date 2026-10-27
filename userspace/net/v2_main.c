@@ -1,4 +1,5 @@
-/* userspace/net/v2_main.c - S3 net stub ELF (U-mode, phase 1).
+/* userspace/net/v2_main.c - Net ELF (U-mode): firewall RX audit, virtio
+ * TX/RX, UDP datagrams and TCP sockets over one RPC endpoint.
  *
  * Freestanding rv64, V2 UABI only (ecalls 0..7, see kernel/kboot.c). Linked
  * at the frame-window base via userspace/v2_user.ld; entry is _v2_start
@@ -17,9 +18,9 @@
  * T_DELIVER, stray T_DONE) are silently ignored: nothing ever waits on a
  * net reply, so no reply is ever sent.
  *
- * Phase-2 TX/link logic appends here; this loop stays as the fallback when
- * the link is down. All state is stack-local; string literals are private
- * rodata (U-mapped).
+ * TX/link logic (Task 4) runs from this same loop; when the link is down it
+ * keeps the audit fallback. All state is stack-local; string literals are
+ * private rodata (U-mapped).
  *
  * Task 4 (RX + live markers): RX-from-wire reuses the two DMA frames --
  * queue 0 gets one 2-desc chain mirroring the TX layout (12B virtio-net

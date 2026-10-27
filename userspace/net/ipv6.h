@@ -1,4 +1,6 @@
-/* userspace/net/ipv6.h - IPv6 ethernet payload. Stub: version+len only. */
+/* userspace/net/ipv6.h - IPv6 ethernet payload validation (version + length).
+ * Header view only: no IPv6 routing/stack is served yet, so consumers
+ * classify and drop after this check. */
 #ifndef NET_IPV6_H
 #define NET_IPV6_H
 

@@ -364,7 +364,7 @@ int net_stack_udp_send(uint32_t dst_ip, uint16_t dst_port, uint16_t src_port,
     frame_out[37] = (uint8_t)(dst_port & 0xFFu);
     frame_out[38] = (uint8_t)(ulen >> 8);
     frame_out[39] = (uint8_t)(ulen & 0xFFu);
-    frame_out[40] = 0; /* UDP checksum placeholder */
+    frame_out[40] = 0; /* checksum field is folded as zero, then filled in */
     frame_out[41] = 0;
     for (i = 0; i < (unsigned)len; i++)
         frame_out[42 + i] = payload[i]; /* Payload starts at offset 42 */
