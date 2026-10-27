@@ -15,6 +15,7 @@
 #define SHELL_PROGRAMS_H
 
 #include "shell_exec.h"
+#include "initrd_vfs.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -172,14 +173,17 @@ static inline int shell_exec_program(const char *name)
     return shell_exec((unsigned int)idx);
 }
 
-/* Query program metadata (size, availability, etc.) */
+/* Query program metadata: the image size from the initrd TOC.
+ * The TOC symbols are weak in userspace (kernel/initrd_data.c is linked
+ * only into the kernel image), so a normal shell ELF reports 0 here; a
+ * build that maps the TOC (or a host test that defines the symbols) gets
+ * the real size. Availability is still answered by shell_lookup_program. */
 static inline unsigned int shell_get_program_size(const char *name)
 {
     int idx = shell_lookup_program(name);
     if (idx < 0)
         return 0;
-    /* Would need to query initrd metadata; stub for now */
-    return 0; /* unknown */
+    return (unsigned int)initrd_get_size((unsigned int)idx);
 }
 
 #endif /* SHELL_PROGRAMS_H */

@@ -11,6 +11,19 @@
 
 #include "../userspace/shell_programs.h"
 
+/* Strong initrd TOC for the host test: the header's weak symbols resolve
+ * to these, exercising shell_get_program_size()'s real lookup path. */
+const uint32_t initrd_num_files = 11;
+const initrd_file_entry_t initrd_files[11] = {
+    {0, 4096},     /* 0 mem_server */
+    {4096, 8192},  /* 1 moonsh */
+    {0, 0},        /* 2 UNUSED */
+    {12288, 2048}, /* 3 console */
+    {14336, 1024}, /* 4 tty */
+    {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, /* 5..9 UNUSED */
+    {15360, 16384}, /* 10 gui */
+};
+
 #define CHECK(c)                                                                                                       \
     do                                                                                                                 \
     {                                                                                                                  \
@@ -42,6 +55,16 @@ int main(void)
     CHECK(shell_lookup_program("hello") == -1);
     CHECK(shell_lookup_program("") == -1);
     CHECK(shell_lookup_program("nope") == -1);
+
+    /* Sizes come from the (test-supplied) initrd TOC by packed index. */
+    CHECK(shell_get_program_size("mem_server") == 4096);
+    CHECK(shell_get_program_size("moonsh") == 8192);
+    CHECK(shell_get_program_size("console") == 2048);
+    CHECK(shell_get_program_size("tty") == 1024);
+    CHECK(shell_get_program_size("gui") == 16384);
+    CHECK(shell_get_program_size("cat") == 0); /* unpacked */
+    CHECK(shell_get_program_size("") == 0);
+
     printf("shell_programs ok\n");
     return 0;
 }

@@ -95,18 +95,20 @@ static inline int shell_exec(unsigned int idx)
     return (int)rc;
 }
 
-/* Wait for child thread to complete. Simple busy-wait polling.
- * Production systems would use IPC notifications (V2_WAIT + badge).
- * For shell, children typically park themselves (V2_PARK) when done,
- * so a polling loop can check if threads[child].state == T_PARKED.
- * Since userspace cannot read kernel thread state, this is a stub for now.
- * Real implementation would use: SEND(child_reply_ep, status) or IPC gate. */
+/* Wait for a child to exit.
+ *
+ * V2 has no parent/child link and no non-blocking thread-state query:
+ * SPAWN does not pass the parent TID, a thread may only RECV on its own
+ * endpoint, and there is no INFO syscall. A correct wait therefore needs a
+ * child-exit protocol (child SENDs status to a parent endpoint whose TID it
+ * was told at spawn time) or a kernel liveness signal. Until one lands this
+ * fails closed with -1: returning 0 here would falsely report that the
+ * child had completed. */
 static inline int shell_wait_child(int child_tid, int *status_out)
 {
     (void)child_tid;
     (void)status_out;
-    /* Placeholder: In production, use IPC to receive child's exit code. */
-    return 0;
+    return -1;
 }
 
 #endif /* SHELL_EXEC_H */
