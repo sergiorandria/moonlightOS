@@ -11,6 +11,7 @@
 #include "fbconsole.h" /* S4a kernel framebuffer console output */
 #include "initrd.h"
 #include "ipc.h"
+#include "ipc_deadlock.h"
 #include "irq.h"
 #include "kinternal.h"
 #include "qube.h"
@@ -49,6 +50,7 @@ void kboot(void)
     kputs("v2 stage2: S-mode entry (OpenSBI)\n");
     for (int e = 0; e < V2_NEP; e++) /* bound: V2_NEP (11) */
         v2_ep_init(&eps[e]);
+    ipc_deadlock_init();
     frame_pool_init();
     qube_init(qube_of, (unsigned long)NTHREADS); /* all threads start in qube 0 */
     initrd_init();

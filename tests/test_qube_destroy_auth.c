@@ -83,6 +83,15 @@ int initrd_lookup(uint32_t idx, const uint8_t **out_ptr, uint32_t *out_size)
     (void)out_size;
     return -1;
 }
+/* R2.5: teardown must drop the dying tid's wait-for edges. Record calls so
+ * the reclaim vector can assert it (the graph itself is pinned by
+ * test_ipc_production). */
+static int deadlock_end_calls[NTHREADS];
+void ipc_deadlock_wait_end(int waiter)
+{
+    if (waiter >= 0 && waiter < NTHREADS)
+        deadlock_end_calls[waiter]++;
+}
 int v2_elf_load(const uint8_t *a, size_t b, v2_caps_t *c, unsigned long d, uint64_t *e, uint64_t *f)
 {
     (void)a;
@@ -130,6 +139,7 @@ static void reset_state(void)
         qube_of[t] = 0;
         u_sp[t] = 0;
         v2_ep_init(&eps[t]);
+        deadlock_end_calls[t] = 0;
     }
     for (int t = 0; t < V2_CAP_THREADS; t++)
         for (int s = 0; s < V2_CAP_SLOTS; s++)
@@ -198,6 +208,11 @@ int main(void)
     CHECK(vm_clear_calls[1] == 1);
     CHECK(vm_clear_calls[2] == 1);
     CHECK(vm_clear_calls[3] == 0);
+    /* (d) each dying tid's wait-for edges are dropped; the survivor's are
+     * not touched. */
+    CHECK(deadlock_end_calls[1] == 1);
+    CHECK(deadlock_end_calls[2] == 1);
+    CHECK(deadlock_end_calls[3] == 0);
     /* The survivor's route + line are untouched. */
     CHECK(irq_lookup(3, &tid, &kind, &bits));
     CHECK(tid == 3);
@@ -248,10 +263,12 @@ int main(void)
      * records the calls; the real frame_teardown_owned drops the caps). */
     CHECK(teardown_calls[1] == 2);
     CHECK(vm_clear_calls[1] == 1);
+    CHECK(deadlock_end_calls[1] == 1);
     CHECK(!irq_lookup(5, &tid, &kind, &bits));
     CHECK(!irq_plic_is_enabled(5));
     /* A bad tid is a fail-closed no-op. */
     CHECK(v2_tid_reclaim((unsigned long)NTHREADS) == 0);
+    CHECK(deadlock_end_calls[1] == 1);
 
     /* Label 0 still rejected (existing behavior preserved). */
     reset_state();

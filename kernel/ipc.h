@@ -29,6 +29,9 @@
 #define V2_OK 0
 #define V2_ERR_INVALID (-1)
 #define V2_ERR_OVERFLOW (-2)
+/* A blocked sender was released by the wait-cycle breaker: its queued
+ * message was withdrawn, so the call failed and the peer owns nothing. */
+#define V2_ERR_DEADLOCK (-3)
 
 /* U-region layout (mirrors linker.ld: .utext @0x80400000 2M, .udata @0x80600000 2M).
  * R1.1 note: .udata is now mapped into NO thread (per-thread stacks live at
@@ -178,6 +181,33 @@ static inline int v2_q_take_send(v2_ep_t *ep, v2_slot_t *out)
     ep->send_head = (ep->send_head + 1) % V2_IPC_Q;
     ep->send_len--;
     return V2_OK;
+}
+
+/* Withdraw the NEWEST queued send by `sender` from ep (R2.5 deadlock break):
+ * a sender blocks after queueing exactly one message, so removing the newest
+ * one undoes that send without disturbing earlier accepted messages. Compacts
+ * the ring in place. Returns 1 if a message was dropped, 0 if none. */
+static inline int v2_q_drop_last(v2_ep_t *ep, unsigned long sender)
+{
+    int i, drop = -1;
+    if (!ep || ep->send_len <= 0)
+        return 0;
+    for (i = 0; i < ep->send_len; i++) /* bound: V2_IPC_Q */
+    {
+        int idx = (ep->send_head + i) % V2_IPC_Q;
+        if (ep->sendq[idx].sender == sender)
+            drop = i;
+    }
+    if (drop < 0)
+        return 0;
+    for (i = drop; i < ep->send_len - 1; i++) /* bound: V2_IPC_Q */
+    {
+        int dst = (ep->send_head + i) % V2_IPC_Q;
+        int src = (ep->send_head + i + 1) % V2_IPC_Q;
+        ep->sendq[dst] = ep->sendq[src];
+    }
+    ep->send_len--;
+    return 1;
 }
 
 /* Copy-out with explicit truncation: returns V2_OK (full) or

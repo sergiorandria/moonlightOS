@@ -16,6 +16,8 @@
 
 #include <stdint.h>
 
+#include "ipc.h"
+
 /* Compile-time enable/disable for deadlock detection */
 #define IPC_DEADLOCK_ENABLED 1
 
@@ -64,6 +66,22 @@ void ipc_deadlock_tick(void);
 /* Check for deadlock (call periodically) */
 int ipc_deadlock_check(void);
 
+/* Cycle-only check (R2.5): ignore the long-wait timeout, so a busy but
+ * non-circular wait is never forcibly broken. */
+int ipc_deadlock_check_cycle(void);
+
+/* Break the reported wait cycle (R2.5): withdraw one blocked sender's newest
+ * queued message, wake it with V2_ERR_DEADLOCK, and clear the cycle. The
+ * scheduler supplies the effects (it owns threads[]/eps[]) so this policy is
+ * host-testable with spies. Returns 1 if a sender was released, 0 otherwise. */
+typedef struct
+{
+    int (*drop_send)(int ep, int sender); /* 1 = dropped, 0 = none */
+    void (*wake)(int tid, int status);
+} ipc_deadlock_ops_t;
+
+int ipc_deadlock_break(const ipc_deadlock_ops_t *ops);
+
 /* Get deadlock cycle information */
 int ipc_deadlock_get_cycle(int *cycle, int *length);
 
@@ -81,6 +99,8 @@ static inline void ipc_deadlock_wait_begin(int waiter, int target) {}
 static inline void ipc_deadlock_wait_end(int waiter) {}
 static inline void ipc_deadlock_tick(void) {}
 static inline int ipc_deadlock_check(void) { return 0; }
+static inline int ipc_deadlock_check_cycle(void) { return 0; }
+static inline int ipc_deadlock_break(const ipc_deadlock_ops_t *ops) { (void)ops; return 0; }
 static inline int ipc_deadlock_get_cycle(int *cycle, int *length) { return 0; }
 static inline void ipc_deadlock_clear(void) {}
 static inline void ipc_deadlock_print_report(void) {}

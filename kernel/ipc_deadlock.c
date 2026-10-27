@@ -114,24 +114,10 @@ static int dfs_cycle_detection(int node, int start_node) {
 /* ============================================================================
  * Deadlock Check
  * ============================================================================ */
-int ipc_deadlock_check(void) {
-    /* Check for timeout deadlocks first */
-    uint64_t current_tick = state.tick;
-
-    for (int i = 0; i < state.edge_count; i++) {
-        if (state.edges[i].active) {
-            uint64_t wait_duration = current_tick - state.edges[i].start;
-            if (wait_duration > IPC_DEADLOCK_TIMEOUT_TICKS) {
-                /* Timeout detected - likely deadlock */
-                state.deadlock_detected = 1;
-                state.deadlock_cycle[0] = state.edges[i].waiter;
-                state.deadlock_cycle[1] = state.edges[i].target;
-                state.cycle_length = 2;
-                return 1;
-            }
-        }
-    }
-
+/* Cycle-only detection: the DFS half of ipc_deadlock_check, with no
+ * long-wait timeout. sched_tick uses this so a legitimately slow but
+ * acyclic wait is never broken (R2.5). */
+int ipc_deadlock_check_cycle(void) {
     /* Check for circular wait (cycle detection) */
     for (int i = 0; i < IPC_DEADLOCK_MAX_THREADS; i++) {
         /* Reset visited array */
@@ -153,6 +139,27 @@ int ipc_deadlock_check(void) {
     }
 
     return 0;
+}
+
+int ipc_deadlock_check(void) {
+    /* Check for timeout deadlocks first */
+    uint64_t current_tick = state.tick;
+
+    for (int i = 0; i < state.edge_count; i++) {
+        if (state.edges[i].active) {
+            uint64_t wait_duration = current_tick - state.edges[i].start;
+            if (wait_duration > IPC_DEADLOCK_TIMEOUT_TICKS) {
+                /* Timeout detected - likely deadlock */
+                state.deadlock_detected = 1;
+                state.deadlock_cycle[0] = state.edges[i].waiter;
+                state.deadlock_cycle[1] = state.edges[i].target;
+                state.cycle_length = 2;
+                return 1;
+            }
+        }
+    }
+
+    return ipc_deadlock_check_cycle();
 }
 
 /* ============================================================================
@@ -182,6 +189,44 @@ void ipc_deadlock_clear(void) {
     for (int i = 0; i < IPC_DEADLOCK_MAX_THREADS; i++) {
         state.deadlock_cycle[i] = -1;
     }
+}
+
+/* Break one cycle: release the first member whose newest queued send can be
+ * withdrawn. Withdrawing the message keeps the peer's queue consistent (the
+ * caller sees V2_ERR_DEADLOCK, not a phantom success), and ending the wait
+ * edge lets the peer proceed when the released thread later receives. */
+int ipc_deadlock_break(const ipc_deadlock_ops_t *ops) {
+    int cycle[IPC_DEADLOCK_MAX_THREADS];
+    int length = 0;
+    int i, j;
+
+    if (!ops || !ipc_deadlock_get_cycle(cycle, &length) || length <= 0)
+        return 0;
+
+    for (i = 0; i < length; i++) {
+        int victim = cycle[i];
+        int ep = -1;
+        for (j = 0; j < state.edge_count; j++) {
+            if (state.edges[j].active && state.edges[j].waiter == victim) {
+                ep = state.edges[j].target;
+                break;
+            }
+        }
+        if (ep < 0 || !ops->drop_send)
+            continue;
+        if (!ops->drop_send(ep, victim))
+            continue;
+        ipc_deadlock_wait_end(victim);
+        if (ops->wake)
+            ops->wake(victim, V2_ERR_DEADLOCK);
+        ipc_deadlock_clear();
+        return 1;
+    }
+
+    /* A reported cycle with no withdrawable message is stale (the send was
+     * taken or the waiter died): clear it so it cannot wedge detection. */
+    ipc_deadlock_clear();
+    return 0;
 }
 
 /* ============================================================================

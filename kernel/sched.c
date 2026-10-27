@@ -32,6 +32,32 @@ v2_ep_t eps[V2_NEP];
 _Static_assert(V2_NEP <= V2_CAP_THREADS, "endpoint count rides the thread cap (EP i owned by tid i)");
 v2_caps_t caps;
 
+/* R2.5: effects the deadlock breaker needs. Keeping the policy in
+ * ipc_deadlock.c and the thread/queue effects here lets the resolver be
+ * host-tested with spies while the kernel binds the real scheduler. */
+static int deadlock_drop_send(int ep, int sender)
+{
+    if (ep < 0 || ep >= V2_NEP || sender < 0)
+        return 0;
+    return v2_q_drop_last(&eps[ep], (unsigned long)sender);
+}
+
+static void deadlock_wake(int tid, int status)
+{
+    if (tid < 0 || tid >= NTHREADS)
+        return;
+    if (threads[tid].state != T_BLOCKED || threads[tid].wait_kind != V2_WK_SEND)
+        return;
+    threads[tid].state = T_RUNNABLE;
+    threads[tid].wait_kind = V2_WK_NONE;
+    threads[tid].regs[10] = (uint64_t)(long)status;
+    kputs("DLK: broke wait cycle at tcb=");
+    kputdec((unsigned long)tid);
+    kputs("\n");
+}
+
+static const ipc_deadlock_ops_t deadlock_ops = {deadlock_drop_send, deadlock_wake};
+
 uctx_t *cur_ctx; /* read by trap.S */
 uintptr_t trap_stack_top;
 
@@ -100,6 +126,15 @@ __attribute__((noreturn)) void halt_no_runnable(void)
      * sie should read 0x220 minus STIE (timer parked); SEIE must stay set
      * or no external IRQ can ever wake us again. */
     uint64_t sie_v = 0, sip_v = 0, sst_v = 0, sepc_v = 0, stvec_v = 0, satp_v = 0;
+    /* R2.5: a circular wait can reach halt directly (the second sender's
+     * pick_next finds no runnable peer). Withdraw a queued message and wake
+     * one sender before parking; enter_thread then resumes it. */
+    if (ipc_deadlock_check_cycle() && ipc_deadlock_break(&deadlock_ops))
+    {
+        int n = pick_next();
+        if (n >= 0)
+            enter_thread(n);
+    }
     asm volatile("csrr %0, sie" : "=r"(sie_v));
     asm volatile("csrr %0, sip" : "=r"(sip_v));
     asm volatile("csrr %0, sstatus" : "=r"(sst_v));
@@ -218,6 +253,10 @@ void sched_tick(void)
      * blocking, so they are safe on the trap path (no nested trap). */
     kernel_monitor_tick();   /* kernel uptime + per-subsystem clock */
     ipc_deadlock_tick();     /* wait-for graph clock (deadlock timeouts) */
+    /* R2.5: detect and break a circular wait on the scheduling clock, so a
+     * cycle does not require the all-blocked halt path to be noticed. */
+    if (ipc_deadlock_check_cycle())
+        (void)ipc_deadlock_break(&deadlock_ops);
     ipc_flow_control_tick(); /* adaptive threshold / backpressure timeout */
     /* Timer preemption: rotate from the current TID so runnable
      * peers receive a turn before this thread is selected again. */

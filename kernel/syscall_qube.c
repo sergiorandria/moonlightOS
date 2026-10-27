@@ -9,6 +9,7 @@
 #include "elf.h"
 #include "frames.h"
 #include "initrd.h"
+#include "ipc_deadlock.h"
 #include "irq.h"
 #include "kinternal.h"
 #include "qube.h"
@@ -36,6 +37,9 @@ unsigned long v2_tid_reclaim(unsigned long t)
         v2_pte_clear(t, (unsigned long)i);
     (void)irq_release_tid((int)t);
     vm_clear_device_leaves((int)t);
+    /* R2.5: a dead waiter must not leave a wait-for edge behind, or the
+     * cycle scanner would treat a freed tid as a live participant. */
+    ipc_deadlock_wait_end((int)t);
     threads[t].state = T_DEAD;
     threads[t].wait_kind = V2_WK_NONE;
     threads[t].ipc_ptr = 0;

@@ -77,7 +77,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 | K5 | **High** | `FORK` maps no child stack and sets `sepc = parent+8`, skipping an instruction; reachable from the shell. | `kernel/vm.c:379-401`, `kernel/syscall_proc.c:256-257` |
 | K6 | **High** | Fault/park never reclaims frames/caps; slot reuse keys only on `T_DEAD`. ~10 parked threads exhaust the 128-frame pool → DoS. | `kernel/syscall.c:261`, `kernel/syscall_proc.c:98` |
 | K7 | **High** | `SPAWN` slot reuse snapshots `caps.vm` only, then wipes `caps.caps` → cap-only frames leak. | `kernel/syscall_proc.c:122-134` |
-| K8 | **High** | Deadlock detection inert: `ipc_deadlock_check()` is linked but never called; `halt_no_runnable` parks forever. One A↔B wait wedges the machine. | `kernel/ipc_deadlock.c:117`, `kernel/sched.c:96-97,220` |
+| K8 | **High** | **FIXED 2026-10-27 (R2.5).** Deadlock detection was linked but inert: `ipc_deadlock_check()` had no caller and `halt_no_runnable` parked forever. The scheduler now runs a cycle-only scan from `sched_tick` and, on the all-blocked halt path, breaks a detected cycle before parking: the first blocked sender whose newest queued message can be withdrawn is released with `V2_ERR_DEADLOCK` (the message is removed with `v2_q_drop_last`, so the peer queue stays consistent), its wait edge ends, and the cycle state clears. Thread teardown also drops its wait edges, and boot initializes the graph. Pin: `test_ipc_production` spies on the resolver (exactly one wake, right endpoint/sender, fallback to the next member, no effects without a cycle) and pins that the cycle-only check ignores a long acyclic wait; an inert breaker fails the test. | `kernel/ipc_deadlock.c/.h`, `kernel/ipc.h`, `kernel/sched.c`, `kernel/syscall_qube.c`, `kernel/kboot.c`; `tests/test_ipc_production.c` |
 | K9 | **Med** | 4 KB `trap_stack` with no guard page carries the whole syscall/spawn path. | `kernel/sched.c:49` |
 | K10 | **Med** | `V2_INV_ELF_MAP` truncates the returned entry point to `int` (user VAs are ≥ `0x80000000`). | `kernel/syscall_proc.c:67` |
 | K11 | **Med** | `kernel_monitor_print_summary` loops to 16 over a 10-entry name table (OOB read once subsys ≥ 10 used). | `kernel/kernel_monitor.c:217-222` |
@@ -168,7 +168,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 - **R2.2** The qube gate MUST apply to queued sends, not only handoff.
 - **R2.3** A denied message MUST be dropped so the endpoint recovers.
 - **R2.4** `sys_notify` MUST enforce qube policy.
-- **R2.5** Circular waits MUST be detected and broken from `sched_tick`. (K8)
+- **R2.5** Circular waits MUST be detected and broken from `sched_tick`. (K8) — **Satisfied 2026-10-27:** `sched_tick` runs a cycle-only scan and `halt_no_runnable` breaks a cycle before parking. The breaker withdraws one blocked sender's newest queued message, wakes it with `V2_ERR_DEADLOCK`, ends its wait edge and clears the cycle; teardown clears dead edges. Spy pins cover victim choice, fallback, message withdrawal and the acyclic-timeout distinction.
 - **R2.6** IPC backpressure bits MUST not collide with the user notify namespace.
 
 ### Phase 3 — Correctness bugs

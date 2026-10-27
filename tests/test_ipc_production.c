@@ -34,6 +34,38 @@ void kputhex(uint64_t v) { (void)v; }
         } \
     } while (0)
 
+/* R2.5 spies: the resolver owns the policy; the scheduler owns the effects. */
+static int spy_drop_calls, spy_drop_ep, spy_drop_sender, spy_drop_ret;
+static int spy_drop_only = -1; /* >=0: only this sender's message exists */
+static int spy_wake_calls, spy_wake_tid, spy_wake_status;
+
+static int spy_drop(int ep, int sender)
+{
+    spy_drop_calls++;
+    spy_drop_ep = ep;
+    spy_drop_sender = sender;
+    if (spy_drop_only >= 0)
+        return sender == spy_drop_only;
+    return spy_drop_ret;
+}
+
+static void spy_wake(int tid, int status)
+{
+    spy_wake_calls++;
+    spy_wake_tid = tid;
+    spy_wake_status = status;
+}
+
+static const ipc_deadlock_ops_t spy_ops = {spy_drop, spy_wake};
+
+static void spy_reset(int drop_ret)
+{
+    spy_drop_calls = spy_drop_ep = spy_drop_sender = 0;
+    spy_drop_ret = drop_ret;
+    spy_drop_only = -1;
+    spy_wake_calls = spy_wake_tid = spy_wake_status = 0;
+}
+
 static int test_flow_control(void)
 {
     ipc_fc_stats_t stats;
@@ -188,6 +220,62 @@ static int test_deadlock(void)
     ipc_deadlock_wait_begin(-1, 99);
     ipc_deadlock_wait_begin(IPC_DEADLOCK_MAX_THREADS, 0);
     CHECK(ipc_deadlock_check() == 0);
+
+    /* R2.5: cycle-only check ignores a long acyclic wait. */
+    ipc_deadlock_init();
+    ipc_deadlock_wait_begin(5, 6);
+    for (int i = 0; i < IPC_DEADLOCK_TIMEOUT_TICKS + 1; i++)
+        ipc_deadlock_tick();
+    CHECK(ipc_deadlock_check() == 1);
+    CHECK(ipc_deadlock_check_cycle() == 0);
+
+    /* R2.5: withdrawing the newest send preserves earlier accepted ones. */
+    {
+        v2_ep_t q;
+        v2_slot_t out;
+        uint64_t w[1] = {7};
+        v2_ep_init(&q);
+        CHECK(v2_q_send(&q, 0, w, 1) == V2_OK);
+        CHECK(v2_q_send(&q, 1, w, 1) == V2_OK);
+        CHECK(v2_q_send(&q, 0, w, 1) == V2_OK);
+        CHECK(v2_q_drop_last(&q, 0) == 1);
+        CHECK(q.send_len == 2);
+        CHECK(v2_q_take_send(&q, &out) == V2_OK && out.sender == 0);
+        CHECK(v2_q_take_send(&q, &out) == V2_OK && out.sender == 1);
+        CHECK(v2_q_take_send(&q, &out) == V2_ERR_OVERFLOW);
+        CHECK(v2_q_drop_last(&q, 9) == 0);
+    }
+
+    /* R2.5: a detected cycle wakes exactly one sender with an error after
+     * dropping its queued message, and clears the cycle state. */
+    ipc_deadlock_init();
+    ipc_deadlock_wait_begin(0, 1);
+    ipc_deadlock_wait_begin(1, 0);
+    CHECK(ipc_deadlock_check_cycle() == 1);
+    spy_reset(1);
+    CHECK(ipc_deadlock_break(&spy_ops) == 1);
+    CHECK(spy_drop_calls == 1 && spy_drop_ep == 1 && spy_drop_sender == 0);
+    CHECK(spy_wake_calls == 1 && spy_wake_tid == 0 &&
+          spy_wake_status == V2_ERR_DEADLOCK);
+    CHECK(ipc_deadlock_get_cycle(cycle, &length) == 0);
+
+    /* If the first member's message is already gone, try the next one. */
+    ipc_deadlock_init();
+    ipc_deadlock_wait_begin(0, 1);
+    ipc_deadlock_wait_begin(1, 0);
+    CHECK(ipc_deadlock_check_cycle() == 1);
+    spy_reset(0);
+    spy_drop_only = 1;
+    CHECK(ipc_deadlock_break(&spy_ops) == 1);
+    CHECK(spy_drop_calls == 2);
+    CHECK(spy_drop_ep == 0 && spy_drop_sender == 1);
+    CHECK(spy_wake_calls == 1 && spy_wake_tid == 1);
+
+    /* No cycle => no effects. */
+    ipc_deadlock_init();
+    spy_reset(1);
+    CHECK(ipc_deadlock_break(&spy_ops) == 0);
+    CHECK(spy_drop_calls == 0 && spy_wake_calls == 0);
 
     return 0;
 }
