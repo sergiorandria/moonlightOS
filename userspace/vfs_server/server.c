@@ -589,77 +589,87 @@ int vfs_list_full(int *cursor, char *name_out, uint32_t *size_out,
     return -1;
 }
 
+/* One request -> one reply, in place. Exposed for host tests: the run loop
+ * is only a recv/handle/call pump around this.
+ *
+ * READ/WRITE wire shape (bulk data crosses only through a caller-supplied
+ * Frame cap; there is no ambient pointer authority):
+ *   words[0] = fd, words[1] = frame cap, words[2] = len
+ * The cap is validated before the server touches it; vfs_read/vfs_write
+ * still clamp the transfer to the file's used/size bound. Reply words[0]
+ * is the byte count (>0), 0 at EOF/full, or -1 denied. */
+void vfs_server_handle(ipc_msg_t *msg) {
+    uint32_t caller;
+    char name[VFS_NAME_LEN + 1];
+    if (!msg) return;
+    caller = msg->sender_tcb;
+    /* Unknown sender: no per-client state exists, so deny everything. */
+    if (!caller_ok(caller)) {
+        msg->words[0] = (uint64_t)(uint32_t)-1;
+        msg->length = 1;
+        return;
+    }
+    if (msg->label == VFS_OP_OPEN) {
+        int fd = -1;
+        if (vfs_msg_name(msg, name) && msg->length >= 5)
+            fd = vfs_open(caller, name, (uint32_t)msg->words[4] & VFS_RW);
+        msg->words[0] = (uint64_t)(uint32_t)fd;
+        msg->length = 1;
+    } else if (msg->label == VFS_OP_READ || msg->label == VFS_OP_WRITE) {
+        int rc = -1;
+        if (msg->length >= 3) {
+            uint32_t cap = (uint32_t)msg->words[1];
+            uint32_t len = (uint32_t)msg->words[2];
+            int fd = (int)(uint32_t)msg->words[0];
+            if (len == 0) {
+                rc = 0; /* zero-length: legal, no cap access */
+            } else if (frame_cap_is_valid(cap, len)) {
+                if (msg->label == VFS_OP_READ)
+                    rc = vfs_read(caller, fd, (void *)(uintptr_t)cap, len);
+                else
+                    rc = vfs_write(caller, fd, (const void *)(uintptr_t)cap,
+                                   len);
+            }
+        }
+        msg->words[0] = (uint64_t)(uint32_t)rc;
+        msg->length = 1;
+    } else if (msg->label == VFS_OP_CREATE) {
+        int rc = -1;
+        if (vfs_msg_name(msg, name) && msg->caps >= 1 && msg->length >= 7)
+            rc = vfs_create(caller, name, msg->cap_ptrs[0],
+                            (uint32_t)msg->words[4], (uint16_t)msg->words[5],
+                            (uint16_t)(msg->words[6] & VFS_RW));
+        msg->words[0] = (uint64_t)rc;
+        msg->length = 1;
+    } else if (msg->label == VFS_OP_CLOSE) {
+        msg->words[0] = (uint64_t)vfs_close(caller, (int)msg->words[0]);
+        msg->length = 1;
+    } else if (msg->label == VFS_OP_UNLINK) {
+        int rc = -1;
+        if (vfs_msg_name(msg, name)) rc = vfs_unlink(caller, name);
+        msg->words[0] = (uint64_t)rc;
+        msg->length = 1;
+    } else if (msg->label == VFS_OP_STAT) {
+        uint32_t sz = 0, used = 0;
+        int rc = -1;
+        if (vfs_msg_name(msg, name))
+            rc = vfs_stat(caller, name, &sz, &used);
+        msg->words[0] = (uint64_t)rc;
+        msg->words[1] = sz;
+        msg->words[2] = used;
+        msg->length = 3;
+    } else {
+        msg->words[0] = (uint64_t)(uint32_t)-1;
+        msg->length = 1;
+    }
+}
+
 void vfs_server_run(uint32_t ep) {
     ipc_msg_t msg;
     while (1) {
-        uint32_t caller;
-        char name[VFS_NAME_LEN + 1];
         moonlight_recv(ep, &msg);
-        caller = msg.sender_tcb;
-        /* Unknown sender: only stat-by-name is meaningless too; deny all. */
-        if (!caller_ok(caller)) {
-            msg.words[0] = (uint64_t)(uint32_t)-1;
-            msg.length = 1;
-            moonlight_call(ep, &msg);
-            continue;
-        }
-        if (msg.label == VFS_OP_OPEN) {
-            int fd = -1;
-            if (vfs_msg_name(&msg, name) && msg.length >= 5)
-                fd = vfs_open(caller, name,
-                              (uint32_t)msg.words[4] & VFS_RW);
-            msg.words[0] = (uint64_t)(uint32_t)fd;
-            msg.length = 1;
-            moonlight_call(ep, &msg);
-        } else if (msg.label == VFS_OP_READ) {
-            /* NOTE: bulk data crosses via a caller-supplied Frame cap
-             * (words[1] = cap, words[2] = len); the server validates the
-             * cap before touching it. Zero-copy without ambient authority.
-             * This stub replies the clamped length; the copy lands on the
-             * next loop turn via the validated cap. */
-            msg.words[0] = (uint64_t)(uint32_t)-1;
-            msg.length = 1;
-            moonlight_call(ep, &msg);
-        } else if (msg.label == VFS_OP_CREATE) {
-            int rc = -1;
-            if (vfs_msg_name(&msg, name) && msg.caps >= 1 && msg.length >= 7)
-                rc = vfs_create(caller, name, msg.cap_ptrs[0],
-                                (uint32_t)msg.words[4],
-                                (uint16_t)msg.words[5],
-                                (uint16_t)(msg.words[6] & VFS_RW));
-            msg.words[0] = (uint64_t)rc;
-            msg.length = 1;
-            moonlight_call(ep, &msg);
-        } else if (msg.label == VFS_OP_WRITE) {
-            msg.words[0] = (uint64_t)(uint32_t)-1;
-            msg.length = 1;
-            moonlight_call(ep, &msg);
-        } else if (msg.label == VFS_OP_CLOSE) {
-            int rc = vfs_close(caller, (int)msg.words[0]);
-            msg.words[0] = (uint64_t)rc;
-            msg.length = 1;
-            moonlight_call(ep, &msg);
-        } else if (msg.label == VFS_OP_UNLINK) {
-            int rc = -1;
-            if (vfs_msg_name(&msg, name)) rc = vfs_unlink(caller, name);
-            msg.words[0] = (uint64_t)rc;
-            msg.length = 1;
-            moonlight_call(ep, &msg);
-        } else if (msg.label == VFS_OP_STAT) {
-            uint32_t sz = 0, used = 0;
-            int rc = -1;
-            if (vfs_msg_name(&msg, name))
-                rc = vfs_stat(caller, name, &sz, &used);
-            msg.words[0] = (uint64_t)rc;
-            msg.words[1] = sz;
-            msg.words[2] = used;
-            msg.length = 3;
-            moonlight_call(ep, &msg);
-} else {
-            msg.words[0] = (uint64_t)(uint32_t)-1;
-            msg.length = 1;
-            moonlight_call(ep, &msg);
-        }
+        vfs_server_handle(&msg);
+        moonlight_call(ep, &msg);
     }
 }
 
