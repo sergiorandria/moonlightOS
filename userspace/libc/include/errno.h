@@ -1,11 +1,13 @@
-/* Moonlight libc - errno. Single-threaded: one global (no TLS yet).
+/* Moonlight libc - errno.
  * Full asm-generic Linux value table (single source with
  * userspace/abi/linux_abi.h for the subset the kernel returns). */
+
 #pragma once
 
-extern int errno;
-
+/* R3.3: per-thread errno. Every access resolves through the thread's
+ * cell (see src/errno.c); there is deliberately no global int. */
 int *__errno_location(void);
+#define errno (*__errno_location())
 
 /* Keep in sync with ml_strerror() in src/stdio.c (every code needs text). */
 #define EPERM 1

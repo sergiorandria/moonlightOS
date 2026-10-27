@@ -104,6 +104,9 @@ static int __host_pthread_kill(unsigned long t, int sig) {
 
 long __ml_ret(long r);
 
+/* R3.3: errno cell release on thread exit (errno.c). */
+void __ml_errno_forget(void);
+
 #define ML_PTHREAD_MAX 16
 #define ML_PTHREAD_STACK (32u * 1024u)
 
@@ -149,6 +152,7 @@ static void ml_run_slot(int slot) {
     void *arg = ml_threads[slot].arg;
     void *r = 0;
     if (fn) r = fn(arg);
+    __ml_errno_forget(); /* R3.3: release this tid's errno cell */
     ml_spin_lock(&ml_threads_lock);
     ml_threads[slot].ret = r;
     ml_threads[slot].done = 1;
@@ -434,6 +438,7 @@ void pthread_exit(void *ret) {
         }
     }
     ml_spin_unlock(&ml_threads_lock);
+    __ml_errno_forget(); /* R3.3: leaving via pthread_exit */
 #ifdef __riscv
     {
         long code = 0;

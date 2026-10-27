@@ -110,6 +110,10 @@ int usleep(unsigned us) {
  * wrappers are covered against the real kernel in test_libc_sys.c). */
 int getpid(void) { return 42; }
 
+/* Host identity for the R3.3 errno table: a unique value per host thread,
+ * matching the "tid" role of gettid() on target. */
+int gettid(void) { return (int)(unsigned long)pthread_self(); }
+
 int sched_yield(void) { return 0; }
 
 int fstat(int fd, struct stat *st) {
@@ -191,6 +195,23 @@ static int emit_v(FILE *f, const char *fmt, ...) {
  * drives the REAL libc allocator above from four threads at once. Without
  * the heap lock the K&R free list corrupts and this faults or wedges. */
 static int alloc_thread_fail;
+
+/* R3.3: each thread must see its own errno cell. The host threads record
+ * the address of their cell and a value written before a context switch;
+ * with a single global the addresses are identical and the values clobber
+ * each other. */
+static int *errno_cell[4];
+static int errno_thread_fail;
+
+static void *errno_worker(void *arg) {
+    long id = (long)(intptr_t)arg;
+    errno_cell[id] = &errno;
+    errno = 1000 + (int)id;
+    sched_yield();
+    if (errno != 1000 + (int)id)
+        __atomic_store_n(&errno_thread_fail, 1, __ATOMIC_RELAXED);
+    return 0;
+}
 
 /* Launder an absurd size through volatile so GCC's compile-time
  * -Walloc-size-larger-than diagnostic does not fire: the point of the
@@ -340,6 +361,31 @@ int main(void) {
             CHECK(made == 4 &&
                       !__atomic_load_n(&alloc_thread_fail, __ATOMIC_RELAXED),
                   "threaded malloc/free/realloc");
+        }
+        {
+            pthread_t th[4];
+            long k;
+            int made = 0;
+            int distinct = 1;
+            errno = 777; /* main's value must survive the workers */
+            __atomic_store_n(&errno_thread_fail, 0, __ATOMIC_RELAXED);
+            for (k = 0; k < 4; k++) {
+                errno_cell[k] = 0;
+                if (pthread_create(&th[k], 0, errno_worker,
+                                   (void *)(intptr_t)k) == 0)
+                    made++;
+            }
+            for (k = 0; k < made; k++) pthread_join(th[k], 0);
+            CHECK(made == 4 &&
+                      !__atomic_load_n(&errno_thread_fail, __ATOMIC_RELAXED),
+                  "errno per-thread value");
+            for (k = 0; k < 4; k++) {
+                long m;
+                for (m = k + 1; m < 4; m++)
+                    if (errno_cell[k] == errno_cell[m]) distinct = 0;
+            }
+            CHECK(distinct, "errno per-thread cell");
+            CHECK(errno == 777, "errno main isolated");
         }
     }
 

@@ -118,7 +118,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 |----|-----|---------|----------|
 | N1 | **Critical** | **FIXED 2026-10-27 (R3.2).** `malloc` integer overflow for huge `n` returned an undersized block (heap overflow), and the K&R free list had no locking despite real threads. `malloc` now rejects sizes whose header arithmetic wraps (and `sbrk` byte counts beyond `INTPTR_MAX`), and every free-list/aligned-registry mutation runs under an atomic spinlock (critical sections allocate nothing, so it cannot self-deadlock). Pins: `malloc(SIZE_MAX…)` returns NULL/ENOMEM and a four-thread malloc/free/realloc stress (removing the lock segfaults it). | `userspace/libc/src/stdlib.c`; `tests/test_libc.c` |
 | N2 | **High** | TCP checksum computed over Ethernet wire length in the socket seam but IP total length in the demux path → padded frames (bare ACKs) silently dropped. | `net/tcp.h:325`/`net/sock.c:278` vs `net/stack.c:259` |
-| N3 | **High** | `errno` is a single global while the libc provides real threads. | `userspace/libc/src/errno.c:5` |
+| N3 | **High** | **FIXED 2026-10-27 (R3.3).** `errno` was one global while the libc provides real threads. `errno` is now the standard macro over `__errno_location()`, which maps the calling thread's id to a bounded cell (64 slots, atomic lock, no allocation); pthread exit paths release the cell so a reused tid starts at 0 and dead threads do not fill the table. Pin: four host threads see distinct cells, keep their own values across a yield, and do not disturb main's errno. | `userspace/libc/include/errno.h`, `userspace/libc/src/errno.c`, `userspace/libc/src/pthread.c`; `tests/test_libc.c` |
 | N4 | **High** | Detached threads never reaped (permanent `EAGAIN` after 16); stacks never `munmap`'d. | `userspace/libc/src/pthread.c:308-311` |
 | N5 | **High** | `vsnprintf` ignores integer precision and `#`. | `userspace/libc/src/stdio.c:34-38` |
 | N6 | **Med** | UDP builder writes the TTL macro into the IP flags byte. | `net/stack.c:353,355` |
@@ -174,7 +174,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 ### Phase 3 — Correctness bugs
 - **R3.1** The FDE KEK MUST derive from fresh CSPRNG bytes; cryptblk MUST fail closed unless the full seed arrives. (S1) — **Satisfied 2026-10-27:** vault answers RANDOM_REQ with four freshly generated DRBG words (qube 7 requester only), cryptblk rejects any reply that is not exactly four words from vault qube 6, and `test_fde_seed` pins the short-reply rejection plus boot-to-boot KEK divergence.
 - **R3.2** `malloc` MUST reject overflowing sizes; the allocator MUST be thread-safe; `realloc` MUST handle aligned blocks. (N1, N8) — **Satisfied 2026-10-27:** overflow and unexpressible `sbrk` sizes fail with ENOMEM; free-list and aligned-registry mutations are serialized by an atomic spinlock (a four-thread stress without the lock segfaults); aligned `realloc` translates to the raw base, preserves the alignment, and copies only usable bytes.
-- **R3.3** `errno` MUST be thread-local. (N3)
+- **R3.3** `errno` MUST be thread-local. (N3) — **Satisfied 2026-10-27:** `errno` expands to `*__errno_location()`; cells are keyed by thread id in a locked bounded table and released on pthread exit. A four-thread host pin (global variant fails) proves distinct cells and isolation from main.
 - **R3.4** Detached threads MUST be reaped; stacks unmapped. (N4)
 - **R3.5** `vsnprintf` MUST honour integer precision and `#`. (N5)
 - **R3.6** The socket-seam TCP checksum MUST use IP total length. (N2)
