@@ -7,6 +7,7 @@
 
 #include "caps.h"
 #include "dev_leaves.h"
+#include "frame_copy.h"
 #include "kinternal.h"
 #include "platform.h"
 
@@ -306,8 +307,7 @@ void v2_real_write(unsigned long frame, const uint8_t *src, size_t len)
     if (frame >= (unsigned long)V2_FRAMES_MAX || !src)
         return;
     dst = (volatile uint8_t *)(V2_FRAME_PHYS_BASE + frame * 4096UL);
-    for (size_t i = 0; i < len; i++) /* bound: V2_WORD_BYTES */
-        dst[i] = src[i];
+    v2_frame_copy_bytes(dst, src, len);
 }
 
 void v2_real_read(unsigned long frame, uint8_t *dst, size_t len)
@@ -316,8 +316,7 @@ void v2_real_read(unsigned long frame, uint8_t *dst, size_t len)
     if (frame >= (unsigned long)V2_FRAMES_MAX || !dst)
         return;
     src = (const volatile uint8_t *)(V2_FRAME_PHYS_BASE + frame * 4096UL);
-    for (size_t i = 0; i < len; i++) /* bound: V2_WORD_BYTES */
-        dst[i] = src[i];
+    v2_frame_copy_bytes(dst, src, len);
 }
 
 /* REVOKE capture buffer: one (thread, vpn) pair per possible mapping

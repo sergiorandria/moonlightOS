@@ -216,6 +216,8 @@ run_test test_irq bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_irq tests/test
 run_test test_dev_leaves bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_dev_leaves tests/test_dev_leaves.c 2>&1 && /tmp/test_dev_leaves"
 # R1.4 validated DMA window + ring builder (kernel/dma_window.h pure model).
 run_test test_dma_window bash -c "gcc -Wall -Wextra -Werror -I kernel -o /tmp/test_dma_window tests/test_dma_window.c 2>&1 && /tmp/test_dma_window"
+# K12: frame copy span is bounded to one frame (4 KB).
+run_test test_frame_copy bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_frame_copy tests/test_frame_copy.c 2>&1 && /tmp/test_frame_copy"
 run_test test_net_stack bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_net_stack tests/test_net_stack.c 2>&1 && /tmp/test_net_stack"
 run_test test_stub_drivers bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_stub_drivers tests/test_stub_drivers.c 2>&1 && /tmp/test_stub_drivers"
 run_test test_input bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_input tests/test_input.c 2>&1 && /tmp/test_input"
@@ -419,6 +421,7 @@ for san_elf in userspace/build/*.elf; do
   SAN_ELF_ARGS="$SAN_ELF_ARGS $san_elf"
 done
 run_test test_frames_san bash -c "gcc ${SAN_FLAGS[*]} $SHIPINC -o /tmp/test_frames_san tests/test_frames.c 2>&1 && /tmp/test_frames_san"
+run_test test_frame_copy_san bash -c "gcc ${SAN_FLAGS[*]} -o /tmp/test_frame_copy_san tests/test_frame_copy.c 2>&1 && /tmp/test_frame_copy_san"
 run_test test_elf_san bash -c "gcc ${SAN_FLAGS[*]} $SHIPINC -o /tmp/test_elf_san tests/test_elf.c 2>&1 && /tmp/test_elf_san$SAN_ELF_ARGS"
 run_test test_moonsh_busybox_san bash -c "gcc ${SAN_FLAGS[*]} -no-pie -o /tmp/test_moonsh_san tests/test_moonsh_busybox.c 2>&1 && /tmp/test_moonsh_san"
 run_test test_shell_feed_san bash -c "gcc ${SAN_FLAGS[*]} -no-pie -o /tmp/test_shell_feed_san tests/test_shell_feed.c 2>&1 && /tmp/test_shell_feed_san"
