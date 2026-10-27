@@ -145,9 +145,59 @@ static int ml_tid(void) {
 #endif
 }
 
+/* Caller holds ml_threads_lock. */
+static void ml_slot_clear_locked(ml_thread_t *th) {
+    th->used = 0;
+    th->detached = 0;
+    th->done = 0;
+    th->ret = 0;
+    th->fn = 0;
+    th->arg = 0;
+    th->stack = 0;
+    th->stacksize = 0;
+    th->tid = 0;
+    th->name[0] = '\0';
+#ifndef __riscv
+    th->htid = 0;
+#endif
+}
+
+/* Release detached slots whose thread has exited. rv64 must wait4 the
+ * clone child before unmapping its stack: `done` is set by the thread
+ * just before it exits, so the stack is still live until wait4 reports
+ * the exit. Host pthread stacks are owned by the host library, so the
+ * slot is enough. Saves/restores errno (reaping is not the caller's
+ * operation). */
+static void ml_reap(void) {
+    int saved = errno;
+    int i;
+    ml_spin_lock(&ml_threads_lock);
+    for (i = 0; i < ML_PTHREAD_MAX; i++) {
+        ml_thread_t *th = &ml_threads[i];
+        if (!th->used || !th->detached || !th->done) continue;
+#ifdef __riscv
+        {
+            int status = 0;
+            long r;
+            if (th->tid <= 0) continue;
+            r = __ml_call6(LX_SYS_wait4, (long)th->tid, (long)&status,
+                           (long)WNOHANG, 0, 0, 0);
+            r = __ml_ret(r);
+            if (r == 0) continue; /* still in exit */
+            if (r < 0 && errno != ECHILD) continue;
+            if (th->stack && th->stacksize)
+                munmap(th->stack, th->stacksize);
+        }
+#endif
+        ml_slot_clear_locked(th);
+    }
+    ml_spin_unlock(&ml_threads_lock);
+    errno = saved;
+}
+
 /* Run the slot's start routine and record the result. Shared by the
  * rv64 clone trampoline and the host-sim thread entry. */
-static void ml_run_slot(int slot) {
+static void *ml_run_slot(int slot) {
     void *(*fn)(void *) = ml_threads[slot].fn;
     void *arg = ml_threads[slot].arg;
     void *r = 0;
@@ -157,16 +207,17 @@ static void ml_run_slot(int slot) {
     ml_threads[slot].ret = r;
     ml_threads[slot].done = 1;
     ml_spin_unlock(&ml_threads_lock);
+    return r;
 }
 
 #ifndef __riscv
 static void *ml_host_entry(void *v) {
     int slot = (int)(intptr_t)v;
+    int me = (int)__host_pthread_self();
     ml_spin_lock(&ml_threads_lock);
-    ml_threads[slot].tid = (int)__host_pthread_self();
+    ml_threads[slot].tid = me;
     ml_spin_unlock(&ml_threads_lock);
-    ml_run_slot(slot);
-    return ml_threads[slot].ret;
+    return ml_run_slot(slot);
 }
 #endif
 
@@ -210,6 +261,7 @@ int pthread_create(pthread_t *t, const pthread_attr_t *attr,
         if (attr->stackaddr) stack = attr->stackaddr;
     }
     if (stacksize < 8192) stacksize = 8192;
+    ml_reap();
     ml_spin_lock(&ml_threads_lock);
     for (i = 0; i < ML_PTHREAD_MAX; i++) {
         if (!ml_threads[i].used) {
@@ -235,8 +287,9 @@ int pthread_create(pthread_t *t, const pthread_attr_t *attr,
         stack = mmap(0, stacksize, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (stack == MAP_FAILED) {
-            ml_threads[slot].used = 0;
+            ml_slot_clear_locked(&ml_threads[slot]);
             ml_spin_unlock(&ml_threads_lock);
+            errno = ENOMEM;
             return ENOMEM;
         }
         ml_threads[slot].stack = stack;
@@ -283,7 +336,7 @@ int pthread_create(pthread_t *t, const pthread_attr_t *attr,
                                        (void *)(intptr_t)slot);
         if (rc != 0) {
             ml_spin_lock(&ml_threads_lock);
-            ml_threads[slot].used = 0;
+            ml_slot_clear_locked(&ml_threads[slot]);
             ml_spin_unlock(&ml_threads_lock);
             errno = rc;
             return rc;
@@ -291,28 +344,27 @@ int pthread_create(pthread_t *t, const pthread_attr_t *attr,
         ml_spin_lock(&ml_threads_lock);
         ml_threads[slot].htid = ht;
         ml_spin_unlock(&ml_threads_lock);
+        /* PTHREAD_CREATE_DETACHED needs the host detach too; the slot is
+         * reclaimed lazily by ml_reap() once the worker records done. */
+        if (detached) __host_pthread_detach(ht);
         *t = (pthread_t)(slot + 1);
         return 0;
     }
 #endif
     if (tid < 0 && tid >= -4095) {
-        if (ml_threads[slot].stack) {
-            /* No reclaim on the bump arena; just drop the slot. */
-        }
+        int err = (int)-tid;
         ml_spin_lock(&ml_threads_lock);
-        ml_threads[slot].used = 0;
+        if (ml_threads[slot].stack && ml_threads[slot].stacksize)
+            munmap(ml_threads[slot].stack, ml_threads[slot].stacksize);
+        ml_slot_clear_locked(&ml_threads[slot]);
         ml_spin_unlock(&ml_threads_lock);
-        errno = (int)-tid;
-        return (int)-tid;
+        errno = err;
+        return err;
     }
     ml_spin_lock(&ml_threads_lock);
     ml_threads[slot].tid = (int)tid;
     ml_spin_unlock(&ml_threads_lock);
     *t = (pthread_t)(slot + 1);
-    if (detached) {
-        /* Detached threads still occupy a slot until they exit; the
-         * exit path is reaped lazily by the next create/join. */
-    }
     return 0;
 }
 
@@ -361,20 +413,17 @@ int pthread_join(pthread_t t, void **ret) {
         errno = rc;
         return rc;
     }
-    /* Mirror the recorded return value (host join already wrote it,
-     * but our slot is authoritative for detached-race windows). */
-    ml_spin_lock(&ml_threads_lock);
-    th = ml_lookup(t);
-    if (th && ret) *ret = th->ret;
+    /* The common tail below overwrites *ret from our slot (authoritative
+     * for the host-sim table). Do not take the lock here: the tail takes
+     * it, and an unbalanced lock would deadlock the next join. */
 #endif
     ml_spin_lock(&ml_threads_lock);
     th = ml_lookup(t);
     if (th) {
         if (ret) *ret = th->ret;
-        if (th->stack) {
-            /* Bump arena: no reclaim; drop the reference. */
-        }
-        th->used = 0;
+        if (th->stack && th->stacksize)
+            munmap(th->stack, th->stacksize);
+        ml_slot_clear_locked(th);
     }
     ml_spin_unlock(&ml_threads_lock);
     return 0;
@@ -382,11 +431,22 @@ int pthread_join(pthread_t t, void **ret) {
 
 int pthread_detach(pthread_t t) {
     int r = 0;
+#ifndef __riscv
+    unsigned long ht = 0;
+    int have = 0;
+#endif
     ml_spin_lock(&ml_threads_lock);
     {
         ml_thread_t *th = ml_lookup(t);
-        if (!th) r = EINVAL;
-        else th->detached = 1;
+        if (!th)
+            r = EINVAL;
+        else {
+            th->detached = 1;
+#ifndef __riscv
+            ht = th->htid;
+            have = 1;
+#endif
+        }
     }
     ml_spin_unlock(&ml_threads_lock);
     if (r) {
@@ -394,21 +454,11 @@ int pthread_detach(pthread_t t) {
         return r;
     }
 #ifndef __riscv
-    {
-        unsigned long ht = 0;
-        int have = 0;
-        ml_spin_lock(&ml_threads_lock);
-        {
-            ml_thread_t *th = ml_lookup(t);
-            if (th) {
-                ht = th->htid;
-                have = 1;
-            }
-        }
-        ml_spin_unlock(&ml_threads_lock);
-        if (have) __host_pthread_detach(ht);
-    }
+    /* Capture htid under the lock: the worker clears the slot as soon
+     * as it sees detached, so a second lookup here could miss it. */
+    if (have) __host_pthread_detach(ht);
 #endif
+    ml_reap(); /* if the thread already exited, reclaim now */
     return 0;
 }
 
@@ -1379,7 +1429,6 @@ int pthread_barrierattr_getpshared(const pthread_barrierattr_t *a, int *s) {
 
 int pthread_tryjoin_np(pthread_t t, void **ret) {
     ml_thread_t *th;
-    int done;
 #ifdef __riscv
     int status;
 #endif
@@ -1408,15 +1457,19 @@ int pthread_tryjoin_np(pthread_t t, void **ret) {
         th = ml_lookup(t);
         if (th) {
             if (ret) *ret = th->ret;
-            th->used = 0;
+            if (th->stack && th->stacksize)
+                munmap(th->stack, th->stacksize);
+            ml_slot_clear_locked(th);
         }
         ml_spin_unlock(&ml_threads_lock);
         return 0;
     }
 #else
-    done = th->done;
+    if (!th->done) {
+        ml_spin_unlock(&ml_threads_lock);
+        return EBUSY;
+    }
     ml_spin_unlock(&ml_threads_lock);
-    if (!done) return EBUSY;
     {
         void *rv = 0;
         int rc = pthread_join(t, &rv);
