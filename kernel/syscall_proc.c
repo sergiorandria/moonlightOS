@@ -73,7 +73,9 @@ long syscall_proc_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
         if (rc == V2_OK)
         {
             v2_pte_sync((unsigned long)cur);
-            rc = (int)entry; /* return entry point as rc */
+            /* K10: user VAs are >= 0x80000000, so an int cast sign-extends
+             * the returned pointer into the non-canonical high half. */
+            rc = (long)entry; /* return entry point as rc */
         }
         break;
     }

@@ -132,6 +132,14 @@ int main(void)
     /* The reused slot's references are gone (SPAWN wiped them). */
     CHECK(!caps.caps[5][0].valid);
 
+    /* K10: ELF_MAP returns a user VA. A narrowing (int) cast sign-extends
+     * 0x80800010 into the high half; the caller then jumps unmapped. */
+    reset_state();
+    {
+        long e = syscall_proc_invoke(V2_INV_ELF_MAP, 0, 0, 0);
+        CHECK((unsigned long)e == 0x80800010UL);
+    }
+
     /* Roots are allocator authority, not ownership: a root cap must NOT be
      * submitted to teardown (mirrors v2_revoke / frame_teardown_owned). */
     reset_state();
