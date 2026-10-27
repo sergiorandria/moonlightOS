@@ -58,6 +58,7 @@ _Static_assert(sizeof(uintptr_t)==8, \"uintptr_t is not 8 bytes\");" | clang --t
 echo "[1b] userspace servers (host sim)"
 run_test test_sched_server bash -c "gcc $ABI -o /tmp/test_sched_server tests/test_sched_server.c userspace/sched_server/server.c && /tmp/test_sched_server"
 run_test test_vfs bash -c "gcc $ABI -o /tmp/test_vfs tests/test_vfs.c userspace/vfs_server/server.c 2>&1 && /tmp/test_vfs"
+run_test test_vfs_ipc bash -c "gcc -Wall -Wextra -Werror $ABI -o /tmp/test_vfs_ipc tests/test_vfs_ipc.c 2>&1 && /tmp/test_vfs_ipc"
 echo "[1c] userspace drivers host-sim (frozen v1 ABI headers in userspace/abi)"
 run_test test_uart bash -c "gcc -Wall -Wextra -Werror $ABI -o /tmp/test_uart tests/test_uart.c && /tmp/test_uart"
 run_test test_plic bash -c "gcc -Wall -Wextra -Werror $ABI -o /tmp/test_plic tests/test_plic.c && /tmp/test_plic"
@@ -212,6 +213,7 @@ run_test test_crypt bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_crypt tests/
 run_test test_fde_seed bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_fde_seed tests/test_fde_seed.c 2>&1 && /tmp/test_fde_seed"
 run_test test_argon2id bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_argon2id tests/test_argon2id.c 2>&1 && /tmp/test_argon2id"
 run_test test_gui bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_gui tests/test_gui.c 2>&1 && /tmp/test_gui"
+run_test test_compositor bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_compositor tests/test_compositor.c 2>&1 && /tmp/test_compositor"
 run_test test_irq bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_irq tests/test_irq.c 2>&1 && /tmp/test_irq"
 run_test test_dev_leaves bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_dev_leaves tests/test_dev_leaves.c 2>&1 && /tmp/test_dev_leaves"
 # R1.4 validated DMA window + ring builder (kernel/dma_window.h pure model).
@@ -225,6 +227,8 @@ run_test test_virtio_input bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_virti
 run_test test_driver_bounds bash -c "gcc -Wall -Wextra -Werror -I userspace/abi -o /tmp/test_driver_bounds tests/test_driver_bounds.c 2>&1 && /tmp/test_driver_bounds"
 run_test test_rng bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_rng tests/test_rng.c 2>&1 && /tmp/test_rng"
 run_test test_abi_sync bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_abi_sync tests/test_abi_sync.c 2>&1 && /tmp/test_abi_sync"
+# S8: reply matching, bounded deferred stash, overflow-driven backpressure.
+run_test test_ipc_helpers bash -c "gcc -Wall -Wextra -Werror -I userspace/include -I userspace/abi -o /tmp/test_ipc_helpers tests/test_ipc_helpers.c userspace/lib/ipc_helpers.c 2>&1 && /tmp/test_ipc_helpers"
 # Machine lifecycle (V2_POWER -> SBI SRST): the pure action/encoding model the
 # kernel TU consumes (kernel/power.h), and the shell's routing of poweroff /
 # reboot to the kernel hook (userspace/sh/shell_power.c).

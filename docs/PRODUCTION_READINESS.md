@@ -17,7 +17,7 @@ are referenced by that plan.
 > exits non-zero on any host-test, build or QEMU-marker failure (R0.1–R0.7), and
 > the Phase 1 isolation/reclaim work is implemented with pins (R1.1–R1.9). The
 > kernel/device Critical/High findings K1–K8 and D1/D3 are closed; the remaining
-> open findings are K9, K12, K13, D2, D5–D7, S4 (R4.2 only), S6, S8, S9, N7, N9,
+> open findings are K9, K13, D2, D5–D7, S4 (R4.2 only), S6, S9, N7, N9,
 > V5, V7, and the R4.4/R4.5/R5.1/R5.3/R5.4 process items.
 
 ---
@@ -89,7 +89,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 | K9 | **Med** | 4 KB `trap_stack` with no guard page carries the whole syscall/spawn path. | `kernel/sched.c:49` |
 | K10 | **Med** | **FIXED 2026-10-27.** `V2_INV_ELF_MAP` narrowed the entry point through `(int)`, sign-extending VAs ≥ `0x80000000`; it now returns the `uint64_t` entry unchanged. Pin: `test_spawn_reuse` asks for `0x80800010`; the cast fails the assertion. | `kernel/syscall_proc.c`; `tests/test_spawn_reuse.c` |
 | K11 | **Med** | **FIXED 2026-10-27.** Monitoring accepted subsystem ids up to the 16-entry capacity while only the 10 enum ids exist, and the report indexed a 10-name table with 10..15. Every entry point now validates against `KERNEL_SUBSYS_MAX`, the report loop is enum-bounded, and a static assert ties the name table to it. Pin: `test_ipc_production` records id 10, asserts it is not counted, and prints; the old code is an ASan stack-buffer-overflow. | `kernel/kernel_monitor.c`; `tests/test_ipc_production.c` |
-| K12 | **Med** | `v2_real_write/read` have no `len` bound despite a comment asserting one. | `kernel/vm.c:303-323` |
+| K12 | **Med** | **FIXED 2026-10-27.** `v2_real_write/read` had no `len` bound despite a comment asserting `len <= V2_WORD_BYTES`, so an overlong length walked past the 4 KB frame. Both directions now go through `v2_frame_copy_bytes()`, which refuses more than one frame (and a null pointer). Pin: `test_frame_copy` exercises the bound, the exact-frame limit and null pointers; an unguarded loop copies past the buffer. | `kernel/frame_copy.h`, `kernel/vm.c`; `tests/test_frame_copy.c` |
 | K13 | **Med** | IPC policy modules (`ipc_priority`, `ipc_flow_control`) are linked but inert; `ipc_priority` writes priority into user payload words. | `kernel/ipc_priority.c:104-118`, `ipc_flow_control.c:19-50` |
 | K14 | **Med** | **FIXED 2026-10-27 (R4.3).** The stale parallel header `kernel/kernel.h` (conflicting `uctx_t`, phantom API) was removed; `kinternal.h` is the single TCB definition. | — |
 
@@ -116,7 +116,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 | S5 | **High** | **FIXED 2026-10-27 (R0.3).** The gate now covers the shipping engine: `test_moonsh_busybox` includes `shell_core.h` and `test_shell_feed` ports the feed KATs; the dead `userspace/sh/shell.c` is gone. | `tools/verify.sh:240-241,423-424`; `tests/test_moonsh_busybox.c`, `tests/test_shell_feed.c` |
 | S6 | **Med** | `mem_server` forwards MAP/UNMAP with no ownership/caller validation. | `mem_server/v2_main.c:127-135` |
 | S7 | **Med** | **FIXED 2026-10-27.** `vault key_release` waited for cryptblk's ack while holding the VMK frame and grant; expiry now falls through to the same wipe/unmap/revoke path (the four VMK words are zeroed before the caps are dropped), so a lost ack cannot wedge the service holding key material. | `userspace/vault/v2_main.c:547-575` |
-| S8 | **Med** | `ipc_helpers` reply matching ignores `msg_id` and permanently discards non-matching traffic; `ipc_check_flow_control` is `return 0`. | `lib/ipc_helpers.c:63-64,95-101,197-200` |
+| S8 | **Med** | **FIXED 2026-10-27.** `ipc_send_sync` now matches replies on the low-level `sender_tcb` plus the echoed `msg_id` (0 is accepted for services that do not echo, as are zero-word replies); non-matching traffic is kept in a bounded 16-entry per-owner stash that `ipc_recv` drains instead of being discarded. `ipc_recv` also returns the length-bounded byte count rather than a fixed 32. `ipc_check_flow_control` was `return 0`; it now reports the one overflow event userspace can observe without a new ABI — a SEND/ASEND that returned `V2_ERR_OVERFLOW` — as a read-to-clear latch. The kernel's own 50%-queue notify bit is still unreadable without blocking, which is K13's policy gap, not a helper stub. Pins: `test_ipc_helpers` (matching, zero-id compat, stash drain/eviction, overflow latch and clear), `test_vfs_ipc`. | `userspace/lib/ipc_helpers.c`, `userspace/include/services/ipc_helpers.h`; `tests/test_ipc_helpers.c` |
 | S9 | **Med** | `vfs_server`/`sched_server`/`qrexec`/`firewall`/`adminvm` are not built/spawned; AdminVM auto-approves. | `userspace/Makefile:56`, `mkinitrd.sh:34-46` |
 | S10 | **High** | **FIXED 2026-10-18 (Task 1.10 / R1.9); pin promoted to positive.** cryptblk (tid 9) did not reach its service loop in the shipped boot, making it a **dead service behind a green gate**: `crypt_get_seed` accepts only a seed reply stamped from qube 6, and vault's RANDOM arm accepts only a request stamped from qube 7, but the shipped boot placed every service in qube 0, so vault replied `R_DENY` and cryptblk parked before it could receive. The boot now assigns vault qube 6 and cryptblk qube 7 (`qube_of[]`, `kernel/kboot.c`) and grants QX to the cross-qube pair, cryptblk's boot seed fetch answers the liveness ping and keeps waiting for the vault reply, and the gate asserts `LIVE: tid=9 ok` plus a `CRYPT: rw ok` round-trip. | `userspace/cryptblk/v2_main.c:383`, `userspace/vault/v2_main.c:713`, `kernel/kboot.c:126-132`; pins `tools/verify.sh` (live cryptblk + rw round-trip) |
 
@@ -218,5 +218,5 @@ no longer the state:
 - §1h runs ASan/UBSan pins for the hardening suites and §1i runs `clang --analyze` over
   every kernel `SRC_C` TU.
 - What the gate still does **not** prove: refinement from the Isabelle model (V5), the
-  unshipped services (S9), the remaining Med robustness items (K9/K12/K13, D2/D5–D7,
-  S6/S8, N7/N9), and reproducible userspace ELFs across toolchains (R5.4).
+  unshipped services (S9), the remaining Med robustness items (K9/K13, D2/D5–D7,
+  S6, N7/N9), and reproducible userspace ELFs across toolchains (R5.4).

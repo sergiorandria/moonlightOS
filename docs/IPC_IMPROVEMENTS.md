@@ -171,7 +171,7 @@ test_v2caps: ALL PASS
 
 ### Known Issues
 - QEMU smoke test fails with missing markers, but this appears to be a pre-existing issue unrelated to IPC changes
-- The flow control API (`ipc_check_flow_control()`) is currently a placeholder returning 0, as non-blocking notification checks require additional syscall support
+- The flow control API (`ipc_check_flow_control()`) reports the SEND/ASEND `V2_ERR_OVERFLOW` event as a read-to-clear latch, because V2 has no non-blocking way to sample the kernel's pending-notify word (`WAIT` parks). Reading the kernel's 50%-queue notify bit still needs a new syscall (tracked as K13).
 
 ---
 
@@ -214,7 +214,7 @@ test_v2caps: ALL PASS
 
 ### Medium Priority
 1. Implement non-blocking IPC variants (`V2_SEND_NONBLOCK`, `V2_RECV_NONBLOCK`)
-2. Complete `ipc_check_flow_control()` with non-blocking notification check
+2. Expose the kernel's pending flow-control bit without blocking (a `WAIT`-style poll or `INFO` field), so `ipc_check_flow_control()` can report queue pressure before an overflow instead of after it
 3. Add IPC performance counters (queue depths, overflow events, copy bytes)
 4. Decouple endpoint ownership from thread IDs
 
