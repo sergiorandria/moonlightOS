@@ -38,6 +38,20 @@ uint32_t rng_virtio_irq = VIRTIO_IRQ_NOT_FOUND;
 uint32_t kbd_virtio_irq = VIRTIO_IRQ_NOT_FOUND;
 uint32_t mouse_virtio_irq = VIRTIO_IRQ_NOT_FOUND;
 
+/* D4: a rejected route silently leaves a device unserviced. All callers
+ * below bind pairs the mechanism accepts, so a failure means the table is
+ * full or discovery produced a bad source; report it instead of dropping
+ * the error on the floor. */
+static void irq_bind_or_report(uint32_t irq, uint8_t kind, uint64_t bits)
+{
+    if (irq_bind_service(irq, kind, bits) != 0)
+    {
+        kputs("IRQ: bind failed irq=");
+        kputdec((unsigned long)irq);
+        kputs("\n");
+    }
+}
+
 /* R1.2 MMIO leaves: one page per owner, filled by vm_wire_device_leaves()
  * after discovery. Slot 0 holds the owner's discovered transport page
  * (VIRTIO0_BASE + idx*0x1000); every other slot stays invalid. A device
@@ -75,7 +89,7 @@ for (int ti = 0; ti < VIRTIO_NTRANSPORTS; ti++)
 if (net_virtio_irq != VIRTIO_IRQ_NOT_FOUND)
 {
     irq_plic_enable(net_virtio_irq);
-    (void)irq_bind(net_virtio_irq, (uint8_t)T_NET, IRQ_KIND_NET, NET_IRQ_BIT);
+    irq_bind_or_report(net_virtio_irq, IRQ_KIND_NET, NET_IRQ_BIT);
 }
 /* FDE block discovery via HAL (blk_hal.h): scan VIRTIO0 transports for
  * a modern virtio-blk device (identity-read only: magic/version/dev-id).
@@ -155,13 +169,13 @@ for (int ti = 0; ti < VIRTIO_NTRANSPORTS; ti++)
 if (kbd_virtio_irq != VIRTIO_IRQ_NOT_FOUND)
 {
     irq_plic_enable(kbd_virtio_irq);
-    (void)irq_bind(kbd_virtio_irq, (uint8_t)T_GUI, IRQ_KIND_INPUT, KBD_IRQ_BIT);
+    irq_bind_or_report(kbd_virtio_irq, IRQ_KIND_INPUT, KBD_IRQ_BIT);
     kputs("INPUT: kbd found\n");
 }
 if (mouse_virtio_irq != VIRTIO_IRQ_NOT_FOUND)
 {
     irq_plic_enable(mouse_virtio_irq);
-    (void)irq_bind(mouse_virtio_irq, (uint8_t)T_GUI, IRQ_KIND_INPUT, MOUSE_IRQ_BIT);
+    irq_bind_or_report(mouse_virtio_irq, IRQ_KIND_INPUT, MOUSE_IRQ_BIT);
     kputs("INPUT: mouse found\n");
 }
 /* Known-but-unowned virtio devices: record a STUB route so a stray
@@ -179,7 +193,7 @@ if (mouse_virtio_irq != VIRTIO_IRQ_NOT_FOUND)
         id = tr[2];
         if (!v2_virtio_dev_known(id) || v2_virtio_owner_tid(id) >= 0)
             continue;
-        (void)irq_bind(irq, 0, IRQ_KIND_STUB, 0);
+        irq_bind_or_report(irq, IRQ_KIND_STUB, 0);
     }
 }
 /* S4a GUI PCI bind: QEMU leaves PCI BARs unprogrammed (no firmware

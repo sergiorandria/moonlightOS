@@ -106,8 +106,7 @@ static inline int blk_hal_bind_irq(uint32_t irq)
     if (irq == VIRTIO_IRQ_NOT_FOUND || irq == 0)
         return 0;
     irq_plic_enable(irq);
-    return (irq_bind(irq, (uint8_t)T_CRYPTBLK,
-                     IRQ_KIND_BLK, BLK_IRQ_BIT) == 0) ? 1 : 0;
+    return (irq_bind_service(irq, IRQ_KIND_BLK, BLK_IRQ_BIT) == 0) ? 1 : 0;
 }
 
 /* blk_hal_mmio_uva - User-mode VA at which the block driver (tid 9) can

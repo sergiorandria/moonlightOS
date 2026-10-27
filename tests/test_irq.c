@@ -20,6 +20,20 @@ int main(void)
     CHECK(!irq_lookup(1, &tid, &kind, &bits));
     CHECK(irq_bind(VIRTIO_IRQ_NOT_FOUND, 6, IRQ_KIND_NET, NET_IRQ_BIT) < 0);
     CHECK(irq_bind(1, 6, 99, NET_IRQ_BIT) < 0);
+    /* D4: wake routes need a badge and a live owner; production binds by
+     * device class so the owner cannot be paired with the wrong thread. */
+    CHECK(irq_bind(3, T_NET, IRQ_KIND_NET, 0) < 0);
+    CHECK(irq_bind(4, (uint8_t)NTHREADS, IRQ_KIND_NET, NET_IRQ_BIT) < 0);
+    CHECK(irq_bind_service(1, IRQ_KIND_NET, NET_IRQ_BIT) == 0);
+    CHECK(irq_lookup(1, &tid, &kind, &bits));
+    CHECK(tid == T_NET && kind == IRQ_KIND_NET && bits == NET_IRQ_BIT);
+    CHECK(irq_bind_service(2, IRQ_KIND_BLK, BLK_IRQ_BIT) == 0);
+    CHECK(irq_lookup(2, &tid, &kind, &bits));
+    CHECK(tid == T_CRYPTBLK && kind == IRQ_KIND_BLK && bits == BLK_IRQ_BIT);
+    CHECK(irq_bind_service(4, IRQ_KIND_INPUT, KBD_IRQ_BIT) == 0);
+    CHECK(irq_lookup(4, &tid, &kind, &bits));
+    CHECK(tid == T_GUI && kind == IRQ_KIND_INPUT && bits == KBD_IRQ_BIT);
+    CHECK(irq_bind_service(5, 99, KBD_IRQ_BIT) < 0);
     CHECK(irq_bind(1, 99, IRQ_KIND_NET, NET_IRQ_BIT) < 0);
     CHECK(irq_bind(1, T_NET, IRQ_KIND_NET, NET_IRQ_BIT) == 0);
     CHECK(irq_lookup(1, &tid, &kind, &bits));

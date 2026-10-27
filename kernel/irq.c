@@ -119,7 +119,13 @@ int irq_bind(uint32_t irq, uint8_t tid, uint8_t kind, uint64_t bits)
         return -1;
     if (kind != IRQ_KIND_NET && kind != IRQ_KIND_BLK && kind != IRQ_KIND_INPUT && kind != IRQ_KIND_STUB)
         return -1;
-    if (kind != IRQ_KIND_STUB && tid > (uint8_t)T_GUI)
+    /* Mechanism-level binding: any live thread may own a route so teardown
+     * and tests can model arbitrary owners. Production discovery goes
+     * through irq_bind_service(), which derives the owner from the kind
+     * and so cannot pair a device class with the wrong thread. */
+    if (tid >= (uint8_t)NTHREADS)
+        return -1;
+    if (kind != IRQ_KIND_STUB && bits == 0)
         return -1;
     for (i = 0; i < IRQ_ROUTES_MAX; i++)
     { /* bound: IRQ_ROUTES_MAX */
@@ -142,8 +148,33 @@ int irq_bind(uint32_t irq, uint8_t tid, uint8_t kind, uint64_t bits)
     return 0;
 }
 
-int irq_lookup(uint32_t irq, uint8_t *tid, uint8_t *kind, uint64_t *bits)
+/* D4: production callers bind by device class, not by raw tid. The owner
+ * is derived here, so a discovery path cannot route a NIC IRQ to the GUI
+ * thread (or any other non-owner) even if it passes the wrong constant. */
+int irq_bind_service(uint32_t irq, uint8_t kind, uint64_t bits)
 {
+    uint8_t tid;
+    switch (kind)
+    {
+    case IRQ_KIND_NET:
+        tid = (uint8_t)T_NET;
+        break;
+    case IRQ_KIND_BLK:
+        tid = (uint8_t)T_CRYPTBLK;
+        break;
+    case IRQ_KIND_INPUT:
+        tid = (uint8_t)T_GUI;
+        break;
+    case IRQ_KIND_STUB:
+        tid = 0;
+        break;
+    default:
+        return -1;
+    }
+    return irq_bind(irq, tid, kind, bits);
+}
+
+int irq_lookup(uint32_t irq, uint8_t *tid, uint8_t *kind, uint64_t *bits){
     int i;
     if (irq == 0 || irq == VIRTIO_IRQ_NOT_FOUND)
         return 0;

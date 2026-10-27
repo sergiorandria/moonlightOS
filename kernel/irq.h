@@ -40,6 +40,11 @@ typedef struct
 
 void irq_init(void);
 int irq_bind(uint32_t irq, uint8_t tid, uint8_t kind, uint64_t bits);
+/* Production binding: derives the owner from `kind` (NET→T_NET,
+ * BLK→T_CRYPTBLK, INPUT→T_GUI, STUB→none) so a device cannot be routed to
+ * the wrong thread. Mechanism-level irq_bind() remains for teardown/tests
+ * that model arbitrary owners. */
+int irq_bind_service(uint32_t irq, uint8_t kind, uint64_t bits);
 /* Unbind ONLY the route for `irq` whose owner is `tid`. Fail closed (returns
  * non-zero, changes nothing) on an invalid irq, an invalid tid, an empty slot,
  * or a route owned by a DIFFERENT tid — never steal another tid's route. On
