@@ -12,6 +12,14 @@ This document is the **spec** for the remediation plan in
 `docs/superpowers/plans/2026-10-16-production-hardening.md`. Requirement IDs (`R#.#`)
 are referenced by that plan.
 
+> **Status update (2026-10-27).** This file preserves the 2026-10-16 review; rows
+> marked **FIXED** were re-verified against the code and the gate. The gate now
+> exits non-zero on any host-test, build or QEMU-marker failure (R0.1–R0.7), and
+> the Phase 1 isolation/reclaim work is implemented with pins (R1.1–R1.9). The
+> kernel/device Critical/High findings K1–K8 and D1/D3 are closed; the remaining
+> open findings are K9, K12, K13, D2, D5–D7, S4 (R4.2 only), S6, S8, S9, N7, N9,
+> V5, V7, and the R4.4/R4.5/R5.1/R5.3/R5.4 process items.
+
 ---
 
 ## Verdict
@@ -46,21 +54,21 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 
 ## Systemic patterns
 
-- **P1 — Duplicated parallel copies, one dead.** `kernel/kernel.h` (self-labelled
-  "ASPIRATIONAL", conflicting `uctx_t`) vs the live `kernel/kinternal.h`;
-  `kernel/arch/riscv/riscv_hal.c` duplicates `vm.c`/`irq.c`/`console.c` and is in no
-  Makefile; `userspace/sh/shell.c` (dead) vs the shipping `shell_core.h`.
+- **P1 — Duplicated parallel copies, one dead (largely fixed).** The original dead copies
+  (`kernel/kernel.h`, `kernel/arch/`, `userspace/sh/shell.c`) are gone; the remaining dead
+  duplicate is `userspace/drivers/plic.c` (D2, built as an object but linked into no ELF).
 - **P2 — Claims not enforced.** Comments/docs assert properties the code lacks
   (`vm.c:117-140` "Exclusivity asserted at boot"; `kernel/user.c:10-12` "share no writable
   memory"; `V2_C.thy:15` "matches `V2_IPC_Q`").
-- **P3 — Facades of correctness.** Fabricated `/proc` (`shell_vfs.h:358-405`),
-  `true`/`false`/`printf` mapped to help/echo (`shell_core.h:1809,1826`), auto-approving
-  AdminVM, unconditional "Services … up".
+- **P3 — Facades of correctness (partly fixed).** `true`/`false`/`printf` now have real
+  semantics and "Services … up" is conditional; `ps`/`mem`/`ipc`/`dmesg` still print
+  fallback tables when their kernel hook is absent (R4.2).
 - **P4 — Real work parked behind "not built."** `vfs_server`, `sched_server`,
   `qrexec_server`, `firewall`, `adminvm` are compiled on demand but never shipped; the
   shell's `ls/cat/write/rm/kill/nice` all print "TODO in this build".
-- **P5 — A gate that cannot fail.** 33 of 35 host tests are wrapped `cmd || echo "FAIL"`,
-  which returns 0 under `set -e`; broken builds reach `exit 0`.
+- **P5 — A gate that cannot fail (fixed).** The 2026-10-16 gate wrapped host tests in
+  `cmd || echo "FAIL"` and let broken builds reach `exit 0`; `tools/verify.sh` now
+  aggregates failures and exits non-zero (R0.1–R0.7).
 
 ---
 
@@ -70,29 +78,29 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 
 | ID | Sev | Finding | Evidence |
 |----|-----|---------|----------|
-| K1 | **Critical** | Every thread maps the same writable 2 MB `.udata` page in a loop over all threads; service stacks live there, so any service can read/write another's stack (e.g. `gui`/`net` → `vault`). Contradicts `kernel/user.c:10-12`. | `kernel/vm.c:113-114` |
-| K2 | **Critical** | Per-device MMIO isolation absent: net/blk/rng/kbd/mouse all map the *same* 8 virtio transports; a driver can seize another's device. | `kernel/vm.c:82-99,121-146` |
-| K3 | **High** | No DMA confinement: `iommu_*` declared in `userspace/abi/iommu.h`, defined nowhere; cryptblk programs the device with raw physical addresses. | `cryptblk/v2_main.c:821-842` |
-| K4 | **High** | `V2_INV_ELF_CHECK` dereferences an unvalidated user pointer in S-mode. | `kernel/syscall_proc.c:41` |
-| K5 | **High** | `FORK` maps no child stack and sets `sepc = parent+8`, skipping an instruction; reachable from the shell. | `kernel/vm.c:379-401`, `kernel/syscall_proc.c:256-257` |
-| K6 | **High** | Fault/park never reclaims frames/caps; slot reuse keys only on `T_DEAD`. ~10 parked threads exhaust the 128-frame pool → DoS. | `kernel/syscall.c:261`, `kernel/syscall_proc.c:98` |
-| K7 | **High** | `SPAWN` slot reuse snapshots `caps.vm` only, then wipes `caps.caps` → cap-only frames leak. | `kernel/syscall_proc.c:122-134` |
+| K1 | **Critical** | **FIXED 2026-10-27 (R1.1).** Threads shared one writable `.udata` megapage, so any service could read/write another's stack. Stacks now live in the boot-built per-thread windows (`stack_layout.h`); `vm.c` maps only tid `t`'s registered pages into `l0_stack[t]`, and `.udata` is mapped into no thread. Pins: `test_stack_isolation`; QEMU `XREAD: tid=0 stack base ok`, `XREAD: ustack layout ok`, and the cross-thread fault markers. | `kernel/vm.c`, `kernel/stack_layout.h`, `kernel/linker.ld`; `tests/test_stack_isolation.c` |
+| K2 | **Critical** | **FIXED 2026-10-27 (R1.2).** Every driver mapped the same 8 virtio transports. `vm_wire_device_leaves()` now installs only the discovered transport page for its owner (net→tid 6, blk→9, rng→8), and the GUI's fixed LFB/ECAM leaves exist only in tid 10's tables. Pins: `test_dev_leaves`; QEMU `DEVMMIO: owner pages distinct` (an ALIAS marker fails the gate). | `kernel/vm.c`, `kernel/dev_leaves.h`; `tests/test_dev_leaves.c` |
+| K3 | **High** | **FIXED 2026-10-27 (R1.4).** The IOMMU API was declared but implemented nowhere, and cryptblk programmed raw physical addresses. `kernel/dma_window.{h,c}` now validates/translates descriptors inside a kernel-owned window; cryptblk submits them with `V2_INV_DMA_SUBMIT` and never supplies a device address. Pin: `test_dma_window` (plus the QEMU DMA round-trip). | `kernel/dma_window.{h,c}`, `userspace/cryptblk/v2_main.c`; `tests/test_dma_window.c` |
+| K4 | **High** | **FIXED 2026-10-27 (R1.8).** `V2_INV_ELF_CHECK` dereferenced an unvalidated user pointer. `v2_elf_check_args()` validates the phdr pointer/count in the caller's VSpace before `v2_elf_ok()` reads it; failures are `V2_ERR_INVALID`. Pin: `test_elf` (bad pointer/count vectors). | `kernel/syscall_proc.c`, `kernel/elf.h`; `tests/test_elf.c` |
+| K5 | **High** | **FIXED 2026-10-27 (R1.7).** `FORK` mapped no child stack and resumed at `parent+8`, skipping an instruction. The child gets its own stack via `u_sp[child]` and resumes at the parent's post-`ecall` `sepc` verbatim. Pin: `test_fork_resume` (child stack + exact resume PC). | `kernel/syscall_proc.c`; `tests/test_fork_resume.c` |
+| K6 | **High** | **FIXED 2026-10-27 (R1.5).** Fatal faults only parked the offender, leaking its frames/caps until slot reuse. The fault path now calls `v2_tid_reclaim()` (the same teardown QDESTROY uses), leaving the slot `T_DEAD`/reusable; `sys_park(1)` also exits to `T_DEAD`, and SPAWN/FORK reuse reclaim the previous life. Pin: `test_qube_destroy_auth` drives reclaim directly (frames + caps + routes + PLIC). | `kernel/syscall.c`, `kernel/syscall_qube.c`, `kernel/syscall_ipc.c`; `tests/test_qube_destroy_auth.c` |
+| K7 | **High** | **FIXED 2026-10-27 (R1.6).** SPAWN's reuse snapshot read only `caps.vm`, then wiped `caps.caps`, so a cap-only frame leaked. Both SPAWN and FORK now snapshot mappings and non-root caps, and teardown shared frames only on the dying slot's side. Pin: `test_spawn_reuse` (cap-only frame reclaimed; root cap not). | `kernel/syscall_proc.c`; `tests/test_spawn_reuse.c` |
 | K8 | **High** | **FIXED 2026-10-27 (R2.5).** Deadlock detection was linked but inert: `ipc_deadlock_check()` had no caller and `halt_no_runnable` parked forever. The scheduler now runs a cycle-only scan from `sched_tick` and, on the all-blocked halt path, breaks a detected cycle before parking: the first blocked sender whose newest queued message can be withdrawn is released with `V2_ERR_DEADLOCK` (the message is removed with `v2_q_drop_last`, so the peer queue stays consistent), its wait edge ends, and the cycle state clears. Thread teardown also drops its wait edges, and boot initializes the graph. Pin: `test_ipc_production` spies on the resolver (exactly one wake, right endpoint/sender, fallback to the next member, no effects without a cycle) and pins that the cycle-only check ignores a long acyclic wait; an inert breaker fails the test. | `kernel/ipc_deadlock.c/.h`, `kernel/ipc.h`, `kernel/sched.c`, `kernel/syscall_qube.c`, `kernel/kboot.c`; `tests/test_ipc_production.c` |
 | K9 | **Med** | 4 KB `trap_stack` with no guard page carries the whole syscall/spawn path. | `kernel/sched.c:49` |
-| K10 | **Med** | `V2_INV_ELF_MAP` truncates the returned entry point to `int` (user VAs are ≥ `0x80000000`). | `kernel/syscall_proc.c:67` |
-| K11 | **Med** | `kernel_monitor_print_summary` loops to 16 over a 10-entry name table (OOB read once subsys ≥ 10 used). | `kernel/kernel_monitor.c:217-222` |
-| K12 | **Med** | `v2_real_write/read` have no `len` bound despite a comment asserting one. | `kernel/vm.c:275-293` |
+| K10 | **Med** | **FIXED 2026-10-27.** `V2_INV_ELF_MAP` narrowed the entry point through `(int)`, sign-extending VAs ≥ `0x80000000`; it now returns the `uint64_t` entry unchanged. Pin: `test_spawn_reuse` asks for `0x80800010`; the cast fails the assertion. | `kernel/syscall_proc.c`; `tests/test_spawn_reuse.c` |
+| K11 | **Med** | **FIXED 2026-10-27.** Monitoring accepted subsystem ids up to the 16-entry capacity while only the 10 enum ids exist, and the report indexed a 10-name table with 10..15. Every entry point now validates against `KERNEL_SUBSYS_MAX`, the report loop is enum-bounded, and a static assert ties the name table to it. Pin: `test_ipc_production` records id 10, asserts it is not counted, and prints; the old code is an ASan stack-buffer-overflow. | `kernel/kernel_monitor.c`; `tests/test_ipc_production.c` |
+| K12 | **Med** | `v2_real_write/read` have no `len` bound despite a comment asserting one. | `kernel/vm.c:303-323` |
 | K13 | **Med** | IPC policy modules (`ipc_priority`, `ipc_flow_control`) are linked but inert; `ipc_priority` writes priority into user payload words. | `kernel/ipc_priority.c:104-118`, `ipc_flow_control.c:19-50` |
-| K14 | **Med** | `kernel.h` is a stale parallel header (conflicting `uctx_t`, phantom API). | `kernel/kernel.h:7-12,57-67` |
+| K14 | **Med** | **FIXED 2026-10-27 (R4.3).** The stale parallel header `kernel/kernel.h` (conflicting `uctx_t`, phantom API) was removed; `kinternal.h` is the single TCB definition. | — |
 
 ### B. Kernel device/driver
 
 | ID | Sev | Finding | Evidence |
 |----|-----|---------|----------|
-| D1 | **High** | Teardown/reboot leaks MMIO authority and IRQ ownership: QDESTROY clears only the frame window; there is no `irq_unbind`; a reused tid inherits the old device leaf + enabled PLIC line. | `kernel/syscall_qube.c:245-253` |
-| D2 | **High** | Two/three competing PLIC owners (kernel `irq.c` and `userspace/drivers/plic.c`) on one claim/complete protocol. | `userspace/drivers/plic.c:20,164-223` |
-| D3 | **High** | `kernel/arch/` is unbuilt, divergent dead code that cannot link with the live kernel (`NTHREADS 10` vs 11). | `kernel/arch/riscv/riscv_hal.c:69` |
-| D4 | **Med** | `irq_bind` validates neither kind↔owner nor badges; failed binds are discarded. | `kernel/irq.c:101-104`, `kernel/device.c:82,149,155` |
+| D1 | **High** | **FIXED 2026-10-27 (R1.3).** Teardown leaked MMIO authority and IRQ ownership. `v2_tid_reclaim()` now clears the tid's device leaves, calls `irq_release_tid()` (unbind each route the tid owns), and disables the PLIC line; a rejected QDESTROY revokes nothing. Pin: `test_qube_destroy_auth` asserts each dying tid's route/line/leaves are released and the survivor's are untouched. | `kernel/syscall_qube.c`, `kernel/irq.c`, `kernel/dev_leaves.h`; `tests/test_qube_destroy_auth.c` |
+| D2 | **High** | `userspace/drivers/plic.c` is still a second PLIC claim/complete implementation. It is built as a driver object but linked into no shipped ELF, so the kernel `irq.c` is the only live owner; the dead copy remains under R4.3. | `userspace/drivers/plic.c`, `userspace/Makefile:29,35` |
+| D3 | **High** | **FIXED 2026-10-27 (R4.3).** The unbuilt, divergent `kernel/arch/` tree (stale `NTHREADS`) was removed; `kernel/Makefile` builds only the live `SRC_C`/`SRC_S` set. | — |
+| D4 | **Med** | **FIXED 2026-10-27.** `irq_bind()` accepted any kind/tid pair and a zero wake badge, and discovery discarded failures. Wake routes now require a live owner and non-zero badge; production discovery uses `irq_bind_service()`, which derives the owner from the class (NET→6, BLK→9, INPUT→10, STUB→none); `device.c` reports rejected binds. Pin: `test_irq` (class mapping, unknown kind, zero badge, out-of-range tid); a NET arm returning tid 0 fails. | `kernel/irq.c`, `kernel/irq.h`, `kernel/blk_hal.h`, `kernel/device.c`; `tests/test_irq.c` |
 | D5 | **Med** | Kernel programs PCI BARs and the Bochs VBE mode (device *policy* in the kernel). | `kernel/device.c:234-246` |
 | D6 | **Med** | GUI maps the entire PCI ECAM (all functions) and a 2 MB LFB window. | `kernel/vm.c:103-106` |
 | D7 | **Med** | cryptblk does not negotiate `VIRTIO_F_VERSION_1`. | `userspace/cryptblk/v2_main.c:799-805` |
@@ -104,10 +112,10 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 | S1 | **Critical** | **FIXED 2026-10-27 (R3.1).** The FDE root key was publicly derivable: cryptblk requested a 4-word seed but the vault replied 1 word (`R_OK`), so 3 seed words stayed as the request constants (`0x9e4b,0,0`) and the KEK was a fixed function of the plaintext on-disk salt. The vault now reseeds its production DRBG from the virtio-rng sample and replies with four fresh words; cryptblk accepts the reply only when it is exactly 4 words from vault qube 6 (truncation/foreign qube fail closed) and expands all 32 bytes into the seed. Pins: `tests/test_fde_seed.c` (short reply rejected; two reseeds derive different KEKs) and the QEMU marker `CRYPT: seed 4w`. | `userspace/vault/v2_main.c` RANDOM arm, `userspace/cryptblk/v2_main.c` `crypt_get_seed`, `userspace/include/services/seed_handoff.h`; pins `tools/verify.sh` |
 | S2 | **High** | **FIXED 2026-10-27 (R3.8).** The ANSI parser incremented `ansi_param_count` once per `;`, unbounded, then the SGR (`m`) loop read `ansi_params[count]` past the 8-entry array. The count is now capped at the last usable slot (`CONSOLE_ANSI_MAX_PARAMS - 1`), the terminating command's parameter count is clamped to the array capacity, and excess parameters are dropped (terminal-safe). Pin: `test_service_bounds` feeds a 5000-parameter CSI; reverting the cap makes UBSan report `index 8 out of bounds for 'uint32_t [8]'`. | `userspace/console/console.c`, `userspace/console/console.h`; `tests/test_service_bounds.c` |
 | S3 | **High** | **FIXED 2026-10-27 (R3.8).** Console/TTY copied and iterated the sender's `len`/`max_len` without checking it against the concrete 16/24-byte payload, so a peer could read past the 32-byte inline message (TTY write, boot log, console input, app write) or overflow the 16-byte read-response `data[]`. `ipc_payload_len(len, capacity)` now clamps every receive-side length to `sizeof(msg->data)` (console TTY_WRITE/boot log; tty input/app write/immediate reads/deferred-reader store). Pins: scripted IPC with `len=64`/`max_len=64`; without the clamps ASan reports a console stack read overflow, a tty input read overflow, and a read-response stack write overflow. | `userspace/include/services/ipc_protocol.h`, `userspace/console/console.c`, `userspace/tty/tty.c`; `tests/test_service_bounds.c` |
-| S4 | **High** | Shipping shell maps `true`/`false`→`cmd_help` and `printf`→`cmd_echo`; fabricated `ps/mem/ipc/dmesg` and `/proc` (incl. wrong ISA string). | `shell_core.h:1809,1826`, `shell_vfs.h:374` |
-| S5 | **High** | The gate tests the **dead** `shell.c`; the shipping engine `shell_core.h` has zero gate coverage. | `tools/verify.sh:14,55` |
+| S4 | **High** | **PARTIALLY FIXED 2026-10-27 (R4.1).** `true`/`false` now return 0/1 and `printf` is a real formatter (`shell_core.h`). Still open (R4.2): `ps`, `mem`, `ipc` and `dmesg` fall back to fabricated tables/log text because no `moonsh_*` hook is installed. | `userspace/sh/shell_core.h:939,1840,1847,2236-2390` |
+| S5 | **High** | **FIXED 2026-10-27 (R0.3).** The gate now covers the shipping engine: `test_moonsh_busybox` includes `shell_core.h` and `test_shell_feed` ports the feed KATs; the dead `userspace/sh/shell.c` is gone. | `tools/verify.sh:240-241,423-424`; `tests/test_moonsh_busybox.c`, `tests/test_shell_feed.c` |
 | S6 | **Med** | `mem_server` forwards MAP/UNMAP with no ownership/caller validation. | `mem_server/v2_main.c:127-135` |
-| S7 | **Med** | `vault key_release` can block forever holding the VMK frame + grant (blocking `u_recv` despite a "tick-bounded" claim). | `vault/v2_main.c:598-619` |
+| S7 | **Med** | **FIXED 2026-10-27.** `vault key_release` waited for cryptblk's ack while holding the VMK frame and grant; expiry now falls through to the same wipe/unmap/revoke path (the four VMK words are zeroed before the caps are dropped), so a lost ack cannot wedge the service holding key material. | `userspace/vault/v2_main.c:547-575` |
 | S8 | **Med** | `ipc_helpers` reply matching ignores `msg_id` and permanently discards non-matching traffic; `ipc_check_flow_control` is `return 0`. | `lib/ipc_helpers.c:63-64,95-101,197-200` |
 | S9 | **Med** | `vfs_server`/`sched_server`/`qrexec`/`firewall`/`adminvm` are not built/spawned; AdminVM auto-approves. | `userspace/Makefile:56`, `mkinitrd.sh:34-46` |
 | S10 | **High** | **FIXED 2026-10-18 (Task 1.10 / R1.9); pin promoted to positive.** cryptblk (tid 9) did not reach its service loop in the shipped boot, making it a **dead service behind a green gate**: `crypt_get_seed` accepts only a seed reply stamped from qube 6, and vault's RANDOM arm accepts only a request stamped from qube 7, but the shipped boot placed every service in qube 0, so vault replied `R_DENY` and cryptblk parked before it could receive. The boot now assigns vault qube 6 and cryptblk qube 7 (`qube_of[]`, `kernel/kboot.c`) and grants QX to the cross-qube pair, cryptblk's boot seed fetch answers the liveness ping and keeps waiting for the vault reply, and the gate asserts `LIVE: tid=9 ok` plus a `CRYPT: rw ok` round-trip. | `userspace/cryptblk/v2_main.c:383`, `userspace/vault/v2_main.c:713`, `kernel/kboot.c:126-132`; pins `tools/verify.sh` (live cryptblk + rw round-trip) |
@@ -130,14 +138,14 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 
 | ID | Sev | Finding | Evidence |
 |----|-----|---------|----------|
-| V1 | **Critical** | 33 of 35 host tests cannot fail the gate (`cmd && run \|\| echo "FAIL"` returns 0); kernel/Isabelle failures also reach `exit 0`. | `tools/verify.sh:12-57,241-260` |
-| V2 | **Critical** | A failed kernel build leaves the stale `moonlight.elf`, which the QEMU stage then boots and passes. | `tools/verify.sh:59,136-143,153` |
-| V3 | **High** | The QEMU smoke proves strings appeared: `grep -q "NP"` is unanchored; "Services … up" prints unconditionally; "[spawn] X ELF ok" proves load, not run. | `tools/verify.sh:211`, `kernel/kboot.c:133` |
-| V4 | **High** | The "production gate" is a line-count check that omits 6 linked kernel TUs. | `tools/verify.sh:60-67` |
-| V5 | **High** | Isabelle model constants drifted from C (threads 8 vs 11; queue 16 vs 32; frames 8 vs 128; slots 16 vs 64) and there is no refinement link. | `V2_A.thy:15-16`, `V2_C.thy:15`, `V2_D.thy:19-23` vs `kernel/caps.h:57-64`, `ipc.h:21` |
-| V6 | **High** | `initrd_data.c` is tracked but regenerated by no Makefile → stale-payload risk. | `tools/mkinitrd.sh` unreferenced |
+| V1 | **Critical** | **FIXED 2026-10-27 (R0.1).** `run_test` records every failure in `FAILED`; the script exits non-zero before the summary. A deliberately failing test turns the gate red. | `tools/verify.sh:16-33` |
+| V2 | **Critical** | **FIXED 2026-10-27 (R0.2, R0.7).** Kernel artifacts are deleted before the build; a failed build cannot leave a stale `moonlight.elf` for QEMU, and the build failure is fatal. | `tools/verify.sh` kernel stage |
+| V3 | **High** | **FIXED 2026-10-27 (R0.4).** QEMU markers are exact-line (`grep -qxF`), and "Services: … up" prints only when every spawn succeeded (otherwise `Services: INCOMPLETE`). | `tools/verify.sh:686-772`, `kernel/kboot.c:184-186` |
+| V4 | **High** | **FIXED 2026-10-27 (R0.3).** The module budget derives `SRC_C`/`SRC_S` from `kernel/Makefile` (fail closed if extraction is empty), so no linked TU escapes the cap or the analysis pass. | `tools/verify.sh:290-347` |
+| V5 | **High** | Isabelle model constants still drift from C (threads 8 vs 11; queue/frames/slots differ) and there is no refinement link. | `V2_A.thy:15-16`, `V2_C.thy:15`, `V2_D.thy:19-23` vs `kernel/caps.h:57-64`, `ipc.h:21` |
+| V6 | **High** | **FIXED 2026-10-27 (R0.6).** `kernel/Makefile` depends on `initrd_data.c`, regenerating it from current ELFs before the kernel build; §1e2 regenerates and fails if the committed blob differs. | `kernel/Makefile`, `tools/verify.sh:100-125` |
 | V7 | **High** | Docs drift: `ARCHITECTURE.md` lists ~60 markers that no longer exist; `BUILD.md` initrd order is wrong; `TCP_DESIGN.md`/`PHASE2_PRODUCTION_PLAN.md` cite non-existent `net/tcp.c`. | `docs/ARCHITECTURE.md:411-431`, `docs/BUILD.md:39`, `docs/TCP_DESIGN.md:31` |
-| V8 | **Med** | 11 real tests are ungated (`test_tcp`, `test_elf`, `test_frames`, `test_qube_destroy_auth`, …); 4 ungated tests include the deleted `kernel/include/` (unbuildable rot); a committed x86-64 binary `test_v2ipc` sits in the tree. | — |
+| V8 | **Med** | **FIXED 2026-10-27 (R0.3).** The ungated real tests (tcp, elf, frames, qube_destroy_auth, …) are in §1f with sanitizer pins, the v1-rot tests are gone, and the committed x86-64 `test_v2ipc` binary is no longer in the tree. | `tools/verify.sh:234-280,407-428` |
 
 ---
 
@@ -153,14 +161,14 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 - **R0.7** The gate MUST delete kernel build artifacts before building (no stale-ELF pass).
 
 ### Phase 1 — Isolation & memory safety
-- **R1.1** Each thread MUST have a private stack; no shared writable region between threads. (K1)
-- **R1.2** Each device owner MUST map only its own device's registers. (K2)
-- **R1.3** Thread teardown MUST clear device leaves, unbind IRQ routes, and disable the PLIC line. (D1)
-- **R1.4** No driver may program a device with an arbitrary physical address; implement a validated/bounce window, or document the limitation and delete the IOMMU claims. (K3)
-- **R1.5** Fatal faults MUST reclaim the thread's frames and caps. (K6)
-- **R1.6** `SPAWN` slot reuse MUST reclaim cap-referenced frames. (K7)
-- **R1.7** `FORK` MUST map the child stack and resume at the correct `sepc`. (K5)
-- **R1.8** `V2_INV_ELF_CHECK` MUST validate the user pointer before dereference. (K4)
+- **R1.1** Each thread MUST have a private stack; no shared writable region between threads. (K1) — **Satisfied 2026-10-27:** boot registers per-thread windows (`stack_layout.h`), `l0_stack[t]` maps only tid `t`, and `.udata` is mapped into no thread. `test_stack_isolation` plus the QEMU `XREAD` markers pin it.
+- **R1.2** Each device owner MUST map only its own device's registers. (K2) — **Satisfied 2026-10-27:** `vm_wire_device_leaves()` installs only the discovered transport page for net/blk/rng and the fixed LFB/ECAM pages only in the GUI's tables; `test_dev_leaves` + `DEVMMIO: owner pages distinct` pin it.
+- **R1.3** Thread teardown MUST clear device leaves, unbind IRQ routes, and disable the PLIC line. (D1) — **Satisfied 2026-10-27:** `v2_tid_reclaim()` is the single teardown used by QDESTROY and the fatal-fault path; it calls `vm_clear_device_leaves()` and `irq_release_tid()`. `test_qube_destroy_auth` asserts routes, enables and leaves for dying tids, and preservation for survivors.
+- **R1.4** No driver may program a device with an arbitrary physical address; implement a validated/bounce window, or document the limitation and delete the IOMMU claims. (K3) — **Satisfied 2026-10-27:** `dma_window.{h,c}` validates descriptors and computes device addresses in a kernel-owned window; cryptblk submits via `V2_INV_DMA_SUBMIT`. `test_dma_window` pins the translation/bounds.
+- **R1.5** Fatal faults MUST reclaim the thread's frames and caps. (K6) — **Satisfied 2026-10-27:** the fault path calls `v2_tid_reclaim()` and leaves the slot `T_DEAD`; `test_qube_destroy_auth` drives the shared teardown (mappings, cap-only frames, routes, PLIC).
+- **R1.6** `SPAWN` slot reuse MUST reclaim cap-referenced frames. (K7) — **Satisfied 2026-10-27:** SPAWN/FORK snapshot mappings and non-root caps before wiping; `test_spawn_reuse` pins the cap-only frame and the root-cap exemption.
+- **R1.7** `FORK` MUST map the child stack and resume at the correct `sepc`. (K5) — **Satisfied 2026-10-27:** the child gets `u_sp[child]` and the parent's post-`ecall` `sepc` verbatim; `test_fork_resume` pins both.
+- **R1.8** `V2_INV_ELF_CHECK` MUST validate the user pointer before dereference. (K4) — **Satisfied 2026-10-27:** `v2_elf_check_args()` range-checks the phdr pointer/count before `v2_elf_ok()`; `test_elf` pins the rejection vectors.
 - **R1.9** The shipped boot MUST place each service in the qube its boot handoff requires (or the handoffs MUST use the shipped qube assignment), so cryptblk reaches its service loop; once it does, the gate's `LIVE: tid=9 ok` inverse pin MUST be promoted to a positive assertion. (S10) — **Satisfied 2026-10-18 (Task 1.10):** `qube_of[8]=6`/`qube_of[9]=7` with QX granted to tids 1/8/9 (`kernel/kboot.c`); the pin is positive and a `CRYPT: rw ok` functional pin was added to close the message-ordering hole.
 
 ### Phase 2 — Security model
@@ -182,26 +190,33 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 - **R3.8** IPC message lengths MUST be bounded on every receive side (console, tty). (S2, S3) — **Satisfied 2026-10-27:** `ipc_payload_len()` clamps every untrusted payload length to the concrete struct's `data[]` capacity (console TTY_WRITE and boot log; tty console input, app write, immediate and deferred reads); the ANSI parameter count is capped at `ansi_params[8]`. `tests/test_service_bounds.c` drives both real main loops with `len=64` against 16/24-byte payloads and a 5000-parameter CSI; the pre-fix variants are ASan/UBSan failures.
 
 ### Phase 4 — Honesty & integration
-- **R4.1** `true`/`false`/`printf` MUST have correct semantics. (S4)
-- **R4.2** `ps/mem/ipc/dmesg`/`/proc` MUST reflect real state or report "unavailable"; the ISA string MUST be correct. (S4)
-- **R4.3** Dead duplicates removed: `kernel/kernel.h`, `kernel/arch/`, `kernel/core/`, `userspace/sh/shell.c`, the 4 v1-rot tests, committed binaries. (P1)
+- **R4.1** `true`/`false`/`printf` MUST have correct semantics. (S4) — **Satisfied 2026-10-27:** `cmd_true`/`cmd_false` return 0/1 and `cmd_printf` is a real formatter; gate coverage is in `test_moonsh_busybox`.
+- **R4.2** `ps/mem/ipc/dmesg`/`/proc` MUST reflect real state or report "unavailable"; the ISA string MUST be correct. (S4) — **Open:** the commands still print fabricated fallback tables/logs because no `moonsh_*` hook is installed; `/proc` now carries the RISC-V ISA string.
+- **R4.3** Dead duplicates removed: `kernel/kernel.h`, `kernel/arch/`, `kernel/core/`, `userspace/sh/shell.c`, the 4 v1-rot tests, committed binaries. (P1) — **Satisfied 2026-10-27** for all named paths; `userspace/drivers/plic.c` remains the one dead PLIC copy (D2).
 - **R4.4** Unshipped services MUST be either wired into the OS or moved to a clearly-labelled staging area; AdminVM MUST NOT auto-approve. (S9)
 - **R4.5** Docs MUST be regenerated from `verify.sh`; stale status/"COMPLETE" docs removed; non-existent paths fixed. (V7)
 
 ### Phase 5 — Process hardening
 - **R5.1** Isabelle model constants MUST be bridged to the C headers in CI, or the "refined C implementation" claim retracted. (V5)
-- **R5.2** CI MUST run sanitizers/static analysis on host tests and the kernel.
+- **R5.2** CI MUST run sanitizers/static analysis on host tests and the kernel. — **Satisfied 2026-10-27:** §1h runs ASan/UBSan host pins for the hardening suites and §1i runs `clang --analyze` over every `SRC_C` TU.
 - **R5.3** A `CONTRIBUTING`-style quality bar MUST codify the global constraints.
 - **R5.4** CI MUST build the shipped userspace ELFs on a reproducible (pinned) toolchain so §1e2's initrd-staleness check is meaningful across hosts; it currently assumes byte-identical ELFs from a deterministic local clang+lld.
 
 ---
 
-## How much the current verification proves
+## How much the current verification proves (updated 2026-10-27)
 
-Bluntly: very little, and less than the docs claim. Of 35 wired host tests, 2 can abort
-the script. The kernel build is best-effort (`|| echo`, `| tail`, `exit 0`). The QEMU smoke
-proves a booted binary printed some strings, one of which (`NP`) is a substring match and
-one of which ("Services … up") is unconditional; the only functional liveness evidence is
-a single `send tcb=1 -> 4` line. The Isabelle session proves real theorems about a model
-whose constants differ from the kernel by 2–16×, with no refinement link. The "production
-gate" counts lines. Net: a smoke + format checker with advisory tests.
+The 2026-10-16 assessment was a smoke + format checker with advisory tests. That is
+no longer the state:
+
+- §1 host tests are aggregated by `run_test`; any failure makes the gate exit non-zero.
+- The kernel is cleaned before building and a build failure is fatal; §1e2 regenerates
+  `initrd_data.c` from the current ELFs and fails if the committed blob is stale.
+- The QEMU stage uses exact-line markers for spawn, service liveness (`LIVE: tid=N ok`),
+  per-device MMIO distinctness, cross-thread stack faults, the FDE seed, and the cryptblk
+  round-trip. "Services: … up" prints only when every spawn succeeded.
+- §1h runs ASan/UBSan pins for the hardening suites and §1i runs `clang --analyze` over
+  every kernel `SRC_C` TU.
+- What the gate still does **not** prove: refinement from the Isabelle model (V5), the
+  unshipped services (S9), the remaining Med robustness items (K9/K12/K13, D2/D5–D7,
+  S6/S8, N7/N9), and reproducible userspace ELFs across toolchains (R5.4).
