@@ -61,7 +61,6 @@ run_test test_vfs bash -c "gcc $ABI -o /tmp/test_vfs tests/test_vfs.c userspace/
 run_test test_vfs_ipc bash -c "gcc -Wall -Wextra -Werror $ABI -o /tmp/test_vfs_ipc tests/test_vfs_ipc.c 2>&1 && /tmp/test_vfs_ipc"
 echo "[1c] userspace drivers host-sim (frozen v1 ABI headers in userspace/abi)"
 run_test test_uart bash -c "gcc -Wall -Wextra -Werror $ABI -o /tmp/test_uart tests/test_uart.c && /tmp/test_uart"
-run_test test_plic bash -c "gcc -Wall -Wextra -Werror $ABI -o /tmp/test_plic tests/test_plic.c && /tmp/test_plic"
 run_test test_timer bash -c "gcc -Wall -Wextra -Werror $ABI -o /tmp/test_timer tests/test_timer.c && /tmp/test_timer"
 run_test test_rtc bash -c "gcc -Wall -Wextra -Werror $ABI -o /tmp/test_rtc tests/test_rtc.c && /tmp/test_rtc"
 run_test test_power bash -c "gcc -Wall -Wextra -Werror $ABI -o /tmp/test_power tests/test_power.c && /tmp/test_power"

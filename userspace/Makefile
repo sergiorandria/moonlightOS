@@ -26,13 +26,13 @@ LIBC_OBJS = $(patsubst src/%.c,build/src/%.o,$(filter %.c,$(LIBC_SRCS))) \
             $(patsubst src/%.S,build/src/%.o,$(filter %.S,$(LIBC_SRCS)))
 
 DRIVERS = drivers/block.c drivers/virtio_net.c drivers/vga.c \
-          drivers/uart.c drivers/plic.c drivers/timer.c \
+          drivers/uart.c drivers/timer.c \
           drivers/rtc.c drivers/power.c drivers/gpio.c \
           drivers/virtio_scsi.c drivers/virtio_gpu.c drivers/virtio_sound.c \
           drivers/virtio_9p.c drivers/usb_xhci.c drivers/virtio_balloon.c \
           drivers/virtio_vsock.c drivers/virtio_fs.c drivers/virtio_console.c
 DRV_OBJ = build/drivers/block.o build/drivers/virtio_net.o build/drivers/vga.o \
-          build/drivers/uart.o build/drivers/plic.o build/drivers/timer.o \
+          build/drivers/uart.o build/drivers/timer.o \
           build/drivers/rtc.o build/drivers/power.o build/drivers/gpio.o \
           build/drivers/virtio_scsi.o build/drivers/virtio_gpu.o \
           build/drivers/virtio_sound.o build/drivers/virtio_9p.o \
