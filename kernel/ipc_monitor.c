@@ -32,6 +32,7 @@ void ipc_monitor_init(void) {
         ep_stats[i].errors_invalid_range = 0;
         ep_stats[i].errors_overflow = 0;
         ep_stats[i].errors_truncation = 0;
+        ep_stats[i].errors_qube_denied = 0;
         ep_stats[i].flow_control_trigger = 0;
         ep_stats[i].flow_control_clear = 0;
         ep_stats[i].latency_sum = 0;
@@ -112,6 +113,9 @@ void ipc_monitor_error(int ep, int error_type) {
             break;
         case IPC_ERROR_TRUNCATION:
             ep_stats[ep].errors_truncation++;
+            break;
+        case IPC_ERROR_QUBE_DENIED:
+            ep_stats[ep].errors_qube_denied++;
             break;
     }
 }

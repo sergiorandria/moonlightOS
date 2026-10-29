@@ -260,13 +260,17 @@ void sys_recv(void)
     /* Raw gate (peek before dequeue: fail-closed, no state lost on
      * reject). Queued sends gate at delivery: the destination is
      * unknown at send time, so the sender's qube is derived here
-     * via qube_of[slot.sender] (v2_slot_t stays as-is). */
+     * via qube_of[slot.sender] (v2_slot_t stays as-is).
+     * R2.3: dequeue denied messages so the endpoint recovers. */
     if (e->send_len > 0)
     {
         unsigned long psrc = e->sendq[e->send_head].sender;
         if (psrc >= (unsigned long)NTHREADS ||
             !qube_raw_ok(qube_of, (unsigned long)NTHREADS, psrc, (unsigned long)cur, qube_has_qx(psrc)))
         {
+            /* Drop the denied message so the queue doesn't fill */
+            v2_slot_t denied;
+            v2_q_take_send(e, &denied);
             threads[cur].regs[10] = (uint64_t)(long)V2_ERR_INVALID;
             kputs("QUB: xread denied\n");
             return;
@@ -378,7 +382,8 @@ void sys_recv(void)
 void sys_notify(void)
 {
     /* NOTIFY (mirrors V2_C c_notify): OR-accumulate, wake only
-     * genuine waiters (wk == WAIT); rendezvous blocks untouched. */
+     * genuine waiters (wk == WAIT); rendezvous blocks untouched.
+     * R2.4: enforce qube policy - cross-qube notify requires QX. */
     unsigned long t = (unsigned long)threads[cur].regs[10];
     uint64_t bits = threads[cur].regs[11];
     int woke = 0;
@@ -388,6 +393,14 @@ void sys_notify(void)
     {
         ipc_monitor_error(t, IPC_ERROR_INVALID_EP);
         threads[cur].regs[10] = (uint64_t)(long)V2_ERR_INVALID;
+        return;
+    }
+    /* R2.4: qube gate for cross-qube notify */
+    if (!qube_raw_ok(qube_of, (unsigned long)NTHREADS, (unsigned long)cur, t, qube_has_qx((unsigned long)cur)))
+    {
+        ipc_monitor_error(t, IPC_ERROR_QUBE_DENIED);
+        threads[cur].regs[10] = (uint64_t)(long)V2_ERR_INVALID;
+        kputs("QUB: notify denied\n");
         return;
     }
     threads[t].notify |= bits;

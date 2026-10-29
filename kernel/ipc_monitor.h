@@ -38,6 +38,7 @@ typedef struct {
     uint64_t errors_invalid_range; /* Invalid address range errors */
     uint64_t errors_overflow;      /* Queue overflow errors */
     uint64_t errors_truncation;    /* Message truncation events */
+    uint64_t errors_qube_denied;   /* Qube policy denied */
 
     /* Flow control events */
     uint64_t flow_control_trigger; /* Times flow control triggered */
@@ -158,6 +159,7 @@ static inline void ipc_monitor_reset(void) {}
 #define IPC_ERROR_INVALID_RANGE 2
 #define IPC_ERROR_OVERFLOW 3
 #define IPC_ERROR_TRUNCATION 4
+#define IPC_ERROR_QUBE_DENIED 5
 
 /* Syscall type constants */
 #define IPC_SYSCALL_SEND 1
