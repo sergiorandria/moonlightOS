@@ -172,10 +172,10 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 - **R1.9** The shipped boot MUST place each service in the qube its boot handoff requires (or the handoffs MUST use the shipped qube assignment), so cryptblk reaches its service loop; once it does, the gate's `LIVE: tid=9 ok` inverse pin MUST be promoted to a positive assertion. (S10) — **Satisfied 2026-10-18 (Task 1.10):** `qube_of[8]=6`/`qube_of[9]=7` with QX granted to tids 1/8/9 (`kernel/kboot.c`); the pin is positive and a `CRYPT: rw ok` functional pin was added to close the message-ordering hole.
 
 ### Phase 2 — Security model
-- **R2.1** A QX capability MUST be mintable so cross-qube IPC is possible.
-- **R2.2** The qube gate MUST apply to queued sends, not only handoff.
-- **R2.3** A denied message MUST be dropped so the endpoint recovers.
-- **R2.4** `sys_notify` MUST enforce qube policy.
+- **R2.1** A QX capability MUST be mintable so cross-qube IPC is possible. — **Satisfied 2026-10-29:** `qube_grant_qx()` in kboot.c grants QX capabilities to authorized threads (tids 1/8/9 for vault/cryptblk cross-qube IPC).
+- **R2.2** The qube gate MUST apply to queued sends, not only handoff. — **Satisfied 2026-10-29:** Lines 267-272 in syscall_ipc.c check qube policy for queued delivery (qube_raw_ok on sender with QX check).
+- **R2.3** A denied message MUST be dropped so the endpoint recovers. — **Satisfied 2026-10-29:** When a queued send is denied, v2_q_take_send() dequeues it before returning (syscall_ipc.c:264-274), preventing queue fill from denied messages.
+- **R2.4** `sys_notify` MUST enforce qube policy. — **Satisfied 2026-10-29:** sys_notify() now checks qube_raw_ok() with QX requirement (syscall_ipc.c:398-404), returning V2_ERR_INVALID and logging "QUB: notify denied" on violation.
 - **R2.5** Circular waits MUST be detected and broken from `sched_tick`. (K8) — **Satisfied 2026-10-27:** `sched_tick` runs a cycle-only scan and `halt_no_runnable` breaks a cycle before parking. The breaker withdraws one blocked sender's newest queued message, wakes it with `V2_ERR_DEADLOCK`, ends its wait edge and clears the cycle; teardown clears dead edges. Spy pins cover victim choice, fallback, message withdrawal and the acyclic-timeout distinction.
 - **R2.6** IPC backpressure bits MUST not collide with the user notify namespace.
 
