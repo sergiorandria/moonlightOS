@@ -17,7 +17,7 @@ are referenced by that plan.
 > exits non-zero on any host-test, build or QEMU-marker failure (R0.1–R0.7), and
 > the Phase 1 isolation/reclaim work is implemented with pins (R1.1–R1.9). The
 > kernel/device Critical/High findings K1–K8 and D1/D3 are closed; the remaining
-> open findings are K9, K13, D5–D7, S6, S9, N7, N9, V5, V7, and the
+> open findings are K9, K13, D5–D6, S6, S9, N7, N9, V5, V7, and the
 > R4.4/R4.5/R5.1/R5.3/R5.4 process items.
 >
 > **Status update (2026-11-04).** R4.2 is closed: `ps`, `mem`, `ipc` and
@@ -114,7 +114,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 | D4 | **Med** | **FIXED 2026-10-27.** `irq_bind()` accepted any kind/tid pair and a zero wake badge, and discovery discarded failures. Wake routes now require a live owner and non-zero badge; production discovery uses `irq_bind_service()`, which derives the owner from the class (NET→6, BLK→9, INPUT→10, STUB→none); `device.c` reports rejected binds. Pin: `test_irq` (class mapping, unknown kind, zero badge, out-of-range tid); a NET arm returning tid 0 fails. | `kernel/irq.c`, `kernel/irq.h`, `kernel/blk_hal.h`, `kernel/device.c`; `tests/test_irq.c` |
 | D5 | **Med** | Kernel programs PCI BARs and the Bochs VBE mode (device *policy* in the kernel). | `kernel/device.c:234-246` |
 | D6 | **Med** | GUI maps the entire PCI ECAM (all functions) and a 2 MB LFB window. | `kernel/vm.c:103-106` |
-| D7 | **Med** | cryptblk does not negotiate `VIRTIO_F_VERSION_1`. | `userspace/cryptblk/v2_main.c:799-805` |
+| D7 | **Med** | **FIXED 2026-10-27.** The kernel's virtio-mmio handshake now offers `VIRTIO_F_VERSION_1` (bit 32) instead of zero features and refuses a device that does not offer it; `v2_dma_negotiate_features` is host-tested and the old zero-features policy fails `test_dma_window`. | `kernel/dma_window.c`, `kernel/dma_window.h`; `tests/test_dma_window.c` |
 
 ### C. Userspace services
 
@@ -229,5 +229,5 @@ no longer the state:
 - §1h runs ASan/UBSan pins for the hardening suites and §1i runs `clang --analyze` over
   every kernel `SRC_C` TU.
 - What the gate still does **not** prove: refinement from the Isabelle model (V5), the
-  unshipped services (S9), the remaining Med robustness items (K9/K13, D2/D5–D7,
+  unshipped services (S9), the remaining Med robustness items (K9/K13, D5–D6,
   S6, N7/N9), and reproducible userspace ELFs across toolchains (R5.4).
