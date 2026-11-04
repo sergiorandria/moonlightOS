@@ -47,11 +47,26 @@
 #define SIE_MASK_SEIE (1UL << 9)
 #define SIE_MASK_STIE_SEIE ((1UL << 5) | (1UL << 9))
 
+/* ---- 16550 UART0 (serial console) ----
+ * QEMU `virt` maps UART0 at 0x10000000 with PLIC source 10. The kernel maps
+ * the page into the GUI thread's serial-input window (dev_leaves.h) and binds
+ * the IRQ to it; the GUI driver opens the RX interrupt and turns bytes into
+ * the same key events virtio-input produces, so a serial terminal (and the
+ * appliance's local VT console) is a keyboard for MoonlightOS. */
+#define UART0_IRQ 10u
+#define UART0_RBR 0u /* receive buffer (read) */
+#define UART0_IER 1u /* interrupt enable (write): bit0 = RX data available */
+#define UART0_IIR 2u /* interrupt identity (read) */
+#define UART0_LSR 5u /* line status: bit0 = data ready */
+#define UART0_LSR_DR 0x01u
+#define UART0_IER_RX 0x01u
+
 /* ---- Notify bits the IRQ router raises on the owning driver thread ---- */
-#define NET_IRQ_BIT 0x1UL   /* tid 6 */
-#define BLK_IRQ_BIT 0x2UL   /* tid 9 */
-#define KBD_IRQ_BIT 0x4UL   /* tid 10 */
-#define MOUSE_IRQ_BIT 0x8UL /* tid 10 */
+#define NET_IRQ_BIT 0x1UL    /* tid 6 */
+#define BLK_IRQ_BIT 0x2UL    /* tid 9 */
+#define KBD_IRQ_BIT 0x4UL    /* tid 10 */
+#define MOUSE_IRQ_BIT 0x8UL  /* tid 10 */
+#define SERIAL_IRQ_BIT 0x100UL /* tid 10 (UART0 RX) */
 /* Reserved badges: recorded on IRQ_KIND_STUB routes only. The handler
  * must not wake a thread on these until a live owner tid exists. */
 #define RNG_IRQ_BIT_RESERVED 0x10UL

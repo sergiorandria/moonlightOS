@@ -42,13 +42,29 @@ static inline uint64_t *msg_words(void *msg)
     return ((moonlight_msg_t *)msg)->words;
 }
 
+/* V2 SEND/ASEND take an explicit word count.  Use the message's declared
+ * length when it is meaningful, capped at the wire maximum; a zero length
+ * from legacy callers keeps the historical four-word transfer.  Sending a
+ * one-word MSG_PING as four words is not just wasteful: raw-word services
+ * (cryptblk's seed handoff) distinguish a ping from a four-word seed reply
+ * by length, so the count is part of the protocol. */
+static inline unsigned long msg_send_words(const void *msg)
+{
+    const moonlight_msg_t *m = (const moonlight_msg_t *)msg;
+    unsigned long n = m->length;
+    if (n == 0 || n > MOONLIGHT_SEND_WORDS)
+        n = MOONLIGHT_SEND_WORDS;
+    return n;
+}
+
 int moonlight_call(uint32_t ep_cptr, void *msg)
 {
     /* V2 has no combined call: SEND then RECV (blocking rendezvous both
      * legs; NOT atomic — can deadlock without a waiter + replier).
      * Only used by host-linked servers; no shipping ELF calls this
      * (V2 servers drive u_ecall directly). */
-    long rc = raw_ecall(MOONLIGHT_SYS_SEND, ep_cptr, (long)msg_words(msg), (long)MOONLIGHT_SEND_WORDS);
+    long rc = raw_ecall(MOONLIGHT_SYS_SEND, ep_cptr, (long)msg_words(msg),
+                        (long)msg_send_words(msg));
     if (rc != 0)
         return (int)rc;
     return (int)raw_ecall(MOONLIGHT_SYS_RECV, ep_cptr, (long)msg_words(msg), (long)MOONLIGHT_SEND_WORDS);
@@ -73,14 +89,16 @@ int moonlight_recv(uint32_t ep_cptr, void *msg)
 
 int moonlight_send(uint32_t ep_cptr, void *msg)
 {
-    return (int)raw_ecall(MOONLIGHT_SYS_SEND, ep_cptr, (long)msg_words(msg), (long)MOONLIGHT_SEND_WORDS);
+    return (int)raw_ecall(MOONLIGHT_SYS_SEND, ep_cptr, (long)msg_words(msg),
+                          (long)msg_send_words(msg));
 }
 
 /* Fire-and-forget send: queues (or hands off to a waiter) and returns at
  * once, never parks. OVERFLOW when the queue is full. */
 int moonlight_asend(uint32_t ep_cptr, void *msg)
 {
-    return (int)raw_ecall(MOONLIGHT_SYS_ASEND, ep_cptr, (long)msg_words(msg), (long)MOONLIGHT_SEND_WORDS);
+    return (int)raw_ecall(MOONLIGHT_SYS_ASEND, ep_cptr, (long)msg_words(msg),
+                          (long)msg_send_words(msg));
 }
 
 int moonlight_yield(void)
@@ -139,6 +157,14 @@ int moonlight_getc(void)
     return -1;
 }
 
+int moonlight_sysinfo(void *out, unsigned long len)
+{
+    /* V2_INVOKE(SYSINFO, buf, len). a3 is reserved (the kernel ignores it),
+     * so raw_ecall's three-argument form is sufficient. */
+    return (int)raw_ecall(MOONLIGHT_SYS_INVOKE, MOONLIGHT_INV_SYSINFO,
+                          (long)out, (long)len);
+}
+
 #else /* host-sim: linkable no-ops for unit tests */
 #include <stdio.h>
 
@@ -189,6 +215,12 @@ int moonlight_cnode_copy(uint32_t dst, uint32_t src, uint32_t rights)
     (void)src;
     (void)rights;
     return 0;
+}
+int moonlight_sysinfo(void *out, unsigned long len)
+{
+    (void)out;
+    (void)len;
+    return -1; /* host-sim: there is no kernel to ask */
 }
 
 /* Host-sim console reroutes to stdio so shell logic runs in unit tests.

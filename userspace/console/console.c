@@ -7,6 +7,9 @@
  */
 
 #include "console.h"
+#ifdef __riscv
+#include "../lib/moonlight.h"
+#endif
 #include "services/ipc_helpers.h"
 #include "services/ipc_protocol.h"
 #include <stdint.h>
@@ -226,8 +229,25 @@ static void handle_tty_write(const msg_tty_write_t *msg)
         return;
 
     console_state_t *cons = &consoles[msg->tty_id];
+    uint32_t len = ipc_payload_len(msg->len, sizeof(msg->data));
+
+    /* Serial mirror: the console renders to the GUI framebuffer, so a user
+     * typing on the serial (or local VT) console would otherwise see kernel
+     * debug lines only and no prompt, no echo, no command output. Mirror the
+     * active console's byte stream to the UART (V2_PUTC, the same polled path
+     * the shell's diagnostic markers use) so the console they type into is
+     * also the console they read. Inactive consoles stay framebuffer-only.
+     * Target-only: host unit tests link this TU without the rv64 ecall path. */
+#ifdef __riscv
+    if (msg->tty_id == active_console)
+    {
+        for (uint32_t i = 0; i < len; i++)
+            (void)moonlight_putc(msg->data[i]);
+    }
+#endif
+
     uint32_t ox = cons->cursor_x, oy = cons->cursor_y, os = cons->puts_sent;
-    console_write(cons, msg->data, ipc_payload_len(msg->len, sizeof(msg->data)));
+    console_write(cons, msg->data, len);
 
     /* Paint the tail run: the shell blocks on its next read right after a
      * burst, so an unflushed tail would leave the prompt invisible until
@@ -537,7 +557,7 @@ void console_scroll_up(console_state_t *cons, uint32_t lines)
     if (cons == &consoles[active_console])
     {
         /* Single RPC, not a 2000-cell repaint (queue is 32 deep). */
-        console_send_scroll(lines);
+        (void)console_send_scroll(lines);
     }
 }
 

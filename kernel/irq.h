@@ -78,4 +78,9 @@ static inline int irq_kind_wakes(uint8_t kind)
     return kind == IRQ_KIND_NET || kind == IRQ_KIND_BLK || kind == IRQ_KIND_INPUT;
 }
 
+/* Target-only: post the (tid, kind) route badge without a PLIC claim (see
+ * irq.c). Used by the DMA ack path when the owner clears the device line
+ * before the level-triggered PLIC can be claimed. */
+void irq_deliver_kind(uint8_t tid, uint8_t kind);
+
 #endif /* V2_IRQ_H */

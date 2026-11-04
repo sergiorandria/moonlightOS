@@ -56,6 +56,7 @@
 #include "caps.h"
 #include "dev_leaves.h"
 #include "dma_window.h"
+#include "irq.h"
 #include "kinternal.h"
 
 /* Per-(owner, transport, queue) record: the kernel's own view of the one ring
@@ -364,6 +365,12 @@ int dma_leaf_store_kick(uint64_t fault_addr)
         uint32_t st = *(volatile uint32_t *)(uintptr_t)(tr + V2_MMIO_INTERRUPT_STATUS);
         if (st != 0u)
             dma_wr32(tr + V2_MMIO_INTERRUPT_ACK, st);
+        /* The line is now low, so a claim that has not happened yet would read
+         * 0 and never post the badge. The ack means the owner observed
+         * completion, so deliver it here (idempotent with irq_trap). */
+#ifdef __riscv
+        irq_deliver_kind((uint8_t)cur, IRQ_KIND_BLK);
+#endif
     }
     asm volatile("fence iorw,iorw" ::: "memory");
     return 1;

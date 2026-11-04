@@ -360,7 +360,10 @@ int main(void)
     run_check("uname", "MoonlightOS");
     run_check("uname -a", "riscv64");
     run_check("uptime", "ticks:");
-    run_check("ps", "moonsh");
+    /* S4/R4.2: without the kernel SYSINFO hook the engine must report the
+     * gap, not invent a process table. */
+    run_check("ps", "ps: kernel introspection unavailable");
+    run_check("mem", "mem: kernel introspection unavailable");
     run_check("ipc", "Microkernel IPC Registry");
     run_check("dmesg", "MoonlightOS");
     run_check("banner MOON", "#");

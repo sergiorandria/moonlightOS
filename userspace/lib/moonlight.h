@@ -53,11 +53,13 @@ typedef struct
 #define MOONLIGHT_POWER_OFF 0
 #define MOONLIGHT_POWER_REBOOT 1
 /* V2 IPC transfers at most V2_MSG_MAX words (kernel/ipc.h, currently 4).
- * moonlight_send/recv move exactly MOONLIGHT_SEND_WORDS leading words of
- * msg->words (struct header fields label/length/caps/sender_tcb are NOT
- * transferred: V2 messages are raw words, no header). This is lossy by
- * design for the legacy struct API; servers needing full fidelity must
- * drive u_ecall directly. MOONLIGHT_SEND_WORDS must equal V2_MSG_MAX:
+ * moonlight_send/asend move msg->length leading words (capped at
+ * MOONLIGHT_SEND_WORDS); a zero length from legacy callers keeps the
+ * historical four-word transfer. The length is part of the raw-word
+ * protocol: cryptblk distinguishes a one-word MSG_PING from a four-word
+ * seed reply. msg->words carries the raw words; the struct header fields
+ * label/length/caps/sender_tcb are NOT transferred. Recv always accepts
+ * up to MOONLIGHT_SEND_WORDS. MOONLIGHT_SEND_WORDS must equal V2_MSG_MAX:
  * pinned by tests/test_abi_sync.c. */
 #define MOONLIGHT_SEND_WORDS 4
 /* INVOKE sub-ops (a0), mirroring kernel/kernel.h V2_INV_*. */
@@ -67,6 +69,7 @@ typedef struct
 #define MOONLIGHT_INV_UNMAP 4
 #define MOONLIGHT_INV_REVOKE 5
 #define MOONLIGHT_INV_PT_ALLOC 6
+#define MOONLIGHT_INV_SYSINFO 18 /* (a1=buf, a2=sizeof(ml_sysinfo_t)); V2_T_INIT only */
 
 int moonlight_call(uint32_t ep_cptr, void *msg);
 int moonlight_recv(uint32_t ep_cptr, void *msg);
@@ -85,3 +88,10 @@ int moonlight_power(int do_reset);
  * moonlight_getc returns 0-255, or -1 when RX is empty (never blocks). */
 int moonlight_putc(char c);
 int moonlight_getc(void);
+
+/* Read-only kernel state snapshot (V2_INV_SYSINFO; struct in
+ * services/sysinfo.h). Returns sizeof(ml_sysinfo_t) on success, or a
+ * negative kernel error: V2_ERR_INVALID if the caller is not the init
+ * thread, the length does not match the ABI, or the buffer is outside the
+ * caller's frame window. The host-sim build returns -1 (no kernel). */
+int moonlight_sysinfo(void *out, unsigned long len);

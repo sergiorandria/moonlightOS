@@ -35,6 +35,7 @@ __attribute__((weak)) void moonsh_console_clear(void);
 __attribute__((weak)) int moonsh_console_mode(void);
 __attribute__((weak)) int moonsh_ps_line(char *buf, unsigned len, unsigned *cursor);
 __attribute__((weak)) int moonsh_mem_status(char *buf, unsigned len);
+__attribute__((weak)) int moonsh_ipc_status(char *buf, unsigned len);
 __attribute__((weak)) int moonsh_kill_tid(long tid, int op);
 __attribute__((weak)) int moonsh_nice_tid(long tid, int prio);
 
@@ -2241,19 +2242,23 @@ static inline int cmd_ps(int argc, char **argv)
     {
         char pb[256];
         unsigned cur = 0;
-        sh_puts("TID NAME         STATE        PC       PART PRIO BUDGET/LEFT\n");
+        int any = 0;
+        sh_puts("TID NAME         STATE     QUBE  CAPS FRAMES  PC\n");
         while (moonsh_ps_line(pb, sizeof(pb), &cur))
+        {
             sh_puts(pb);
+            any = 1;
+        }
+        if (!any)
+            sh_puts("ps: kernel introspection unavailable (SYSINFO refused)\n");
         sh_puts("shell: hart0 M-mode idle (outside TCB table)\n");
     }
     else
     {
-        sh_puts("TID  NAME         STATE       PRIO  ROLE\n");
-        sh_puts("  1  moonsh       RUNNING        0  Shell Application\n");
-        sh_puts("  2  mem_server   SLEEPING       0  Memory Allocator\n");
-        sh_puts("  3  console      SLEEPING       0  Virtual Console Service\n");
-        sh_puts("  4  tty          SLEEPING       0  Line Discipline Service\n");
-        sh_puts(" 10  gui          SLEEPING       0  Display & Input Driver\n");
+        /* No fabricated table: an invented process list is worse than an
+         * honest gap (production-readiness S4/R4.2). The shipped shell
+         * installs the SYSINFO hook; only host-sim shells land here. */
+        sh_puts("ps: kernel introspection unavailable in this build\n");
     }
     return 0;
 }
@@ -2348,8 +2353,8 @@ static inline int cmd_mem(int argc, char **argv)
             return 0;
         }
     }
-    sh_puts("Frame pool usage: 256MB total, 16MB used, 240MB free\n");
-    sh_puts("needs INFO syscall for allocator state (TODO)\n");
+    /* Never invent allocator numbers (production-readiness S4/R4.2). */
+    sh_puts("mem: kernel introspection unavailable in this build\n");
     return 0;
 }
 
@@ -2357,13 +2362,24 @@ static inline int cmd_ipc(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
-    sh_puts("MoonlightOS Microkernel IPC Registry:\n");
+    sh_puts("Microkernel IPC Registry:\n");
     sh_puts("  EP 1  : moonsh (Shell Application)\n");
     sh_puts("  EP 2  : mem_server (VSpace Frame Management)\n");
     sh_puts("  EP 3  : console (Text Rendering Engine)\n");
     sh_puts("  EP 4  : tty (Line Discipline & Buffer Management)\n");
+    sh_puts("  EP 8  : vault (Key/Secret Service)\n");
+    sh_puts("  EP 9  : cryptblk (Encrypted Block Device)\n");
     sh_puts("  EP 10 : gui (VirtIO Display & Input Driver)\n");
-    sh_puts("IPC Transport: Pure Inline 32-Byte V2 Registers\n");
+    if (moonsh_ipc_status)
+    {
+        char ib[192];
+        if (moonsh_ipc_status(ib, sizeof(ib)) > 0)
+        {
+            sh_puts(ib);
+            return 0;
+        }
+    }
+    sh_puts("ipc: live queue depths unavailable in this build\n");
     return 0;
 }
 
@@ -2374,9 +2390,12 @@ static inline int cmd_dmesg(int argc, char **argv)
     char pbuf[VFS_FILE_MAX];
     vfs_read_proc("version", pbuf, sizeof(pbuf));
     sh_puts(pbuf);
-    sh_puts("[0.000000] MoonlightOS kernel initialized (Sv39 MMU on)\n");
-    sh_puts("[0.000010] Microkernel services spawned: mem+console+tty+gui\n");
-    sh_puts("[0.000020] Userspace moonsh active on endpoint 1\n");
+    /* No kernel log ring exists yet: the boot log is emitted to the serial
+     * console before boot-complete. Say so instead of inventing timestamps
+     * (production-readiness S4/R4.2). Adding a ring + dmesg drain is tracked
+     * in docs/NEXT_PHASE_PLAN.md. */
+    sh_puts("dmesg: kernel log ring not available in this build\n");
+    sh_puts("dmesg: boot messages were written to the serial console\n");
     return 0;
 }
 

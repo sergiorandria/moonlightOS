@@ -28,9 +28,10 @@ This is a **minimal TCP implementation** for Phase 2, focusing on:
 - Kernel provides: device discovery, MMIO mapping, IRQ routing
 
 ### Userspace Side (Policy)
-- TCP protocol implementation in `userspace/net/tcp.c`
-- TCP socket API in `userspace/net/sock.c`
-- TCP connection tracking in `userspace/net/tcp_state.c`
+- TCP protocol implementation in `userspace/net/sock.c` (socket API + TCP state machine)
+- TCP header parsing and utilities in `userspace/net/tcp.h`
+- Network stack (IP, ARP, UDP) in `userspace/net/stack.c`
+- ARP cache in `userspace/net/arp_cache.c`
 - Network service RPC in `userspace/net/v2_main.c`
 
 ## TCP State Machine

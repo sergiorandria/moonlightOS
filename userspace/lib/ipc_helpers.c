@@ -232,7 +232,12 @@ int ipc_send_async(uint32_t target_tid, const void *msg, uint32_t msg_size)
     moonlight_msg_t ipc_msg = {0};
 
     ipc_msg.label = ((const ipc_message_t *)msg)->msg_type;
-    ipc_msg.length = 4; /* Always send 4 words */
+    /* Preserve the logical word count.  Struct protocols historically
+     * accept four words, but raw-word protocols use length to distinguish
+     * a one-word MSG_PING from a four-word seed reply. */
+    ipc_msg.length = (msg_size + 7u) / 8u;
+    if (ipc_msg.length > 4u)
+        ipc_msg.length = 4u;
 
     /* Copy message bytes to words */
     const uint8_t *src = (const uint8_t *)msg;

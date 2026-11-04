@@ -117,15 +117,36 @@ __attribute__((noreturn)) void enter_thread(int id)
     __builtin_unreachable();
 }
 
-/* Terminal park: nothing runnable and nothing can make progress: parked
- * threads never wake; blocked threads wake only via a matching IPC op,
- * which requires a runnable peer. (No timeout yet: Stage 4 time.) */
+/* Terminal park: nothing runnable.
+ *
+ * Two very different states reach this function and they must not look the
+ * same to a user:
+ *   - GENUINE IDLE: a thread waits in V2_WK_WAIT, so an external interrupt
+ *     (virtio keyboard, UART serial RX, net, blk) wakes it. Every service
+ *     blocked on IPC is normal once the shell is at its prompt. Announce it
+ *     once and park quietly.
+ *   - DEADLOCK: no thread waits on an interrupt, so blocked senders/recv
+ *     can never be paired. Print the full diagnostic dump (a real panic).
+ * Parked threads never wake; blocked threads wake only via a matching IPC
+ * op, which requires a runnable peer. (No timeout yet: Stage 4 time.) */
+static int halt_has_irq_waiter(void)
+{
+    int t;
+    for (t = 0; t < NTHREADS; t++)
+    { /* bound: NTHREADS */
+        if (threads[t].state == T_BLOCKED && threads[t].wait_kind == V2_WK_WAIT)
+            return 1;
+    }
+    return 0;
+}
+
 __attribute__((noreturn)) void halt_no_runnable(void)
 {
     /* TEMP-DIAG (input-death hunt): report interrupt-mask state at halt.
      * sie should read 0x220 minus STIE (timer parked); SEIE must stay set
      * or no external IRQ can ever wake us again. */
     uint64_t sie_v = 0, sip_v = 0, sst_v = 0, sepc_v = 0, stvec_v = 0, satp_v = 0;
+    int idle;
     /* R2.5: a circular wait can reach halt directly (the second sender's
      * pick_next finds no runnable peer). Withdraw a queued message and wake
      * one sender before parking; enter_thread then resumes it. */
@@ -136,45 +157,60 @@ __attribute__((noreturn)) void halt_no_runnable(void)
             enter_thread(n);
     }
     asm volatile("csrr %0, sie" : "=r"(sie_v));
-    asm volatile("csrr %0, sip" : "=r"(sip_v));
-    asm volatile("csrr %0, sstatus" : "=r"(sst_v));
-    asm volatile("csrr %0, sepc" : "=r"(sepc_v));
-    asm volatile("csrr %0, stvec" : "=r"(stvec_v));
-    asm volatile("csrr %0, satp" : "=r"(satp_v));
-    kputs("no runnable left; parking cpu sie=");
-    kputhex(sie_v);
-    kputs(" sip=");
-    kputhex(sip_v);
-    kputs(" sstatus=");
-    kputhex(sst_v);
-    kputs(" sepc=");
-    kputhex(sepc_v);
-    kputs(" stvec=");
-    kputhex(stvec_v);
-    kputs(" satp=");
-    kputhex(satp_v);
-    kputs("\n");
-    for (int t = 0; t < NTHREADS; t++)
+    /* Idle = at least one thread parked in WAIT, i.e. an external IRQ can
+     * still make progress. Without one this is a genuine deadlock. */
+    idle = halt_has_irq_waiter();
+    if (idle)
     {
-        sbi_putchar(' ');
-        sbi_putchar(' ');
-        sbi_putchar('t');
-        sbi_putchar('=');
-        sbi_putchar("0123456789abcdef"[(t >> 4) & 0xF]);
-        sbi_putchar("0123456789abcdef"[t & 0xF]);
-        sbi_putchar(' ');
-        sbi_putchar('s');
-        sbi_putchar('=');
-        sbi_putchar('0' + threads[t].state);
-        sbi_putchar(' ');
-        sbi_putchar('w');
-        sbi_putchar('=');
-        sbi_putchar('0' + threads[t].wait_kind);
-        sbi_putchar(' ');
-        sbi_putchar('q');
-        sbi_putchar('=');
-        kputdec((unsigned long)(t < V2_NEP ? eps[t].send_len : 0));
-        sbi_putchar('\n');
+        static int idle_announced = 0;
+        if (!idle_announced)
+        {
+            idle_announced = 1;
+            kputs("IDLE: all threads waiting; cpu parked for an interrupt\n");
+        }
+    }
+    else
+    {
+        asm volatile("csrr %0, sip" : "=r"(sip_v));
+        asm volatile("csrr %0, sstatus" : "=r"(sst_v));
+        asm volatile("csrr %0, sepc" : "=r"(sepc_v));
+        asm volatile("csrr %0, stvec" : "=r"(stvec_v));
+        asm volatile("csrr %0, satp" : "=r"(satp_v));
+        kputs("no runnable left; parking cpu sie=");
+        kputhex(sie_v);
+        kputs(" sip=");
+        kputhex(sip_v);
+        kputs(" sstatus=");
+        kputhex(sst_v);
+        kputs(" sepc=");
+        kputhex(sepc_v);
+        kputs(" stvec=");
+        kputhex(stvec_v);
+        kputs(" satp=");
+        kputhex(satp_v);
+        kputs("\n");
+        for (int t = 0; t < NTHREADS; t++)
+        {
+            sbi_putchar(' ');
+            sbi_putchar(' ');
+            sbi_putchar('t');
+            sbi_putchar('=');
+            sbi_putchar("0123456789abcdef"[(t >> 4) & 0xF]);
+            sbi_putchar("0123456789abcdef"[t & 0xF]);
+            sbi_putchar(' ');
+            sbi_putchar('s');
+            sbi_putchar('=');
+            sbi_putchar('0' + threads[t].state);
+            sbi_putchar(' ');
+            sbi_putchar('w');
+            sbi_putchar('=');
+            sbi_putchar('0' + threads[t].wait_kind);
+            sbi_putchar(' ');
+            sbi_putchar('q');
+            sbi_putchar('=');
+            kputdec((unsigned long)(t < V2_NEP ? eps[t].send_len : 0));
+            sbi_putchar('\n');
+        }
     }
     /* SIE watchdog (input-death mitigation): SEIE must be set at park
      * or no external IRQ can ever wake WFI. If a prior critical section
@@ -258,6 +294,19 @@ void sched_tick(void)
     if (ipc_deadlock_check_cycle())
         (void)ipc_deadlock_break(&deadlock_ops);
     ipc_flow_control_tick(); /* adaptive threshold / backpressure timeout */
+    /* Never preempt the kernel's own S-mode context. kboot() enables SIE
+     * before it finishes spawning the services, so a timer tick there used to
+     * switch to an already-runnable U thread and never come back: enter_thread
+     * enters U-mode unconditionally (u_enter clears SPP), while thread 0 is
+     * T_PARKED. kboot was then abandoned mid-spawn loop — under OVMF the tick
+     * landed after the tty spawn, so vault/cryptblk/gui were never spawned and
+     * the shell deadlocked waiting for their pongs ("no runnable left"). The
+     * halt guard above is the one S-mode context that must switch; everything
+     * else returns to the interrupted kernel code. */
+    uint64_t sstatus_v;
+    asm volatile("csrr %0, sstatus" : "=r"(sstatus_v));
+    if ((sstatus_v >> 8) & 1UL) /* SPP=1: trapped from S-mode */
+        return;
     /* Timer preemption: rotate from the current TID so runnable
      * peers receive a turn before this thread is selected again. */
 #if KERNEL_MONITOR_ENABLED

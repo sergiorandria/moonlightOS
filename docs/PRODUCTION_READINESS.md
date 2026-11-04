@@ -17,8 +17,17 @@ are referenced by that plan.
 > exits non-zero on any host-test, build or QEMU-marker failure (R0.1–R0.7), and
 > the Phase 1 isolation/reclaim work is implemented with pins (R1.1–R1.9). The
 > kernel/device Critical/High findings K1–K8 and D1/D3 are closed; the remaining
-> open findings are K9, K13, D2, D5–D7, S4 (R4.2 only), S6, S9, N7, N9,
-> V5, V7, and the R4.4/R4.5/R5.1/R5.3/R5.4 process items.
+> open findings are K9, K13, D5–D7, S6, S9, N7, N9, V5, V7, and the
+> R4.4/R4.5/R5.1/R5.3/R5.4 process items.
+>
+> **Status update (2026-11-04).** R4.2 is closed: `ps`, `mem`, `ipc` and
+> `dmesg` no longer print fabricated tables. The kernel exposes one
+> read-only, versioned snapshot through `V2_INV_SYSINFO` (init-only), the
+> shell renders it, and the ABI is pinned in `tests/test_abi_sync.c` with an
+> end-to-end `SYSINFO: ok` QEMU marker. The console now mirrors its active
+> TTY stream to the UART, UART0 RX is wired into the GUI input path, and the
+> GUI accepts three-word `SCROLL`/`CURSOR` render RPCs (the display-scroll
+> defect: they were dropped while four-word `PUTS`/`FILL` worked).
 
 ---
 
@@ -54,15 +63,17 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 
 ## Systemic patterns
 
-- **P1 — Duplicated parallel copies, one dead (largely fixed).** The original dead copies
-  (`kernel/kernel.h`, `kernel/arch/`, `userspace/sh/shell.c`) are gone; the remaining dead
-  duplicate is `userspace/drivers/plic.c` (D2, built as an object but linked into no ELF).
+- **P1 — Duplicated parallel copies (fixed).** The original dead copies
+  (`kernel/kernel.h`, `kernel/arch/`, `userspace/sh/shell.c`) and the last
+  second PLIC implementation (`userspace/drivers/plic.c`) are gone; the kernel
+  `irq.c` is the only live PLIC owner.
 - **P2 — Claims not enforced.** Comments/docs assert properties the code lacks
   (`vm.c:117-140` "Exclusivity asserted at boot"; `kernel/user.c:10-12` "share no writable
   memory"; `V2_C.thy:15` "matches `V2_IPC_Q`").
-- **P3 — Facades of correctness (partly fixed).** `true`/`false`/`printf` now have real
-  semantics and "Services … up" is conditional; `ps`/`mem`/`ipc`/`dmesg` still print
-  fallback tables when their kernel hook is absent (R4.2).
+- **P3 — Facades of correctness (fixed).** `true`/`false`/`printf` have real
+  semantics, "Services … up" is conditional, and `ps`/`mem`/`ipc`/`dmesg` now
+  read the real kernel snapshot (`V2_INV_SYSINFO`) or say "unavailable" in the
+  host-sim build instead of inventing tables (R4.2).
 - **P4 — Real work parked behind "not built."** `vfs_server`, `sched_server`,
   `qrexec_server`, `firewall`, `adminvm` are compiled on demand but never shipped; the
   shell's `ls/cat/write/rm/kill/nice` all print "TODO in this build".
@@ -98,7 +109,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 | ID | Sev | Finding | Evidence |
 |----|-----|---------|----------|
 | D1 | **High** | **FIXED 2026-10-27 (R1.3).** Teardown leaked MMIO authority and IRQ ownership. `v2_tid_reclaim()` now clears the tid's device leaves, calls `irq_release_tid()` (unbind each route the tid owns), and disables the PLIC line; a rejected QDESTROY revokes nothing. Pin: `test_qube_destroy_auth` asserts each dying tid's route/line/leaves are released and the survivor's are untouched. | `kernel/syscall_qube.c`, `kernel/irq.c`, `kernel/dev_leaves.h`; `tests/test_qube_destroy_auth.c` |
-| D2 | **High** | `userspace/drivers/plic.c` is still a second PLIC claim/complete implementation. It is built as a driver object but linked into no shipped ELF, so the kernel `irq.c` is the only live owner; the dead copy remains under R4.3. | `userspace/drivers/plic.c`, `userspace/Makefile:29,35` |
+| D2 | **High** | **FIXED 2026-11-04 (R4.3).** The second PLIC claim/complete copy (`userspace/drivers/plic.c`) is gone from the tree and from the `drivers` compile list; `kernel/irq.c` is the only live owner. The host `test_irq` suite drives the kernel model. | `userspace/drivers/`, `userspace/Makefile` (DRIVERS); `tests/test_irq.c` |
 | D3 | **High** | **FIXED 2026-10-27 (R4.3).** The unbuilt, divergent `kernel/arch/` tree (stale `NTHREADS`) was removed; `kernel/Makefile` builds only the live `SRC_C`/`SRC_S` set. | — |
 | D4 | **Med** | **FIXED 2026-10-27.** `irq_bind()` accepted any kind/tid pair and a zero wake badge, and discovery discarded failures. Wake routes now require a live owner and non-zero badge; production discovery uses `irq_bind_service()`, which derives the owner from the class (NET→6, BLK→9, INPUT→10, STUB→none); `device.c` reports rejected binds. Pin: `test_irq` (class mapping, unknown kind, zero badge, out-of-range tid); a NET arm returning tid 0 fails. | `kernel/irq.c`, `kernel/irq.h`, `kernel/blk_hal.h`, `kernel/device.c`; `tests/test_irq.c` |
 | D5 | **Med** | Kernel programs PCI BARs and the Bochs VBE mode (device *policy* in the kernel). | `kernel/device.c:234-246` |
@@ -112,7 +123,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 | S1 | **Critical** | **FIXED 2026-10-27 (R3.1).** The FDE root key was publicly derivable: cryptblk requested a 4-word seed but the vault replied 1 word (`R_OK`), so 3 seed words stayed as the request constants (`0x9e4b,0,0`) and the KEK was a fixed function of the plaintext on-disk salt. The vault now reseeds its production DRBG from the virtio-rng sample and replies with four fresh words; cryptblk accepts the reply only when it is exactly 4 words from vault qube 6 (truncation/foreign qube fail closed) and expands all 32 bytes into the seed. Pins: `tests/test_fde_seed.c` (short reply rejected; two reseeds derive different KEKs) and the QEMU marker `CRYPT: seed 4w`. | `userspace/vault/v2_main.c` RANDOM arm, `userspace/cryptblk/v2_main.c` `crypt_get_seed`, `userspace/include/services/seed_handoff.h`; pins `tools/verify.sh` |
 | S2 | **High** | **FIXED 2026-10-27 (R3.8).** The ANSI parser incremented `ansi_param_count` once per `;`, unbounded, then the SGR (`m`) loop read `ansi_params[count]` past the 8-entry array. The count is now capped at the last usable slot (`CONSOLE_ANSI_MAX_PARAMS - 1`), the terminating command's parameter count is clamped to the array capacity, and excess parameters are dropped (terminal-safe). Pin: `test_service_bounds` feeds a 5000-parameter CSI; reverting the cap makes UBSan report `index 8 out of bounds for 'uint32_t [8]'`. | `userspace/console/console.c`, `userspace/console/console.h`; `tests/test_service_bounds.c` |
 | S3 | **High** | **FIXED 2026-10-27 (R3.8).** Console/TTY copied and iterated the sender's `len`/`max_len` without checking it against the concrete 16/24-byte payload, so a peer could read past the 32-byte inline message (TTY write, boot log, console input, app write) or overflow the 16-byte read-response `data[]`. `ipc_payload_len(len, capacity)` now clamps every receive-side length to `sizeof(msg->data)` (console TTY_WRITE/boot log; tty input/app write/immediate reads/deferred-reader store). Pins: scripted IPC with `len=64`/`max_len=64`; without the clamps ASan reports a console stack read overflow, a tty input read overflow, and a read-response stack write overflow. | `userspace/include/services/ipc_protocol.h`, `userspace/console/console.c`, `userspace/tty/tty.c`; `tests/test_service_bounds.c` |
-| S4 | **High** | **PARTIALLY FIXED 2026-10-27 (R4.1).** `true`/`false` now return 0/1 and `printf` is a real formatter (`shell_core.h`). Still open (R4.2): `ps`, `mem`, `ipc` and `dmesg` fall back to fabricated tables/log text because no `moonsh_*` hook is installed. | `userspace/sh/shell_core.h:939,1840,1847,2236-2390` |
+| S4 | **High** | **FIXED 2026-11-04 (R4.1, R4.2).** `true`/`false` return 0/1, `printf` is a real formatter, and `ps`/`mem`/`ipc` read a real init-only kernel snapshot (`V2_INV_SYSINFO`) instead of fabricated tables. `dmesg` reports that the kernel log ring is unavailable rather than inventing timestamps. Layout is pinned by `tests/test_abi_sync.c`; the QEMU gate requires `SYSINFO: ok`. | `kernel/syscall_info.c`, `kernel/sysinfo.h`, `userspace/include/services/sysinfo.h`, `userspace/sh/shell_tty.c`, `userspace/sh/shell_core.h`; pins `tests/test_abi_sync.c`, `tools/verify.sh` |
 | S5 | **High** | **FIXED 2026-10-27 (R0.3).** The gate now covers the shipping engine: `test_moonsh_busybox` includes `shell_core.h` and `test_shell_feed` ports the feed KATs; the dead `userspace/sh/shell.c` is gone. | `tools/verify.sh:240-241,423-424`; `tests/test_moonsh_busybox.c`, `tests/test_shell_feed.c` |
 | S6 | **Med** | `mem_server` forwards MAP/UNMAP with no ownership/caller validation. | `mem_server/v2_main.c:127-135` |
 | S7 | **Med** | **FIXED 2026-10-27.** `vault key_release` waited for cryptblk's ack while holding the VMK frame and grant; expiry now falls through to the same wipe/unmap/revoke path (the four VMK words are zeroed before the caps are dropped), so a lost ack cannot wedge the service holding key material. | `userspace/vault/v2_main.c:547-575` |
@@ -191,8 +202,8 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 
 ### Phase 4 — Honesty & integration
 - **R4.1** `true`/`false`/`printf` MUST have correct semantics. (S4) — **Satisfied 2026-10-27:** `cmd_true`/`cmd_false` return 0/1 and `cmd_printf` is a real formatter; gate coverage is in `test_moonsh_busybox`.
-- **R4.2** `ps/mem/ipc/dmesg`/`/proc` MUST reflect real state or report "unavailable"; the ISA string MUST be correct. (S4) — **Open:** the commands still print fabricated fallback tables/logs because no `moonsh_*` hook is installed; `/proc` now carries the RISC-V ISA string.
-- **R4.3** Dead duplicates removed: `kernel/kernel.h`, `kernel/arch/`, `kernel/core/`, `userspace/sh/shell.c`, the 4 v1-rot tests, committed binaries. (P1) — **Satisfied 2026-10-27** for all named paths; `userspace/drivers/plic.c` remains the one dead PLIC copy (D2).
+- **R4.2** `ps/mem/ipc/dmesg`/`/proc` MUST reflect real state or report "unavailable"; the ISA string MUST be correct. (S4) — **Satisfied 2026-11-04:** `ps`/`mem`/`ipc` read `V2_INV_SYSINFO` (init-only; kernel snapshot of thread state/PC/qube, cap and frame usage, frame pool, IPC queue depths, uptime), `dmesg` reports that no kernel log ring exists, and the host-sim shell reports "introspection unavailable" instead of fabricating rows. ABI pinned by `tests/test_abi_sync.c`; end-to-end pin `SYSINFO: ok` in `tools/verify.sh`. `/proc` carries the RISC-V ISA string.
+- **R4.3** Dead duplicates removed: `kernel/kernel.h`, `kernel/arch/`, `kernel/core/`, `userspace/sh/shell.c`, the 4 v1-rot tests, committed binaries, and `userspace/drivers/plic.c`. (P1) — **Satisfied 2026-11-04:** all named paths are absent and nothing in the build references them.
 - **R4.4** Unshipped services MUST be either wired into the OS or moved to a clearly-labelled staging area; AdminVM MUST NOT auto-approve. (S9)
 - **R4.5** Docs MUST be regenerated from `verify.sh`; stale status/"COMPLETE" docs removed; non-existent paths fixed. (V7)
 

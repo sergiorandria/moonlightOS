@@ -79,25 +79,21 @@ run_optional userspace-drivers bash -c 'set -o pipefail; make -C userspace drive
 run_optional userspace-stubs bash -c 'set -o pipefail; make -C userspace stubs 2>&1 | tail -n 3'
 run_optional vault-cryptblk-ELFs bash -c 'set -o pipefail; make -C userspace build/vault.elf build/cryptblk.elf 2>&1 | tail -n 3'
 # §1e2 — initrd blob freshness (R0.6). The check regenerates the blob from
-# userspace/build/*.elf and requires the committed kernel/initrd_data.c +
-# kernel/initrd.h to be byte-identical. mkinitrd.sh contributes determinism (no
-# timestamps, host paths or randomness), but byte-identity ALSO requires the
-# ELF-producing toolchain (clang + lld) to be reproducible on this host: an ELF
-# whose bytes differ for the same source (e.g. a different toolchain build)
-# makes this check fail on an otherwise up-to-date tree. Cross-host ELF
-# bit-reproducibility is tracked as R5.4 (plan Phase 5); this stage assumes a
-# deterministic local toolchain. A blob that no longer matches the ELFs §1e
-# built is exactly the silent drift this stage catches.
+# userspace/build/*.elf and requires kernel/initrd_data.c + kernel/initrd.h to
+# come out byte-identical, i.e. the blob must match the ELFs §1e just built.
+# mkinitrd.sh contributes determinism (no timestamps, host paths or
+# randomness), but byte-identity ALSO requires the ELF-producing toolchain
+# (clang + lld) to be reproducible on this host: an ELF whose bytes differ for
+# the same source (e.g. a different toolchain build) makes this check fail on
+# an otherwise up-to-date tree. Cross-host ELF bit-reproducibility is tracked
+# as R5.4 (plan Phase 5); this stage assumes a deterministic local toolchain.
 #
-# Two phases, because regeneration REPAIRS the file in place:
-#   (a) BEFORE: a working copy that is already dirty is only visible here — the
-#       rewrite below would silently heal it and leave the post-diff empty, so a
-#       lone post-regeneration diff can never fail on a hand-edited blob.
-#   (b) AFTER:  a blob committed stale only shows up once the rewrite replaces
-#       it and the new bytes diverge from the index.
-# The pre-check therefore (correctly, if conservatively) also flags a blob that
-# was regenerated but never `git add`ed: that blob would not be committed.
-echo "[1e2] initrd freshness (regenerate from userspace ELFs; committed blob must match)"
+# The invariant is "blob == regeneration", not "blob == HEAD": a pre-commit
+# run legitimately has a blob that is consistent with freshly built ELFs but
+# not yet committed. Snapshot the working tree before regenerating and require
+# the rewrite to be a no-op; a committed blob that lags the ELFs is still
+# caught in CI's clean checkout (regeneration changes the snapshot).
+echo "[1e2] initrd freshness (regenerate from userspace ELFs; must be a byte-identical no-op)"
 INITRD_FILES=(kernel/initrd_data.c kernel/initrd.h)
 if [ ! -f userspace/build/mem_server.elf ]; then
   # Same environment-optional carve-out as §1e: with no ELFs there is nothing to
@@ -106,23 +102,37 @@ if [ ! -f userspace/build/mem_server.elf ]; then
   echo "SKIP: initrd freshness (userspace/build/mem_server.elf absent; nothing to regenerate from)"
 else
   initrd_stale=0
-  if ! git diff --quiet -- "${INITRD_FILES[@]}"; then
-    echo "FAIL: initrd blob dirty before regeneration (hand-edited, or regenerated but not staged)"
-    git diff --stat -- "${INITRD_FILES[@]}"
-    initrd_stale=1
-  fi
+  # The invariant this stage enforces is "the blob matches the ELFs just
+  # built", not "the blob is committed". The old pre-check compared against
+  # HEAD, so every legitimate pre-commit run failed as "dirty" even when the
+  # blob had been regenerated correctly — which made the gate unusable
+  # between an edit and its commit. Snapshot the working tree instead and
+  # require regeneration to be a no-op; §1e2 in CI (clean checkout) still
+  # catches a committed blob that lags the ELFs.
+  INITRD_SNAP=/tmp/initrd_before
+  rm -rf "$INITRD_SNAP"
+  mkdir -p "$INITRD_SNAP"
+  for f in "${INITRD_FILES[@]}"; do
+    cp "$f" "$INITRD_SNAP/$(basename "$f")"
+  done
   if ! tools/mkinitrd.sh > /tmp/mkinitrd_gate.log 2>&1; then
     echo "FAIL: tools/mkinitrd.sh failed"
     sed 's/^/  /' /tmp/mkinitrd_gate.log
     initrd_stale=1
   fi
-  if ! git diff --quiet -- "${INITRD_FILES[@]}"; then
-    echo "FAIL: initrd blob stale: regeneration from userspace/build/*.elf differs from the committed blob"
-    git diff --stat -- "${INITRD_FILES[@]}"
-    initrd_stale=1
-  fi
+  for f in "${INITRD_FILES[@]}"; do
+    if ! cmp -s "$f" "$INITRD_SNAP/$(basename "$f")"; then
+      echo "FAIL: initrd blob stale: $f was not generated from userspace/build/*.elf"
+      initrd_stale=1
+    fi
+  done
   if [ "$initrd_stale" -eq 0 ]; then
     echo "PASS: initrd blob matches userspace/build/*.elf"
+    # Uncommitted is not a failure: the blob is consistent with the ELFs and
+    # will be committed with them. Record it so a clean checkout is obvious.
+    if ! git diff --quiet -- "${INITRD_FILES[@]}"; then
+      echo "NOTE: initrd blob differs from HEAD (uncommitted; consistent with current ELFs)"
+    fi
   else
     FAILED=$((FAILED + 1))
   fi
@@ -198,6 +208,19 @@ then
 else
   FAILED=$((FAILED + 1))
 fi
+echo "[1e4] native x86_64 Linux-ABI libc demo"
+# The host-x86_64 target keeps the frozen rv64 Linux ABI (syscall numbers and
+# struct stat) and translates at the syscall boundary. It only runs natively on
+# an x86_64 Linux host; anywhere else the target is still buildable but not
+# executable, so the stage is skipped rather than falsely red.
+if [ "$(uname -m)" != "x86_64" ]; then
+  echo "SKIP: native x86_64 demo (host is $(uname -m))"
+elif ! command -v clang >/dev/null 2>&1; then
+  echo "SKIP: native x86_64 demo (clang not found)"
+else
+  run_test host-x86_64-demo bash -c 'set -o pipefail; make -C userspace host-x86_64 >/tmp/host_x86_64_build.log 2>&1 && ./userspace/build/linux_demo-x86_64.elf >/tmp/host_x86_64_run.log 2>&1 && grep -qF "[LINUX-DEMO] ALL PASS" /tmp/host_x86_64_run.log || { cat /tmp/host_x86_64_build.log /tmp/host_x86_64_run.log 2>/dev/null; exit 1; }'
+fi
+
 echo "[1f] v2 kernel build + Stage-2/3 host tests"
 run_test test_v2ipc bash -c "clang -Wall -Wextra -Werror -o /tmp/test_v2ipc tests/test_v2ipc.c 2>&1 && /tmp/test_v2ipc"
 run_test test_v2caps bash -c "clang -Wall -Wextra -Werror -o /tmp/test_v2caps tests/test_v2caps.c 2>&1 && /tmp/test_v2caps"
@@ -420,7 +443,12 @@ SAN_FLAGS=(-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sani
 SAN_ELF_ARGS=""
 for san_elf in userspace/build/*.elf; do
   [ -e "$san_elf" ] || continue
-  if [ "$san_elf" = "userspace/build/linux_demo.elf" ]; then continue; fi
+  case "$san_elf" in
+    # linux_demo.elf is the rv64 demo's own program, and the -x86_64 build is
+    # a NATIVE x86_64 host binary (host-x86_64 target). Neither is an rv64
+    # user image the kernel loader accepts, so neither belongs in this sweep.
+    userspace/build/linux_demo.elf|userspace/build/linux_demo-x86_64.elf) continue ;;
+  esac
   SAN_ELF_ARGS="$SAN_ELF_ARGS $san_elf"
 done
 run_test test_frames_san bash -c "gcc ${SAN_FLAGS[*]} $SHIPINC -o /tmp/test_frames_san tests/test_frames.c 2>&1 && /tmp/test_frames_san"
@@ -551,9 +579,10 @@ if [ -f kernel/build/moonlight.elf ]; then
     #       ("[fault] tcb=7 ...") when isolation holds, or the userspace
     #       success marker when it does not;
     #   (2) cryptblk's boot demo resolved, which runs AFTER that probe:
-    #       "CRYPT: rw ok" on success, or "no runnable left" when the whole
-    #       system idles out (cryptblk parked). Without (2) the kill below
-    #       races the demo and the "CRYPT: rw ok" pin could never pass; and
+    #       "CRYPT: rw ok" on success, or "CRYPT: demo fail" when a block
+    #       request aborted the demo (the service then stays live but denies
+    #       crypto ops). Without (2) the kill below races the demo and the
+    #       "CRYPT: rw ok" pin could never pass; and
     #   (3) the shell reached its interactive prompt, so the live-key
     #       injection below can never type into a half-booted system.
     # Polling explicit conditions (not a fixed sleep) exits as soon as they
@@ -565,6 +594,9 @@ if [ -f kernel/build/moonlight.elf ]; then
       grep -qF "XREAD: tid=7 read tid=0 stack" /tmp/v2_qemu.log 2>/dev/null && faulted=1
       settled=0
       grep -qF "CRYPT: rw ok" /tmp/v2_qemu.log 2>/dev/null && settled=1
+      # Normal idle now prints the IDLE marker; the loud dump is reserved for
+      # a genuine deadlock (no thread parked in WAIT).
+      grep -qF "IDLE: all threads waiting" /tmp/v2_qemu.log 2>/dev/null && settled=1
       grep -qF "no runnable left" /tmp/v2_qemu.log 2>/dev/null && settled=1
       shellup=0
       grep -qF "SHELL: moonsh prompt up" /tmp/v2_qemu.log 2>/dev/null && shellup=1
@@ -784,10 +816,19 @@ PYEOF
     # cryptblk functional pin (R1.4/R1.9): a completed volume read+write proves
     # the whole seam — vault seed handoff, then a descriptor chain submitted
     # through V2_INV_DMA_SUBMIT and drained from the kernel-owned used ring.
-    # "CRYPT: rw ok" prints only on that success path, so a cryptblk that parks
-    # (S10) OR that the kernel's window validator rejects (R1.4) fails here even
-    # if it answered the boot ping. Cold and warm disks both reach it.
+    # "CRYPT: rw ok" prints only on that success path, so a demo that aborts
+    # (any block-request error) OR a submit the kernel's window validator
+    # rejects (R1.4) fails here even if the service answered the boot ping.
+    # Cold and warm disks both reach it.
     grep -qxF "CRYPT: rw ok" <<<"$V2LOG" && echo "v2 smoke: cryptblk rw round-trip" || { echo "v2 smoke: FAIL (no cryptblk read/write round-trip)"; QEMU_FAIL=1; }
+    # Fail closed on the demo's own abort marker. A failed block request now
+    # degrades to a live, deny-only crypto service instead of parking (so the
+    # shell prompt still comes up), which means "CRYPT: rw ok" alone is the
+    # only failure signal unless this line is checked explicitly.
+    if grep -qxF "CRYPT: demo fail" <<<"$V2LOG"; then
+      echo "v2 smoke: FAIL (CRYPT: demo fail present — cryptblk aborted its demo)"
+      QEMU_FAIL=1
+    fi
     grep -qxF "[ipc] send tcb=1 -> 4" <<<"$V2LOG" && echo "v2 smoke: shell->tty live IPC" || { echo "v2 smoke: FAIL (no live IPC)"; QEMU_FAIL=1; }
     # Positive shell liveness: tid 1 reached its interactive prompt loop. The
     # prompt text renders only to the GUI framebuffer, so the shell emits this
@@ -795,6 +836,25 @@ PYEOF
     # the kernel scratch thread (tid 7) the shell parked at boot and this line
     # never appeared.
     grep -qxF "SHELL: moonsh prompt up" <<<"$V2LOG" && echo "v2 smoke: shell prompt live" || { echo "v2 smoke: FAIL (shell never reached its prompt)"; QEMU_FAIL=1; }
+    # Console->UART mirror: the interactive banner goes TTY -> console service
+    # -> MSG_CONSOLE_PUTS, never through the shell's direct V2_PUTC markers.
+    # On a serial/tty0 boot the console service mirrors the active console to
+    # the UART, so this text is what a user typing there actually reads. A
+    # regression that drops the mirror leaves the shell blind on serial even
+    # though every other marker above still passes.
+    # Match a short unique fragment ("moonsh 0.3" appears nowhere else) rather
+    # than the whole line: the kernel klog can interleave with a mirrored run
+    # at a byte boundary ("...CRYPT: seed...").
+    grep -qF "moonsh 0.3" <<<"$V2LOG" && echo "v2 smoke: console serial mirror" || { echo "v2 smoke: FAIL (console output never reached the UART)"; QEMU_FAIL=1; }
+    # R4.2 end-to-end: the shell fetched the kernel snapshot through
+    # V2_INV_SYSINFO. This is the data path ps/mem/ipc now print, so a broken
+    # ABI, a refused access check or a bad copy-out fails here instead of
+    # only showing up as empty output at the prompt.
+    grep -qxF "SYSINFO: ok" <<<"$V2LOG" && echo "v2 smoke: introspection snapshot" || { echo "v2 smoke: FAIL (SYSINFO snapshot not delivered — R4.2)"; QEMU_FAIL=1; }
+    if grep -qxF "SYSINFO: FAIL" <<<"$V2LOG"; then
+      echo "v2 smoke: FAIL (SYSINFO: FAIL present — kernel refused the snapshot)"
+      QEMU_FAIL=1
+    fi
     # R1.1 private per-thread stacks. Three-way pin:
     #   (1) the boot check pins tid 0's window at the region base, so the
     #       probe target below is really another thread's stack (not

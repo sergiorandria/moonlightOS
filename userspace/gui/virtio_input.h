@@ -199,6 +199,14 @@ typedef struct {
 #define KBD_MMIO_UVA 0x81200000UL   /* l1_t[10][9] = VPN[1] index 9 */
 #define MOUSE_MMIO_UVA 0x81400000UL /* l1_t[10][10] = VPN[1] index 10 */
 
+/* UART0 serial-input window: l1_t[10][3] = VPN[1] index 3. Not a virtio
+ * transport - a 16550 with byte-wide registers - but it feeds the same key
+ * event path, so a serial terminal (or the appliance's local VT console) is
+ * a keyboard on machines with no GPU/SDL/VNC. RW (IER write, RBR/LSR read),
+ * never X. */
+#define SERIAL_MMIO_UVA 0x80600000UL
+#define SERIAL_L1_INDEX 3UL
+
 /* The transport's l1 index (VPN[1]) - the "which device" selector the kernel's
  * DMA window expects in a3's high bits for a two-transport owner. */
 #define KBD_L1_INDEX 9UL

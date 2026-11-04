@@ -88,9 +88,9 @@ Phase 1 successfully completed kernel production hardening and network subsystem
 - Implement TCP options processing (MSS, window scaling, timestamps)
 
 **Deliverables:**
-- TCP protocol implementation in `userspace/net/tcp.c`
+- TCP protocol implementation in `userspace/net/sock.c` (socket API + TCP state machine)
 - TCP header parsing in `userspace/net/tcp.h`
-- TCP connection tracking in `userspace/net/tcp_state.c`
+- Network stack (IP, ARP, UDP) in `userspace/net/stack.c`
 - TCP reassembly buffer
 - TCP tests
 

@@ -422,4 +422,36 @@ void irq_trap(void)
     return;
 }
 
+/* irq_deliver_kind: post a route's completion badge WITHOUT a PLIC claim.
+ *
+ * dma_leaf_store_kick() honours an owner's INTERRUPT_ACK store by clearing the
+ * device line. The PLIC is level-triggered, so if the owner acks after it saw
+ * the used-ring advance but before this hart claims the line, the claim reads
+ * 0 ("no IRQ") and irq_trap() never posts the badge. The owner then blocks in
+ * V2_WAIT forever even though the request completed — the intermittent
+ * "CRYPT: reseed" stall. The ack is proof the owner observed completion, so
+ * post the same badge here; OR-ing it with a real delivery is idempotent. */
+void irq_deliver_kind(uint8_t tid, uint8_t kind)
+{
+    int i;
+    if (tid >= (uint8_t)NTHREADS || !irq_kind_wakes(kind))
+        return;
+    for (i = 0; i < IRQ_ROUTES_MAX; i++)
+    { /* bound: IRQ_ROUTES_MAX */
+        if (irq_routes[i].irq == VIRTIO_IRQ_NOT_FOUND)
+            continue;
+        if (irq_routes[i].tid != tid || irq_routes[i].kind != kind)
+            continue;
+        threads[tid].notify |= irq_routes[i].bits;
+        if (threads[tid].state == T_BLOCKED && threads[tid].wait_kind == V2_WK_WAIT)
+        {
+            irq_fence_off();
+            threads[tid].state = T_RUNNABLE;
+            threads[tid].wait_kind = V2_WK_NONE;
+            threads[tid].regs[10] = threads[tid].notify;
+            irq_fence_on();
+        }
+    }
+}
+
 #endif /* __riscv: irq_trap */

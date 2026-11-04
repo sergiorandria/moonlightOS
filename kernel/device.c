@@ -64,6 +64,7 @@ uint64_t l0_blkmmio[512] __attribute__((aligned(4096)));
 uint64_t l0_rngmmio[512] __attribute__((aligned(4096)));
 uint64_t l0_kbdmmio[512] __attribute__((aligned(4096)));
 uint64_t l0_mousemmio[512] __attribute__((aligned(4096)));
+uint64_t l0_uartmmio[512] __attribute__((aligned(4096))); /* UART0 serial input */
 uint64_t l0_guifb[512] __attribute__((aligned(4096)));
 uint64_t l0_guiecam[512] __attribute__((aligned(4096)));
 
@@ -178,6 +179,16 @@ if (mouse_virtio_irq != VIRTIO_IRQ_NOT_FOUND)
     irq_bind_or_report(mouse_virtio_irq, IRQ_KIND_INPUT, MOUSE_IRQ_BIT);
     kputs("INPUT: mouse found\n");
 }
+/* Serial console input (UART0): on the x86 appliance the payload's stdio is
+ * the host console/VT, and QEMU forwards those bytes to the guest's 16550.
+ * Binding UART0 to the GUI thread with its own badge means a machine with no
+ * GPU, no SDL and no VNC client still has a keyboard: the driver turns RX
+ * bytes into the same MSG_GUI_KEY_EVENT stream virtio-input produces. The
+ * kernel owns only the PLIC line and the leaf; IER/LSR/RBR stay in userspace.
+ * QEMU with no serial backend simply never raises IRQ 10. */
+irq_plic_enable(UART0_IRQ);
+irq_bind_or_report(UART0_IRQ, IRQ_KIND_INPUT, SERIAL_IRQ_BIT);
+kputs("INPUT: serial console bound\n");
 /* Known-but-unowned virtio devices: record a STUB route so a stray
  * IRQ completes without waking anyone. Do not PLIC-enable and do not
  * map a U-leaf — no owner tid until V2_CAP_THREADS grows. */

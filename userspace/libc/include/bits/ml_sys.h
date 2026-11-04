@@ -37,6 +37,31 @@ static inline long __ml_raw6(long nr, long a0, long a1, long a2, long a3,
     __ml_call6(nr, (long)(a), (long)(b), (long)(c), (long)(d), (long)(e), \
               (long)(f))
 
+#elif defined(__x86_64__) && defined(MOONLIGHT_HOST_X86_64)
+
+/* Native x86_64 Linux backend: the Moonlight Linux ABI stays rv64-shaped
+ * (syscall numbers, struct stat, ...), and host_x86_64.c translates each
+ * call to the x86_64 Linux syscall ABI.  This lets the same freestanding
+ * libc and applications run directly on x86_64 Linux without QEMU. */
+long __ml_host_raw6(long nr, long a0, long a1, long a2, long a3, long a4,
+                    long a5);
+
+static inline long __ml_raw6(long nr, long a0, long a1, long a2, long a3,
+                             long a4, long a5) {
+    return __ml_host_raw6(nr, a0, a1, a2, a3, a4, a5);
+}
+
+#define __ML_SYS0(nr) __ml_call6(nr, 0, 0, 0, 0, 0, 0)
+#define __ML_SYS1(nr, a) __ml_call6(nr, (long)(a), 0, 0, 0, 0, 0)
+#define __ML_SYS2(nr, a, b) __ml_call6(nr, (long)(a), (long)(b), 0, 0, 0, 0)
+#define __ML_SYS3(nr, a, b, c) \
+    __ml_call6(nr, (long)(a), (long)(b), (long)(c), 0, 0, 0)
+#define __ML_SYS4(nr, a, b, c, d) \
+    __ml_call6(nr, (long)(a), (long)(b), (long)(c), (long)(d), 0, 0)
+#define __ML_SYS6(nr, a, b, c, d, e, f) \
+    __ml_call6(nr, (long)(a), (long)(b), (long)(c), (long)(d), (long)(e), \
+              (long)(f))
+
 #else /* host: link-only stubs (never called by unit-tested code) */
 
 static inline long __ml_raw6(long nr, long a0, long a1, long a2, long a3,

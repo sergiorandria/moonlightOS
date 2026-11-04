@@ -158,6 +158,37 @@ build/linux_demo.elf: example/linux_demo.c $(LIBC_OBJS) libc/start.S user.ld
 	$(CC) $(CFLAGS_LIBC) $(LDFLAGS_U) -Wl,-e,_start -o $@ example/linux_demo.c $(LIBC_OBJS) libc/start.S
 	ls -lh $@
 
+# Native x86_64 Linux target for the same Linux-ABI libc/apps.  This keeps
+# the rv64 Moonlight Linux ABI and translates it in host_x86_64.c, so the
+# demo runs directly on an x86_64 host without QEMU.
+HOST_CC ?= clang
+HOST_CFLAGS = --target=x86_64-linux-gnu -O2 -ffreestanding -nostdlib \
+              -fno-builtin -fno-stack-protector -fno-pie -mno-red-zone \
+              -Wall -Wextra -I libc/include -I abi -I$(CLANG_INC) \
+              -DMOONLIGHT_HOST_X86_64 \
+              -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast
+HOST_LDFLAGS = --target=x86_64-linux-gnu -fuse-ld=lld -nostdlib -static \
+               -Wl,-e,_start
+HOST_LIBC_SRCS = $(LIBC_SRCS) src/host_x86_64.c
+HOST_LIBC_OBJS = $(patsubst src/%.c,build-host/src/%.o,$(filter %.c,$(HOST_LIBC_SRCS))) \
+                 $(patsubst src/%.S,build-host/src/%.o,$(filter %.S,$(HOST_LIBC_SRCS)))
+
+host-x86_64: build/linux_demo-x86_64.elf
+
+build-host/src/%.o: libc/src/%.c
+	@mkdir -p build-host/src
+	$(HOST_CC) $(HOST_CFLAGS) -c $< -o $@
+
+build-host/src/%.o: libc/src/%.S
+	@mkdir -p build-host/src
+	$(HOST_CC) $(HOST_CFLAGS) -c $< -o $@
+
+build/linux_demo-x86_64.elf: example/linux_demo.c $(HOST_LIBC_OBJS) libc/start.S
+	@mkdir -p build
+	$(HOST_CC) $(HOST_CFLAGS) $(HOST_LDFLAGS) -Wl,--no-undefined \
+	    -o $@ example/linux_demo.c $(HOST_LIBC_OBJS) libc/start.S
+	ls -lh $@
+
 # Userspace protocol stubs (not spawned; no extra tids).
 stubs: build/net/stack.o build/net/sock.o build/gui/compositor.o
 
@@ -170,6 +201,6 @@ build/gui/compositor.o: gui/compositor.c gui/wm.h gui/compositor.h
 	$(CC) $(CFLAGS_DRV) -I gui -c gui/compositor.c -o $@
 
 clean:
-	rm -rf build
+	rm -rf build build-host
 
-.PHONY: all clean drivers libc stubs
+.PHONY: all clean drivers libc stubs host-x86_64

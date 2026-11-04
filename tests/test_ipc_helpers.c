@@ -26,6 +26,7 @@ static int rx_head, rx_tail;
 static int send_rc = 0;
 static int asend_rc = 0;
 static int sent_count;
+static uint32_t last_asend_words;
 
 static void rx_reset(void)
 {
@@ -53,7 +54,7 @@ int moonlight_send(uint32_t ep, void *msg)
 int moonlight_asend(uint32_t ep, void *msg)
 {
     (void)ep;
-    (void)msg;
+    last_asend_words = ((moonlight_msg_t *)msg)->length;
     sent_count++;
     return asend_rc;
 }
@@ -177,6 +178,11 @@ int main(void)
     {
         msg_app_write_t w = {.msg_type = MSG_APP_WRITE, .tty_id = 0, .len = 0};
         CHECK(ipc_send_async(target, &w, sizeof(w)) == -2, "async overflow");
+        CHECK(last_asend_words == (uint32_t)((sizeof(w) + 7u) / 8u),
+              "async sends logical word count");
+        CHECK(ipc_send_async(target, &w.msg_type, sizeof(w.msg_type)) == -2,
+              "one-word ping send");
+        CHECK(last_asend_words == 1, "one-word protocol length preserved");
     }
     CHECK(ipc_check_flow_control(self) == 1, "overflow reported");
     CHECK(ipc_check_flow_control(self) == 0, "overflow is one-shot");

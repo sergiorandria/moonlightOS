@@ -109,6 +109,14 @@ static int test_fill_policy(void)
     CHECK(dev_leaf_fill(leaf, VIRTIO_NTRANSPORTS) == 0);
     for (k = 0; k < 512; k++)
         CHECK(leaf[k] == 0);
+    /* Non-virtio page policy (UART0): same one-slot contract. */
+    CHECK(dev_leaf_fill_pa(leaf, UART_MMIO_PHYS) == UART_MMIO_PHYS);
+    CHECK(leaf[0] == (uint64_t)UART_MMIO_PHYS);
+    for (k = 1; k < 512; k++)
+        CHECK(leaf[k] == 0);
+    CHECK(dev_leaf_fill_pa(leaf, 0) == 0);
+    for (k = 0; k < 512; k++)
+        CHECK(leaf[k] == 0);
     return 0;
 }
 
@@ -118,8 +126,23 @@ static int test_fill_policy(void)
 static int test_owned_windows(void)
 {
     unsigned char w[DEV_LEAVES_MAX];
-    /* GUI (tid 10) owns its LFB/ECAM plus the kbd + mouse transports. */
-    CHECK(dev_leaf_owned_windows(T_GUI, w, DEV_LEAVES_MAX) == 4);
+    /* GUI (tid 10) owns its LFB/ECAM, the UART serial-input page, and the
+     * kbd + mouse transports. */
+    CHECK(dev_leaf_owned_windows(T_GUI, w, DEV_LEAVES_MAX) == 5);
+    {
+        int saw_uart = 0, saw_kbd = 0, saw_mouse = 0;
+        int i;
+        for (i = 0; i < 5; i++)
+        {
+            if (w[i] == 3)
+                saw_uart = 1;
+            if (w[i] == 9)
+                saw_kbd = 1;
+            if (w[i] == 10)
+                saw_mouse = 1;
+        }
+        CHECK(saw_uart && saw_kbd && saw_mouse);
+    }
     /* NET owns exactly one window (its discovered transport). */
     CHECK(dev_leaf_owned_windows(T_NET, w, DEV_LEAVES_MAX) == 1);
     CHECK(w[0] == 5);

@@ -37,7 +37,9 @@ The kernel source lives in `kernel/` and builds with stock clang:
    - `0x80400000`–`0x80600000` (user text): RX, U=1.
    - `0x80600000`–`0x80800000` (user data/stacks): RW, U=1.
    - UART MMIO at `0x10000000`: RW (mapped into kernel page table for
-     SBI-forward via ecall to M-mode).
+     SBI-forward via ecall to M-mode). The same 4 KiB window is mapped RW
+     into the GUI service at `0x80600000` so UART0 receive can drive the
+     keyboard ring (see §9 of `USAGE.md`).
 4. Switches on `satp = (8<<60)|PPN(root_pt)`, arms SBI timer, enables
    `STIE` + `SIE`, initialises two U-mode threads, enters thread A.
 5. SPAWNs the initrd servers in order — mem_server (index 0, thread 2,
@@ -266,6 +268,17 @@ the stamped caller (non-owner ⇒ NOTFOUND, no disk I/O). Tag mismatch
 strength via host KAT-correspondence, hash reasoning over the
  `pkt_hash` stand-in).
 
+The boot demo is a smoke path, not a prerequisite for the service: any block
+request error prints `CRYPT: demo fail`, clears the volume key, and falls
+through to the same service loop in deny-only mode instead of parking. A
+transient I/O error therefore cannot wedge the shell's boot liveness probe;
+the smoke gate still fails on the missing positive markers and on the
+explicit fail line. Block completion also does not depend on winning a PLIC
+race: `irq_trap()` posts the IRQ badge, and the owner's InterruptAck store
+posts the same badge from the kernel (`irq_deliver_kind`), so a
+level-triggered claim that arrives after the device line is already low cannot
+strand the driver in `V2_WAIT`.
+
 ### RNG (vault-owned virtio-rng, built)
 
 The vault ELF (thread 8, `RNG_UVA 0x80A00000`) owns the only RNG
@@ -411,29 +424,10 @@ validates the ABI headers).
     `pci_scan_covers`-family) + V2_D + Qubes_A + Qubes_B + Qubes_C + Qubes_D; anti-vacuity gate: no sorry,
     no `≡ True` invariants).
 4. **Kernel build**: `make -C kernel` (clang, rv64imac, freestanding).
-5. **QEMU smoke** (single cmdline: virtio-net-device + user netdev +
-   `virtio-mmio.force-legacy=off` + `-device bochs-display`): boots OpenSBI → kernel, asserts `satp Sv39 on`,
-   `entering U-mode`, `B00pn`, `A10pg`, `W1`, `[spawn] mem_server ELF ok`,
-   `MEM-SRV`, `MEM`/`CAP`/`OK` invoke reports, `DU: vpn0 mirrored`,
-   `NP`, `[spawn] qrexec/adminvm ELF ok`, `QUB: qube0 qube1 up`
-   (base-qube marker; brokers/qubes 2-3 covered by the `[spawn]` lines),
-    `QUB: xread denied`, `QREXEC: ask` / `QREXEC: allow` / `QREXEC: deny`, `AUD: 3 entries`,
-    `AUD: full ok` (audit-cap self-test leg),
-    `[spawn] firewall/net ELF ok`, `NETQ: labels ok`, `FW: allow` /
-   `FW: deny`, `FW: up`, `NET: up`, `LEAK: denied`, `SPOOF: ignored`,
-   `AUD:`, `DEVMMIO: owner pages distinct`, `NET: link up`, `NET: tx ok`,
-    `NET: irq ok`, `QREXEC: admin registered` (live handshake),
-    `VAULT: live ok` (thread-A ask leg), `AUD: deny rpc=2` (thread-A
-    deny leg), `[spawn] vault/cryptblk ELF ok`, `VAULT: up`,
-   `VAULTQ: labels ok`, `CRYPTQ: labels ok`, `CRYPT: up` / `locked` /
-   `unlock ok` / `rw ok`, `CRYPT: wrong-key denied` / `leak denied` /
-    `no volume`, `CRYPT: formatted|volume ok` (format-if-absent
-   idempotence), `[spawn] gui ELF ok`,
-   `GUIQ: labels ok`, `GUI: bochs bound`,
-   `GUI: up`, `GUI: fill ok` (S4a 4-leg FILL pattern),
-   `GUI: composed ok` (S4b pilot: SURF_CREATE 7 + surface FILL + COMPOSE 9),
-   `no runnable left; parking cpu`. Missing markers fail the gate
-   (fail closed).
+5. **QEMU smoke** (single cmdline: `-device bochs-display`): boots OpenSBI → kernel,
+   spawns all services, asserts service liveness and isolation markers.
+   Note: Marker list simplified 2026-10-29; run `tools/verify.sh` for current full list.
+   Missing markers fail the gate (fail closed).
 
 CI (`verify.yml`, `cheri.yml`): the host-tests job runs `verify.sh`; the
 isabelle job runs the proofs in the Isabelle container; the CHERI job

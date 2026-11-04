@@ -35,9 +35,9 @@ does exactly this).
 ## 2. Userspace (freestanding ELFs + libc + drivers)
 
 ```bash
-make -C userspace        # build/hello.elf, build/moonsh.elf, build/linux_demo.elf, build/mem_server.elf, build/qrexec.elf, build/adminvm.elf, build/firewall.elf, build/net.elf, build/vault.elf, build/cryptblk.elf, build/gui.elf, libc objects
-tools/mkinitrd.sh        # repack kernel/initrd_data.c + kernel/initrd.h (initrd order 0-10: mem_server.elf 0, qrexec.elf 1, adminvm.elf 2, firewall.elf 3, net.elf 4, moonsh.elf 5, ls.elf 6, cat.elf 7, vault.elf 8, cryptblk.elf 9, gui.elf 10)
-make -C userspace drivers # freestanding rv64 -Werror compile gates for the 8 driver compartments
+make -C userspace        # build/hello.elf, build/moonsh.elf, build/linux_demo.elf, build/mem_server.elf, build/console.elf, build/tty.elf, build/vault.elf, build/cryptblk.elf, build/gui.elf, libc objects
+tools/mkinitrd.sh        # repack kernel/initrd_data.c + kernel/initrd.h (initrd order 0-10: mem_server.elf 0, moonsh.elf 1, UNUSED 2, console.elf 3, tty.elf 4, UNUSED 5-7, vault.elf 8, cryptblk.elf 9, gui.elf 10)
+make -C userspace drivers # freestanding rv64 -Werror compile gates for the driver compartments
 make -C userspace clean
 ```
 
@@ -45,6 +45,26 @@ Includes come from inside the tree only: `userspace/abi/` (frozen v1 ABI:
 types, cap, cheri, iommu, vspace, linux_abi) + `userspace/libc/include`.
 Driver code must be `-Werror` clean and may only include the self-contained
 ABI headers — a driver warning or an ambient include is a production defect.
+
+### 2.1 Native x86_64 Linux host path
+
+The Linux-ABI libc can also run directly on an x86_64 Linux host. It keeps
+the frozen rv64-shaped Linux ABI (syscall numbers and `struct stat` layout)
+and translates at the syscall boundary in
+`userspace/libc/src/host_x86_64.c`; `_start` has an x86_64 SysV entry.
+This is the same libc and the same application source, not a fork and not a
+VM.
+
+```bash
+make -C userspace host-x86_64
+./userspace/build/linux_demo-x86_64.elf   # expect [LINUX-DEMO] ALL PASS
+```
+
+Scope: this path is for Linux-ABI applications such as `linux_demo`, not
+for the V2 microkernel servers/shell, which still run on the Moonlight
+kernel. Build it with `-DMOONLIGHT_HOST_X86_64` (the `host-x86_64` target
+does this). New syscalls belong in `host_nr()`/`__ml_host_raw6()`; keep
+`lx_stat_t` conversion in one place so rv64 callers are unaffected.
 
 ## 3. Verification (single entry)
 

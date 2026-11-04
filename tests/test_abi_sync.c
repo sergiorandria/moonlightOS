@@ -11,6 +11,8 @@
 
 #include "../kernel/kinternal.h"
 #include "../kernel/power.h"
+#include "../kernel/sysinfo.h"
+#include "../userspace/include/services/sysinfo.h"
 #include "../userspace/lib/moonlight.h"
 #include "../userspace/shell_exec.h"
 
@@ -39,9 +41,33 @@ _Static_assert(MOONLIGHT_INV_UNMAP == V2_INV_UNMAP, "unmap op must match");
 _Static_assert(MOONLIGHT_INV_REVOKE == V2_INV_REVOKE, "revoke op must match");
 _Static_assert(MOONLIGHT_INV_PT_ALLOC == V2_INV_PT_ALLOC, "pt_alloc op must match");
 
-/* IPC wire bound: the lib transfers MOONLIGHT_SEND_WORDS leading words;
- * longer spans fail INVALID in the kernel (v2_len_ok). */
+/* IPC wire bound: the lib transfers up to MOONLIGHT_SEND_WORDS leading
+ * words (the message's declared length selects the actual count); longer
+ * spans fail INVALID in the kernel (v2_len_ok). */
 _Static_assert(MOONLIGHT_SEND_WORDS == V2_MSG_MAX, "send cap must equal V2_MSG_MAX");
+
+/* SYSINFO ABI (R4.2): the kernel and userspace copies of the snapshot struct
+ * must have identical size, layout and vocabulary. A drift here silently
+ * reinterprets kernel memory as the shell's process table. */
+_Static_assert(MOONLIGHT_INV_SYSINFO == V2_INV_SYSINFO, "sysinfo op must match kernel");
+_Static_assert(ML_SYSINFO_MAGIC == V2_SYSINFO_MAGIC, "sysinfo magic must match");
+_Static_assert(ML_SYSINFO_VERSION == V2_SYSINFO_VERSION, "sysinfo version must match");
+_Static_assert(ML_SYSINFO_TASKS == V2_SYSINFO_TASKS, "sysinfo task capacity must match");
+_Static_assert(ML_SYSINFO_EPS == V2_SYSINFO_EPS, "sysinfo endpoint capacity must match");
+_Static_assert(sizeof(ml_sysinfo_task_t) == sizeof(v2_sysinfo_task_t), "task snapshot layout");
+_Static_assert(sizeof(ml_sysinfo_t) == sizeof(v2_sysinfo_t), "snapshot size must match");
+_Static_assert(offsetof(ml_sysinfo_t, task) == offsetof(v2_sysinfo_t, task), "task array offset");
+_Static_assert(offsetof(ml_sysinfo_t, frames_total) == offsetof(v2_sysinfo_t, frames_total),
+               "frames_total offset");
+_Static_assert(offsetof(ml_sysinfo_t, ipc_send_queued) == offsetof(v2_sysinfo_t, ipc_send_queued),
+               "ipc queue offset");
+_Static_assert(offsetof(ml_sysinfo_task_t, sepc) == offsetof(v2_sysinfo_task_t, sepc), "task pc offset");
+_Static_assert(ML_TASK_RUNNABLE == T_RUNNABLE && ML_TASK_PARKED == T_PARKED &&
+                   ML_TASK_BLOCKED == T_BLOCKED && ML_TASK_DEAD == T_DEAD,
+               "thread state codes must match");
+_Static_assert(ML_WAIT_NONE == V2_WK_NONE && ML_WAIT_SEND == V2_WK_SEND &&
+                   ML_WAIT_RECV == V2_WK_RECV && ML_WAIT_IRQ == V2_WK_WAIT,
+               "wait-kind codes must match");
 
 /* Second header, same numbers: shell_exec.h duplicates the INVOKE numbers
  * for the SPAWN/FORK/EXEC wrappers — drift here traps wrong the same way. */

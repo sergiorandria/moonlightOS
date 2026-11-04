@@ -111,6 +111,7 @@ _Static_assert(V2_NEP <= NTHREADS, "every endpoint needs an owning thread slot")
  * Do not reuse 14/15 here. */
 #define V2_INV_FRAME_PA 16   /* (vpn,0,0,0): PA of the frame mapped at vpn; reserved!=0 -> INVALID */
 #define V2_INV_DMA_SUBMIT 17 /* (a1=VA of caller v2_dma_desc[], a2=count, a3=ring vpn|vpn1<<16|qidx<<25) -> OK/INVALID */
+#define V2_INV_SYSINFO 18    /* (a1=user buf, a2=sizeof(v2_sysinfo_t)): read-only kernel snapshot; V2_T_INIT only */
 
 /* R1.4 validated DMA submit (V2_INV_DMA_SUBMIT): the caller names each
  * device-visible buffer as a tuple in ITS OWN VSpace - no caller-supplied
@@ -210,6 +211,7 @@ extern uint64_t l0_blkmmio[512];
 extern uint64_t l0_rngmmio[512];
 extern uint64_t l0_kbdmmio[512];
 extern uint64_t l0_mousemmio[512];
+extern uint64_t l0_uartmmio[512];
 extern uint64_t l0_guifb[512];
 extern uint64_t l0_guiecam[512];
 /* R1.4: the discovered transport page table (v2_dev_leaf_pa) is declared in
@@ -273,6 +275,9 @@ int syscall_proc_handles(uint64_t op);
 long syscall_proc_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3);
 int syscall_qube_handles(uint64_t op);
 long syscall_qube_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3);
+/* Read-only kernel state snapshot (kernel/syscall_info.c, sysinfo.h). */
+int syscall_info_handles(uint64_t op);
+long syscall_info_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3);
 /* R1.5: full per-tid teardown (frames + caps + PTEs + IRQ route + device
  * leaves, slot left T_DEAD). QDESTROY calls it per dying tid; the fatal-fault
  * path in syscall.c calls it for the offender. Returns frames reclaimed. */

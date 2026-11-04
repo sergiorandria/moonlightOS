@@ -80,6 +80,15 @@ int moonlight_yield(void)
     return 0;
 }
 
+/* Introspection hook stub: shell_tty.c defines the ps/mem/ipc hooks, which
+ * call this. No kernel in this test, so report failure. */
+int moonlight_sysinfo(void *out, unsigned long len)
+{
+    (void)out;
+    (void)len;
+    return -1;
+}
+
 /* shell_platform_write is defined (static) by shell_tty.c itself. */
 
 int moonlight_putc(char c)

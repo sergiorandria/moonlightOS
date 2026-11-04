@@ -14,6 +14,7 @@
 
 #include "services/ipc_helpers.h"
 #include "services/ipc_protocol.h"
+#include "../lib/moonlight.h"
 #include <stdint.h>
 
 /* moonlight_yield comes from ipc_helpers.h (lib). */
@@ -35,6 +36,188 @@ __attribute__((noinline)) static void shell_platform_write(const char *s, int le
 }
 
 #include "shell_core.h"
+#include "services/sysinfo.h"
+
+/* ---- Kernel introspection hooks (ps / mem / ipc) ------------------------
+ * These replace the fabricated fallback tables the engine used to print
+ * (production-readiness S4/R4.2). The kernel side is V2_INV_SYSINFO
+ * (kernel/syscall_info.c); the layout is pinned against the kernel copy by
+ * tests/test_abi_sync.c.
+ *
+ * The snapshot lives in .bss, not on this thread's stack: it is 1.1 KiB and
+ * the shell only ever asks once per command. */
+static ml_sysinfo_t sh_info;
+
+static int sh_info_fetch(void)
+{
+    int rc = moonlight_sysinfo(&sh_info, sizeof(sh_info));
+    return rc == (int)sizeof(sh_info) && sh_info.magic == ML_SYSINFO_MAGIC &&
+           sh_info.version == ML_SYSINFO_VERSION;
+}
+
+/* Bounded string/number builders for the fixed-line hooks. They always
+ * NUL-terminate, so the engine can sh_puts() the buffer directly. */
+static unsigned si_put(char *b, unsigned cap, unsigned n, const char *s)
+{
+    if (cap == 0)
+        return n;
+    while (s && *s && n + 1 < cap)
+        b[n++] = *s++;
+    b[n] = '\0';
+    return n;
+}
+
+static unsigned si_dec(char *b, unsigned cap, unsigned n, unsigned long v)
+{
+    char tmp[24];
+    unsigned i = 0;
+    do
+    {
+        tmp[i++] = (char)('0' + (v % 10));
+        v /= 10;
+    } while (v != 0 && i < sizeof(tmp));
+    while (i > 0)
+    {
+        if (cap == 0 || n + 1 >= cap)
+            break;
+        b[n++] = tmp[--i];
+    }
+    if (cap > 0)
+        b[n < cap ? n : cap - 1] = '\0';
+    return n;
+}
+
+static unsigned si_hex(char *b, unsigned cap, unsigned n, unsigned long v)
+{
+    static const char digits[] = "0123456789abcdef";
+    int started = 0;
+    n = si_put(b, cap, n, "0x");
+    for (int shift = 60; shift >= 0; shift -= 4)
+    {
+        unsigned d = (unsigned)((v >> shift) & 0xFUL);
+        if (!started && d == 0 && shift > 0)
+            continue;
+        started = 1;
+        char one[2] = {digits[d], '\0'};
+        n = si_put(b, cap, n, one);
+    }
+    return n;
+}
+
+static unsigned si_pad(char *b, unsigned cap, unsigned n, const char *s, unsigned width)
+{
+    unsigned used = 0;
+    while (*s && used < width)
+    {
+        char one[2] = {*s++, '\0'};
+        n = si_put(b, cap, n, one);
+        used++;
+    }
+    while (used < width)
+    {
+        n = si_put(b, cap, n, " ");
+        used++;
+    }
+    return n;
+}
+
+static const char *sh_task_name(unsigned tid)
+{
+    switch (tid)
+    {
+    case 0: return "kernel";
+    case 1: return "moonsh";
+    case 2: return "mem_server";
+    case 3: return "console";
+    case 4: return "tty";
+    case 8: return "vault";
+    case 9: return "cryptblk";
+    case 10: return "gui";
+    default: return "reserved";
+    }
+}
+
+static const char *sh_state_name(unsigned long state)
+{
+    switch (state)
+    {
+    case ML_TASK_RUNNABLE: return "RUN";
+    case ML_TASK_PARKED: return "PARK";
+    case ML_TASK_BLOCKED: return "BLOCK";
+    case ML_TASK_DEAD: return "DEAD";
+    default: return "?";
+    }
+}
+
+int moonsh_ps_line(char *buf, unsigned len, unsigned *cursor)
+{
+    unsigned t;
+    if (!buf || !cursor || len == 0)
+        return 0;
+    if (*cursor == 0 && !sh_info_fetch())
+        return 0;
+    for (t = *cursor; t < sh_info.threads_total && t < ML_SYSINFO_TASKS; t++)
+    {
+        const ml_sysinfo_task_t *st = &sh_info.task[t];
+        unsigned n = 0;
+        *cursor = t + 1;
+        if (st->state == ML_TASK_DEAD)
+            continue; /* never spawned / reclaimed: not a live process */
+        n = si_pad(buf, len, n, "", 3);
+        n = si_dec(buf, len, n, t);
+        n = si_put(buf, len, n, " ");
+        n = si_pad(buf, len, n, sh_task_name(t), 13);
+        n = si_pad(buf, len, n, sh_state_name((unsigned long)st->state), 8);
+        n = si_dec(buf, len, n, (unsigned long)st->qube);
+        n = si_pad(buf, len, n, "", 6);
+        n = si_dec(buf, len, n, (unsigned long)st->caps_used);
+        n = si_pad(buf, len, n, "", 7);
+        n = si_dec(buf, len, n, (unsigned long)st->frames_used);
+        n = si_put(buf, len, n, "  ");
+        n = si_hex(buf, len, n, (unsigned long)st->sepc);
+        n = si_put(buf, len, n, "\n");
+        return 1;
+    }
+    return 0;
+}
+
+int moonsh_mem_status(char *buf, unsigned len)
+{
+    unsigned long used;
+    unsigned n = 0;
+    if (!buf || len == 0 || !sh_info_fetch())
+        return 0;
+    used = (unsigned long)(sh_info.frames_total - sh_info.frames_free);
+    n = si_put(buf, len, n, "frames: used=");
+    n = si_dec(buf, len, n, used);
+    n = si_put(buf, len, n, " free=");
+    n = si_dec(buf, len, n, (unsigned long)sh_info.frames_free);
+    n = si_put(buf, len, n, " total=");
+    n = si_dec(buf, len, n, (unsigned long)sh_info.frames_total);
+    n = si_put(buf, len, n, " (");
+    n = si_dec(buf, len, n, (unsigned long)sh_info.frames_total * 4UL);
+    n = si_put(buf, len, n, " KiB pool)\nthreads=");
+    n = si_dec(buf, len, n, (unsigned long)sh_info.threads_total);
+    n = si_put(buf, len, n, " uptime=");
+    n = si_dec(buf, len, n, (unsigned long)sh_info.uptime_ms);
+    n = si_put(buf, len, n, " ms\n");
+    return (int)n;
+}
+
+int moonsh_ipc_status(char *buf, unsigned len)
+{
+    unsigned n = 0;
+    if (!buf || len == 0 || !sh_info_fetch())
+        return 0;
+    n = si_put(buf, len, n, "ipc: endpoints=");
+    n = si_dec(buf, len, n, (unsigned long)sh_info.endpoints_total);
+    n = si_put(buf, len, n, " sendq=");
+    n = si_dec(buf, len, n, (unsigned long)sh_info.ipc_send_queued);
+    n = si_put(buf, len, n, " recvq-blocked=");
+    n = si_dec(buf, len, n, (unsigned long)sh_info.ipc_recv_waiting);
+    n = si_put(buf, len, n, "\n");
+    return (int)n;
+}
 
 /* Read one line from TTY (blocking). TTY returns at most TTY_BUF_SIZE
  * bytes per IPC round trip, so long lines arrive as multiple fragments:
@@ -140,7 +323,15 @@ static void shell_probe_services(void)
 {
     static const uint32_t targets[] = {SERVICE_MEM, SERVICE_CONSOLE, SERVICE_TTY, SERVICE_VAULT, SERVICE_CRYPTBLK};
     const uint32_t n = (uint32_t)(sizeof(targets) / sizeof(targets[0]));
-    /* Every pinged service is expected to answer (targets[0 .. n_expected-1]). */
+    /* Every pinged service is expected to answer. cryptblk runs its one-time
+     * seed/format/unlock demo before opening its service loop, but it answers
+     * a probe that lands in the seed handoff, and a demo error now falls
+     * through to the service loop (deny-only) instead of parking (see
+     * cr_demo_fail in userspace/cryptblk/v2_main.c). Draining all five is
+     * therefore bounded: a volume from a previous boot is re-provisioned, and
+     * even a failed re-provision still answers this probe. Gating only the
+     * first three used to leave "LIVE: tid=9 ok" timing-dependent: a late
+     * pong arrived after the shell had moved on and was dropped. */
     const uint32_t n_expected = n;
     const uint32_t want = (1u << n_expected) - 1u;
     ipc_msg_header_t ping = {.msg_type = MSG_PING, .msg_id = 0};
@@ -174,20 +365,19 @@ static void shell_probe_services(void)
     }
 }
 
-/* Direct UART line (V2_PUTC), bypassing the TTY/console service. The
- * console renders only to the GUI framebuffer, so this is how the shell
- * emits a gate-visible serial marker.
+/* NOTE on serial markers: the console service now mirrors its output to
+ * the UART, so it is the single writer of application text. A marker
+ * emitted with V2_PUTC from this thread can land in the middle of the
+ * console's banner chunks (the timer preempts either writer between any
+ * two bytes) and corrupt both lines. The prompt marker below therefore
+ * rides the same TTY stream as the banner; boot liveness probes still use
+ * V2_PUTC because they run before the TTY has any output to emit.
  *
  * R1.1 (private per-thread stacks) is NO LONGER probed from this thread:
  * a cross-thread read traps and the kernel retires the offender, which
  * would park the shell before its prompt. The probe now runs in the
  * kernel's throwaway U-mode scratch thread (kernel/user.c test_cap_thread,
  * tid 7), whose retirement is harmless. See tools/verify.sh for the pins. */
-static void shell_uart_puts(const char *s)
-{
-    while (*s)
-        moonlight_putc(*s++);
-}
 
 /*
  * Shell main entry point
@@ -228,11 +418,20 @@ void shell_main(void)
     shell_platform_write("\n", 1);
 
     /* R1.1 proof that tid 1 survived boot and reached its interactive
-     * prompt. The prompt itself renders only to the GUI framebuffer, so
-     * emit one serial line for the gate. If the shell is parked again
-     * (e.g. a cross-thread probe moved back here), this line never prints
-     * and verify.sh's "SHELL: moonsh prompt up" pin fails. */
-    shell_uart_puts("SHELL: moonsh prompt up\n");
+     * prompt. The prompt itself renders only to the GUI framebuffer; the
+     * console mirrors this stream to the UART, so one whole line reaches
+     * the gate. If the shell is parked again (e.g. a cross-thread probe
+     * moved back here), this line never prints and verify.sh's
+     * "SHELL: moonsh prompt up" pin fails. */
+    shell_platform_write("SHELL: moonsh prompt up\n", 24);
+    /* End-to-end pin for the introspection ABI: proves the kernel snapshot
+     * really crosses into this thread (the ps/mem/ipc hooks depend on it).
+     * Rides the same TTY stream as the banner for the single-writer reason
+     * above. */
+    if (sh_info_fetch())
+        shell_platform_write("SYSINFO: ok\n", 12);
+    else
+        shell_platform_write("SYSINFO: FAIL\n", 14);
 
     /* Main shell loop */
     for (;;)

@@ -32,7 +32,7 @@
 #include "services.h"
 
 #define DEV_LEAF_UNOWNED 0xFFu
-#define DEV_LEAVES_MAX 16
+#define DEV_LEAVES_MAX 17
 
 /* Live virtio windows: net, blk, rng, kbd, mouse (bound for the distinctness
  * scan). One transport page per window, stride 0x1000. */
@@ -82,6 +82,24 @@ static inline unsigned long dev_leaf_fill(uint64_t *leaf, unsigned idx)
     return 0;
 }
 
+/* Fill a leaf for a device page that is NOT a virtio transport (UART0).
+ * Same slot policy as dev_leaf_fill: slot 0 is the only valid entry, every
+ * other slot stays 0. A zero PA writes no entry (the caller maps its own
+ * zero page). Shared with the UART serial-input window in dev_wire.c so
+ * there is one slot policy for every owner leaf. */
+static inline unsigned long dev_leaf_fill_pa(uint64_t *leaf, unsigned long pa)
+{
+    int k;
+    for (k = 0; k < 512; k++) /* bound: one Sv39 l0 table */
+        leaf[k] = 0;
+    if (pa != 0)
+    {
+        leaf[0] = (uint64_t)pa;
+        return pa;
+    }
+    return 0;
+}
+
 /* True iff every index names a real transport and all are pairwise distinct.
  * Absent owners (DEV_LEAF_ABSENT) hold no page and are skipped. This is the
  * whole-window R1.2 invariant: equal indices would alias two owners onto one
@@ -117,6 +135,7 @@ static const dev_leaf_desc_t v2_dev_leaves[DEV_LEAVES_MAX] = {
     {T_VAULT, 5, 1, VIRTIO_DEV_RNG},
     {T_GUI, 6, 512, 0},               /* LFB (PCI BAR0), not virtio */
     {T_GUI, 7, 16, 0},                /* ECAM */
+    {T_GUI, 3, 1, 0},                 /* UART0 serial input (not virtio) */
     {T_GUI, 9, 1, VIRTIO_DEV_INPUT},  /* keyboard transport */
     {T_GUI, 10, 1, VIRTIO_DEV_INPUT}, /* mouse transport */
     {DEV_LEAF_UNOWNED, 0, 0, VIRTIO_DEV_GPU},
@@ -265,6 +284,6 @@ static inline int v2_dev_leaves_mapped_count(void)
     return n;
 }
 
-_Static_assert(DEV_LEAVES_MAX == 16, "keep leaf catalog bounded");
+_Static_assert(DEV_LEAVES_MAX == 17, "keep leaf catalog bounded");
 
 #endif /* V2_DEV_LEAVES_H */

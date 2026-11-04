@@ -37,7 +37,11 @@ int main(void) {
         struct utsname uts;
         CHECK(getpid() > 0 || getpid() == 0, "getpid runs");
         CHECK(uname(&uts) == 0, "uname ok");
+#ifdef MOONLIGHT_HOST_X86_64
+        CHECK(strcmp(uts.machine, "x86_64") == 0, "machine x86_64");
+#else
         CHECK(strcmp(uts.machine, "riscv64") == 0, "machine riscv64");
+#endif
         printf("[LINUX-DEMO] pid=%d machine=%s\n", getpid(), uts.machine);
     }
 
@@ -94,8 +98,10 @@ int main(void) {
         CHECK(m != MAP_FAILED, "mmap anon");
         strcpy(m, "mmap-ok");
         CHECK(strcmp(m, "mmap-ok") == 0, "mmap usable");
-        CHECK(munmap(m, 16384) == 0, "munmap");
+        /* Exercise protection while the mapping is live; munmap() first
+         * would make this an invalid address on a real kernel. */
         CHECK(mprotect(m, 4096, PROT_READ) == 0, "mprotect");
+        CHECK(munmap(m, 16384) == 0, "munmap");
         printf("[LINUX-DEMO] mmap ok\n");
     }
 
@@ -113,7 +119,17 @@ int main(void) {
                    (long)st.st_size, st.st_mode, (long)st.st_blksize);
             return 1;
         }
+#ifdef MOONLIGHT_HOST_X86_64
+        /* MoonlightOS presents every file as 0644, but a native Linux host
+         * applies its own process umask to the 0666 creation mode (e.g.
+         * 0027 here yields 0640). Assert the portable property instead of
+         * an mode the host legitimately changes: a regular file the owner
+         * can read and write. */
+        CHECK(S_ISREG(st.st_mode), "stat regular");
+        CHECK((st.st_mode & 0600) == 0600, "stat owner rw");
+#else
         CHECK((st.st_mode & 0777) == 0644, "stat mode");
+#endif
         f = fopen("demo.txt", "r");
         CHECK(f != 0, "fopen r");
         memset(buf, 0, sizeof(buf));
@@ -146,8 +162,21 @@ int main(void) {
         printf("[LINUX-DEMO] libc ok: %s\n", b);
     }
 
-    /* absolute paths land flat, getcwd is the single root */
+    /* Absolute paths land flat on MoonlightOS; a native Linux host keeps
+     * its real filesystem semantics, so use a cwd-relative probe there. */
     {
+#ifdef MOONLIGHT_HOST_X86_64
+        char cwd[256];
+        int fd = open("abs.txt", O_CREAT | O_RDWR, 0644);
+        CHECK(fd >= 0, "abs open flat");
+        if (fd >= 0) {
+            CHECK(write(fd, "A", 1) == 1, "abs write");
+            close(fd);
+            CHECK(unlink("abs.txt") == 0, "abs unlink flat");
+        }
+        CHECK(getcwd(cwd, sizeof(cwd)) != 0 && cwd[0] == '/',
+              "getcwd absolute");
+#else
         char cwd[8];
         int fd = open("/tmp/abs.txt", O_CREAT | O_RDWR, 0644);
         CHECK(fd >= 0, "abs open flat");
@@ -158,6 +187,7 @@ int main(void) {
         }
         CHECK(getcwd(cwd, sizeof(cwd)) != 0 && strcmp(cwd, "/") == 0,
               "getcwd /");
+#endif
     }
 
     printf("[LINUX-DEMO] ALL PASS\n");

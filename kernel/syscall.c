@@ -103,7 +103,10 @@ void s_trap_handler(uint64_t cause, uctx_t *ctx)
     if (is_int)
     {
         if (code == 5)
+        {
             sched_tick();
+            return; /* timer tick handled: resume (or switched inside) */
+        }
         if (code == 9)
         {
             irq_trap();
@@ -197,6 +200,8 @@ void s_trap_handler(uint64_t cause, uctx_t *ctx)
                 rc = syscall_qube_invoke(op, a1, a2, a3);
             else if (syscall_dma_handles(op))
                 rc = syscall_dma_invoke(op, a1, a2, a3);
+            else if (syscall_info_handles(op))
+                rc = syscall_info_invoke(op, a1, a2, a3);
             threads[cur].regs[10] = (uint64_t)rc;
             klog("[invoke] tcb=");
             klog_char('0' + cur);

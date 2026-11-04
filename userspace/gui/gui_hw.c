@@ -57,6 +57,53 @@
 /* ---- IRQ notify bits --------------------------------------------------- */
 #define KBD_IRQ_BIT 0x4UL
 #define MOUSE_IRQ_BIT 0x8UL
+#define SERIAL_IRQ_BIT 0x100UL /* UART0 RX (kernel/platform.h) */
+
+/* ---- UART0 (16550) serial input ---------------------------------------- */
+#define UART_RBR 0u  /* receive buffer (read) */
+#define UART_IER 1u  /* interrupt enable (write) */
+#define UART_LSR 5u  /* line status (read) */
+#define UART_LSR_DR 0x01u
+#define UART_IER_RX 0x01u
+
+static volatile uint8_t *const serial_regs = (volatile uint8_t *)SERIAL_MMIO_UVA;
+static int serial_kbd_ready;
+
+static void u_puts(const char *s);
+
+/* Open the UART's data-available interrupt. The kernel maps the page RW and
+ * routes IRQ 10 to this thread; a stale byte left in the FIFO is dropped so
+ * it cannot fabricate a phantom key at boot. */
+static int serial_input_init(void)
+{
+    (void)serial_regs[UART_LSR];
+    (void)serial_regs[UART_RBR];
+    serial_regs[UART_IER] = UART_IER_RX;
+    return 1;
+}
+
+/* Turn one serial byte into the same key event a virtio key produces.
+ * Terminals send CR for Enter and DEL for Backspace; the line discipline
+ * (TTY) expects the canonical control codes keycode_to_ascii() emits. */
+static void gui_send_serial_key(uint8_t ch)
+{
+    if (ch == '\r')
+        ch = '\n';
+    else if (ch == 0x7Fu)
+        ch = 0x08u;
+    /* No marker here: this byte came from the UART, so a marker would echo
+     * "GUI: KEY" into the very terminal the user is typing in and corrupt
+     * the line. The console's own mirror/echo is the observable proof. */
+    gui_send_key_event(0, (uint32_t)ch, 0u, 1u);
+}
+
+/* Drain every pending RX byte (bounded: a stuck LSR cannot spin forever). */
+static void serial_input_drain(void)
+{
+    unsigned guard = 0;
+    while ((serial_regs[UART_LSR] & UART_LSR_DR) && guard++ < 256u)
+        gui_send_serial_key(serial_regs[UART_RBR]);
+}
 
 /* ---- syscall wrappers -------------------------------------------------- */
 static long u_ecall3(long sys, long a0, long a1, long a2)
@@ -691,6 +738,12 @@ void gui_main(void)
         u_puts("GUI: no mouse transport found\n");
     }
 
+    /* Serial keyboard: the UART0 page is always wired by the kernel, so a
+     * serial terminal (or the appliance's local VT) can type even when no
+     * virtio-input device exists. */
+    serial_kbd_ready = serial_input_init();
+    u_puts("GUI: serial input ready\n");
+
     kbd_modifiers_init(&kbd_mods);
     mouse_init(&mouse);
 
@@ -698,6 +751,8 @@ void gui_main(void)
     fb_puts(kbd_ok ? "OK" : "N/A");
     fb_puts("  Mouse: ");
     fb_puts(mouse_ok ? "OK" : "N/A");
+    fb_puts("  Serial: ");
+    fb_puts(serial_kbd_ready ? "OK" : "N/A");
     fb_puts("\n");
     fb_cursor();
 
@@ -705,6 +760,13 @@ void gui_main(void)
     for (;;)
     {
         long notify = u_wait();
+
+        if (notify & SERIAL_IRQ_BIT && serial_kbd_ready)
+        {
+            __asm__ volatile("fence iorw,iorw" ::: "memory");
+            serial_input_drain();
+            __asm__ volatile("fence iorw,iorw" ::: "memory");
+        }
 
         if (notify & KBD_IRQ_BIT && kbd_ok)
         {
@@ -807,7 +869,11 @@ void gui_main(void)
         if ((unsigned long)notify & 0x10UL)
         {
             uint64_t m[4] = {0, 0, 0, 0};
-            if (gui_render_recv(m) == 4)
+            /* Render RPCs have different wire sizes: PUTS/FILL are four
+             * words, while SCROLL/CURSOR are three. RECV returns the
+             * sender's word count, so accept any non-empty message; the
+             * zero-filled tail keeps the unused words harmless. */
+            if (gui_render_recv(m) > 0)
                 gui_render_dispatch(m);
         }
     }

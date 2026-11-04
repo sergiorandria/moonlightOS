@@ -96,26 +96,37 @@ All syscalls return `kerror_t` (`ERR_OK=0`, `ERR_INVALID_CAP`, `ERR_NO_RIGHTS`, 
 
 ## 9. Keyboard and console
 
-`run_qemu.sh` attaches `-device virtio-keyboard-device` whenever a display
-is used (gtk/sdl/vnc); `--nographic` attaches neither display nor keyboard.
-`kernel/src/kbd.c` negotiates the virtio-input device (MMIO transports at
-`0x10001000+i*0x1000`, legacy v1 or modern v2: `GuestPageSize` is programmed
-before `QueuePFN`) and merges its event queue with UART RX into one 256-byte
-ring. EV_KEY codes translate with shift/caps/ctrl tracking; arrows arrive as
-the same `ESC [ A..D` sequences a serial terminal sends.
+Input reaches the shell through two transports that feed the same input
+server (tid 10, `userspace/gui/gui_hw.c`):
 
-Routing (`kernel/include/console.h`): with VGA + virtio-keyboard both up,
-boot enables the **split** before entering moonsh - the shell prints only to
-the framebuffer and reads only the window keyboard, while the launch terminal
-keeps the boot log and stays usable for the QEMU monitor. Without either
-device (`--nographic`) the console stays **mirrored** and the shell lives on
-serial as before. `console` prints the current mode.
+- **virtio-input** (`userspace/gui/virtio_input.c`). The kernel discovers the
+  keyboard and mouse MMIO transports (`0x10001000+i*0x1000`, legacy v1 or
+  modern v2: `GuestPageSize` is programmed before `QueuePFN`), enables their
+  PLIC lines and binds them as `IRQ_KIND_INPUT`. The GUI service negotiates
+  the event queue and translates EV_KEY codes with shift/caps/ctrl tracking;
+  arrows arrive as the same `ESC [ A..D` sequences a serial terminal sends.
+- **UART0 serial console** (`kernel/device.c`, `kernel/dev_wire.c`,
+  `userspace/gui/gui_hw.c`). The kernel maps UART0's 4 KiB window read-write
+  into the GUI service at `0x80600000`, enables PLIC line 10 and routes it as
+  `IRQ_KIND_INPUT` with badge `0x100`. The GUI service programs IER/LSR/RBR
+  itself, drains the receive FIFO into the same key ring, and maps `\r` to
+  `\n` and `0x7f` to backspace. This gives a headless or framebuffer-less
+  machine real keyboard input: typing in the launch terminal (or on the local
+  `tty0` when a framebuffer exists) reaches moonsh.
 
-The framebuffer console (`kernel/src/vga.c`) keeps a shadow text buffer with
-real scroll-up, an inverted-block cursor, and a true blanking `clear` (the
-`clear` builtin calls the `moonsh_console_clear` hook; raw ANSI never reaches
-the framebuffer). Interrupts are still polled (`kbd_poll` drains ≤32 events +
-≤32 UART bytes per call); PLIC/`irq_bind` is the next step.
+The console service mirrors the active TTY byte stream to the UART on target
+builds, so the prompt, echo and command output appear on the console the user
+is typing into; inactive virtual consoles stay framebuffer-only. `console`
+prints the current routing mode and `kbd` prints the live input statistics.
+
+`run_qemu.sh` attaches `-device virtio-keyboard-device` whenever a display is
+used (gtk/sdl/vnc). The x86 appliance attaches the keyboard/mouse devices in
+every mode as well, including serial, so both transports stay available.
+
+The framebuffer console paints through the GUI service: the console keeps a
+shadow text buffer with real scroll-up and an inverted-block cursor, and the
+`clear` builtin calls the `moonsh_console_clear` hook (raw ANSI never reaches
+the framebuffer).
 
 ## 10. moonsh commands
 
