@@ -17,8 +17,8 @@ are referenced by that plan.
 > exits non-zero on any host-test, build or QEMU-marker failure (R0.1–R0.7), and
 > the Phase 1 isolation/reclaim work is implemented with pins (R1.1–R1.9). The
 > kernel/device Critical/High findings K1–K8 and D1/D3 are closed; the remaining
-> open findings are D5–D6, S9, V5, V7, and the
-> R4.4/R4.5/R5.1/R5.3/R5.4 process items.
+> open findings are D5–D6, S9, V7, and the
+> R4.4/R4.5/R5.3/R5.4 process items.
 >
 > **Status update (2026-11-05).** K13, S6, N7 and N9 are closed. The inert
 > `ipc_priority`/`ipc_flow_control` modules were deleted rather than wired
@@ -29,6 +29,14 @@ are referenced by that plan.
 > the ARP gateway has its own MAC, and RFC 768 zero-checksum datagrams are
 > accepted. Pins: `test_ipc_production`, `test_net_stack`,
 > `test_libc`, `host-x86_64-demo`.
+>
+> **Status update (2026-11-06).** V5/R5.1 is closed: the model bounds now
+> match the C headers (`max_threads` 11, `max_ipc_q` 32, `max_frames` 128,
+> `max_slots` 64), `init_dstate` installs `min max_frames max_slots` roots
+> exactly like `v2_caps_init`, and the gate's `[2a/4]` text check fails on
+> any drift between the eleven Isabelle constants and their `#define`s.
+> This does **not** prove full refinement; it removes the constant drift
+> that made the "refined C implementation" wording false.
 >
 > **Status update (2026-11-06).** K9 is closed: the S-mode trap stack is
 > page-aligned in its own `NOLOAD` section, and the page immediately below
@@ -171,7 +179,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 | V2 | **Critical** | **FIXED 2026-10-27 (R0.2, R0.7).** Kernel artifacts are deleted before the build; a failed build cannot leave a stale `moonlight.elf` for QEMU, and the build failure is fatal. | `tools/verify.sh` kernel stage |
 | V3 | **High** | **FIXED 2026-10-27 (R0.4).** QEMU markers are exact-line (`grep -qxF`), and "Services: … up" prints only when every spawn succeeded (otherwise `Services: INCOMPLETE`). | `tools/verify.sh:686-772`, `kernel/kboot.c:184-186` |
 | V4 | **High** | **FIXED 2026-10-27 (R0.3).** The module budget derives `SRC_C`/`SRC_S` from `kernel/Makefile` (fail closed if extraction is empty), so no linked TU escapes the cap or the analysis pass. | `tools/verify.sh:290-347` |
-| V5 | **High** | Isabelle model constants still drift from C (threads 8 vs 11; queue/frames/slots differ) and there is no refinement link. | `V2_A.thy:15-16`, `V2_C.thy:15`, `V2_D.thy:19-23` vs `kernel/caps.h:57-64`, `ipc.h:21` |
+| V5 | **High** | **FIXED 2026-11-06 (R5.1).** The four drifts are corrected (`max_threads` 11, `max_ipc_q` 32, `max_frames` 128, `max_slots` 64) and `init_dstate` installs `min max_frames max_slots` roots, matching `v2_caps_init`. `tools/verify.sh` `[2a/4]` parses eleven Isabelle `max_*`/`c_max_*` constants and their C macros and fails on any mismatch, so the "refined C implementation" claim is now gated. Scope: bounds only — not a full refinement proof. | `kernel/isabelle/V2_A.thy`, `V2_C.thy`, `V2_D.thy`, `Qubes_A.thy`, `Qubes_B.thy`; `tools/verify.sh` |
 | V6 | **High** | **FIXED 2026-10-27 (R0.6).** `kernel/Makefile` depends on `initrd_data.c`, regenerating it from current ELFs before the kernel build; §1e2 regenerates and fails if the committed blob differs. | `kernel/Makefile`, `tools/verify.sh:100-125` |
 | V7 | **High** | Docs drift: `ARCHITECTURE.md` lists ~60 markers that no longer exist; `BUILD.md` initrd order is wrong; `TCP_DESIGN.md`/`PHASE2_PRODUCTION_PLAN.md` cite non-existent `net/tcp.c`. | `docs/ARCHITECTURE.md:411-431`, `docs/BUILD.md:39`, `docs/TCP_DESIGN.md:31` |
 | V8 | **Med** | **FIXED 2026-10-27 (R0.3).** The ungated real tests (tcp, elf, frames, qube_destroy_auth, …) are in §1f with sanitizer pins, the v1-rot tests are gone, and the committed x86-64 `test_v2ipc` binary is no longer in the tree. | `tools/verify.sh:234-280,407-428` |
@@ -226,7 +234,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 - **R4.5** Docs MUST be regenerated from `verify.sh`; stale status/"COMPLETE" docs removed; non-existent paths fixed. (V7)
 
 ### Phase 5 — Process hardening
-- **R5.1** Isabelle model constants MUST be bridged to the C headers in CI, or the "refined C implementation" claim retracted. (V5)
+- **R5.1** Isabelle model constants MUST be bridged to the C headers in CI, or the "refined C implementation" claim retracted. (V5) — **Satisfied 2026-11-06:** `tools/verify.sh` `[2a/4]` checks eleven model constants against their `#define`s.
 - **R5.2** CI MUST run sanitizers/static analysis on host tests and the kernel. — **Satisfied 2026-10-27:** §1h runs ASan/UBSan host pins for the hardening suites and §1i runs `clang --analyze` over every `SRC_C` TU.
 - **R5.3** A `CONTRIBUTING`-style quality bar MUST codify the global constraints.
 - **R5.4** CI MUST build the shipped userspace ELFs on a reproducible (pinned) toolchain so §1e2's initrd-staleness check is meaningful across hosts; it currently assumes byte-identical ELFs from a deterministic local clang+lld.
@@ -246,7 +254,7 @@ no longer the state:
   round-trip. "Services: … up" prints only when every spawn succeeded.
 - §1h runs ASan/UBSan pins for the hardening suites and §1i runs `clang --analyze` over
   every kernel `SRC_C` TU.
-- What the gate still does **not** prove: refinement from the Isabelle model (V5), the
-  unshipped services (S9), the remaining Med items (D5–D6 device
-  policy/MMIO narrowing), the model-refinement/ABI work (V5/V7), and
+- What the gate still does **not** prove: full refinement from the Isabelle model
+  to C (only the bounds are bridged), the unshipped services (S9), the remaining
+  Med items (D5–D6 device policy/MMIO narrowing), the ABI/docs work (V7), and
   reproducible userspace ELFs across toolchains (R5.4).

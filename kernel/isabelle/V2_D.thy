@@ -17,10 +17,10 @@ begin
    Zero axioms. *)
 
 definition max_frames :: nat where
-  "max_frames = 8"
+  "max_frames = 128"
 
 definition max_slots :: nat where
-  "max_slots = 16"
+  "max_slots = 64"
 
 definition crd :: nat where "crd = 0"
 definition cwr :: nat where "cwr = 1"
@@ -72,8 +72,8 @@ definition init_dstate :: dstate where
   "init_dstate =
    (|dc = init_cstate,
      caps = (\<lambda>t. if t = 0 then map (\<lambda>f. Some (|cobj = f, crights = {crd, cwr}, croot = True|))
-                                   [0..<max_frames]
-                        @ replicate (max_slots - max_frames) None
+                                   [0..<min max_frames max_slots]
+                        @ replicate (max_slots - min max_frames max_slots) None
                  else replicate max_slots None),
      fdata = (\<lambda>_. 0),
      vm = (\<lambda>_ _. None)|)"
@@ -192,8 +192,8 @@ lemma d_init_noaccess: "\<not> can_read init_dstate t f \<and> \<not> can_write 
   by (simp add: init_dstate_def can_read_def can_write_def d_init_mem_zero
                 has_cap_def cap_ok_def d_nthreads_def nthreads_of_def)
 
-lemma d_init_roots: "has_cap init_dstate 0 s = (s < max_frames)"
-proof (cases "s < max_frames")
+lemma d_init_roots: "has_cap init_dstate 0 s = (s < min max_frames max_slots)"
+proof (cases "s < min max_frames max_slots")
   case True
   then show ?thesis
     by (simp add: has_cap_def init_dstate_def d_nthreads_def nthreads_of_def

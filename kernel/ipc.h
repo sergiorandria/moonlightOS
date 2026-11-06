@@ -2,7 +2,7 @@
  *
  * Pure C, no asm, no SBI: host-testable (tests/test_v2ipc.c) and included
  * by kboot.c. Mirrors kernel/isabelle/V2_C.thy (max_msg_len = 4, max_ipc_q =
- * 16, kernel-stamped sender, truncation with explicit overflow flag, wk =
+ * 32, kernel-stamped sender, truncation with explicit overflow flag, wk =
  * wait-kind so NOTIFY wakes only genuine waiters).
  *
  * Copy discipline (V2_DESIGN Sec.4): SEND copies IN (needs R: whole U

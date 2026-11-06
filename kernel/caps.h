@@ -2,8 +2,9 @@
  * static frame pool, per-thread VSpaces, ELF validation/mapping.
  *
  * Pure C, no asm, no SBI: host-testable (tests/test_v2caps.c) and included
- * by kboot.c. Mirrors kernel/isabelle/V2_D.thy (max_frames = 8, max_slots =
- * 16, root-bit lineage, W^X, elf_ok/elf_map).
+ * by kboot.c. Mirrors kernel/isabelle/V2_D.thy (max_frames = 128, max_slots =
+ * 64, root-bit lineage, W^X, elf_ok/elf_map); verify.sh [2a/4] checks the
+ * two bounds against these macros.
  *
  * Model notes (refinements vs the spec):
  * - Threads: fixed max (V2_CAP_THREADS); live count set at init. The spec's
@@ -47,12 +48,12 @@
  * Cap slots 32 -> 64 alongside: full boot + shell spawn address more
  * live caps (per-thread data-plane + QX grants); 64 keeps every table
  * sparse. BSS impact ~29KB total (caps 11x64 + fdata 128 + vm 11x32).
- * PROOF DIVERGENCE: kernel/isabelle/V2_D.thy still pins max_frames = 8,
- * max_slots = 16 lineage. Every bump widens the gap between the shipped
- * configuration and the verified model: Task 5 must replay the proofs at
- * 128/64 before this configuration is called verified. Until then the
- * host tests (test_v2caps/test_elf/test_frames) cover the MECHANISM, not
- * the BOUND.
+ * The model is replayed at the same 128/64 bounds: kernel/isabelle/V2_D.thy
+ * pins max_frames = 128 and max_slots = 64, `init_dstate` installs
+ * min(max_frames, max_slots) roots like v2_caps_init, and verify.sh [2a/4]
+ * fails if either constant drifts from these macros. That bridges the
+ * bounds only; the host tests (test_v2caps/test_elf/test_frames) still cover
+ * the MECHANISM, not a full refinement proof.
  * The LFB is MMIO-leaf range (l0_guifb, never pool frames). */
 #define V2_FRAMES_MAX 128
 #define V2_CAP_SLOTS 64

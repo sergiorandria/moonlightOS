@@ -6,8 +6,10 @@ MoonlightOS is an S-mode microkernel for RISC-V 64-bit. The kernel runs in
 S-mode under OpenSBI (firmware owns M-mode + PMP). Userspace runs in U-mode.
 All drivers, servers and the shell are userspace compartments. The proof
 ground is the `V2` Isabelle/HOL session (`kernel/isabelle/`), built from an
-abstract spec (V2_A) through an executable spec (V2_B, V2_C) down toward a
-refined C implementation gated in CI (`tools/verify.sh`).
+abstract spec (V2_A) through an executable spec (V2_B, V2_C) toward the C
+implementation whose bounds are machine-checked against the model in CI
+(`tools/verify.sh` `[2a/4]`). That check bridges constants only; it is not a
+full refinement proof.
 
 ## Kernel
 

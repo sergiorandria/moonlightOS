@@ -172,7 +172,7 @@ subagent; citations were spot-checked by the controller.
 | `V2_IPC_Q` | 32 | `kernel/ipc.h:21` |
 | `V2_MSG_MAX` | 4 | `kernel/ipc.h:20` |
 | `V2_ELF_MAX_PHNUM` | 8 | `kernel/elf.h:50` |
-| Proof bounds `V2_D` | `max_frames=8`, `max_slots=16` | `kernel/isabelle/V2_D.thy:19-23` vs shipped 128/64 (`kernel/caps.h:50-55`) |
+| Proof bounds `V2_D` | `max_frames=128`, `max_slots=64` | `kernel/isabelle/V2_D.thy:19-23`, matching shipped 128/64 (`kernel/caps.h:57-58`); `verify.sh` `[2a/4]` gates drift |
 
 `V2_CAP_THREADS`/`NTHREADS`/`V2_NEP` are coupled by `_Static_assert` (`kernel/kinternal.h:43-44`).
 

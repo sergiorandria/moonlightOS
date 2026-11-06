@@ -503,6 +503,62 @@ else
   fi
 fi
 echo "[2/4] Isabelle/HOL proofs (requires Isabelle2025-2 + l4v)"
+echo "[2a/4] model/C constant bridge (R5.1)"
+# The "refined C implementation" claim needs a machine check: every model
+# bound must equal the C macro it mirrors. This is a text check, so it runs
+# even when Isabelle is absent. Keep both sides in the table below.
+if python3 - <<'MODEL_CONST_PY'
+import re
+import sys
+from pathlib import Path
+
+def isa_const(path, name):
+    txt = Path(path).read_text()
+    pat = (r'definition\s+' + re.escape(name) + r'\s*::\s*nat\s+where\s*\n?\s*"'
+           + re.escape(name) + r'\s*=\s*(\d+)"')
+    m = re.search(pat, txt)
+    if not m:
+        print(f"FAIL: model constants: {path} has no definition {name}")
+        sys.exit(1)
+    return int(m.group(1))
+
+def c_const(paths, name):
+    for p in paths:
+        m = re.search(r'#define\s+' + re.escape(name) + r'\b\s+(\d+)', Path(p).read_text())
+        if m:
+            return int(m.group(1))
+    print(f"FAIL: model constants: C macro {name} not found")
+    sys.exit(1)
+
+checks = [
+    ("kernel/isabelle/V2_A.thy", "max_threads", ["kernel/kinternal.h"], "NTHREADS"),
+    ("kernel/isabelle/V2_C.thy", "max_msg_len", ["kernel/ipc.h"], "V2_MSG_MAX"),
+    ("kernel/isabelle/V2_C.thy", "max_ipc_q", ["kernel/ipc.h"], "V2_IPC_Q"),
+    ("kernel/isabelle/V2_C.thy", "max_eps", ["kernel/ipc.h"], "V2_NEP"),
+    ("kernel/isabelle/V2_D.thy", "max_frames", ["kernel/caps.h"], "V2_FRAMES_MAX"),
+    ("kernel/isabelle/V2_D.thy", "max_slots", ["kernel/caps.h"], "V2_CAP_SLOTS"),
+    ("kernel/isabelle/Qubes_A.thy", "max_pending", ["kernel/qube.h"], "V2_PENDING_MAX"),
+    ("kernel/isabelle/Qubes_A.thy", "max_audit", ["kernel/qube.h"], "V2_AUDIT_MAX"),
+    ("kernel/isabelle/Qubes_B.thy", "c_max_qubes", ["kernel/qube.h"], "V2_QUBES_MAX"),
+    ("kernel/isabelle/Qubes_B.thy", "c_max_policy", ["kernel/qube.h"], "V2_POLICY_MAX"),
+    ("kernel/isabelle/Qubes_B.thy", "c_max_pending", ["kernel/qube.h"], "V2_PENDING_MAX"),
+]
+
+bad = 0
+for theory, const, headers, macro in checks:
+    model = isa_const(theory, const)
+    impl = c_const(headers, macro)
+    if model != impl:
+        print(f"FAIL: model constants: {theory} {const}={model} != {macro}={impl}")
+        bad += 1
+sys.exit(1 if bad else 0)
+MODEL_CONST_PY
+then
+  echo "model constants: PASS (11 Isabelle constants match C macros)"
+else
+  echo "FAIL: model/C constant drift (R5.1)"
+  ISABELLE_STATUS="FAIL"
+fi
 if command -v isabelle &>/dev/null; then
   if isabelle build -D kernel/isabelle -v; then
     ISABELLE_STATUS="PASS"

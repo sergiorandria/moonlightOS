@@ -12,7 +12,7 @@ begin
    RECV carries the caller's EP argument and delivers/suspends only when
    it equals the caller's own EP (the kboot own-EP rule: ep != cur is
    INVALID with no state change). Bounds stay per-EP: max_msg_len = 4,
-   max_ipc_q = 16 per EP (matches V2_IPC_Q per v2_ep_t).
+   max_ipc_q = 32 per EP (matches V2_IPC_Q per v2_ep_t).
    Messages are bounded word lists; sender ids are kernel-stamped, never
    user-supplied.
    Copy discipline (enforced by the implementation, mirrored here by the
@@ -34,7 +34,7 @@ definition max_msg_len :: nat where
   "max_msg_len = 4"
 
 definition max_ipc_q :: nat where
-  "max_ipc_q = 16"
+  "max_ipc_q = 32"
 
 (* Endpoint count (mirrors V2_NEP; EP i owned by tid i). *)
 definition max_eps :: nat where
@@ -820,12 +820,12 @@ lemma ipc_demo_foreign:
 (* Queue-full on one EP leaves the others working: EP0 full rejects,
    EP1 accepts, lengths pinned. *)
 lemma ipc_demo_full_isolated:
-  "let full0 = init_cstate(|sendq := (sendq init_cstate)(0 := replicate 16 (0, [1])),
-                            sent := replicate 16 (0, [1])|);
+  "let full0 = init_cstate(|sendq := (sendq init_cstate)(0 := replicate max_ipc_q (0, [1])),
+                            sent := replicate max_ipc_q (0, [1])|);
        (stF, okF) = c_send 0 0 [2] full0;
        (st1, ok1) = c_send 0 1 [2] full0
    in (okF, ok1, length (sendq stF 0), length (sendq st1 1)) =
-      (False, True, 16, 1)"
+      (False, True, max_ipc_q, 1)"
   by eval
 
 (* ---- Executable pins: notify take-and-clear + WAIT re-blocks (UABI
