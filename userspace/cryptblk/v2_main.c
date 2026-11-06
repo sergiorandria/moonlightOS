@@ -1224,11 +1224,13 @@ static long key_consume(crypt_state_t *st, unsigned long slot)
 }
 
 /* Fail-closed demo abort: report, deny crypto data ops, and fall through to
- * the service loop. Parking here used to wedge the boot liveness probe (the
- * shell waits for every service's pong before it prints its prompt), so one
- * transient block-I/O error took the whole appliance UI down with it. The
- * service still answers MSG_PING and refuses crypto ops (vmk_valid = 0),
- * while the smoke gate fails on the missing demo markers and on this line. */
+ * the service loop. Every demo failure jumps to the `demo_fail` label, which
+ * wipes the seed and calls this. Parking here used to wedge the boot liveness
+ * probe (the shell waits for every service's pong before it prints its
+ * prompt), so one transient block-I/O error took the whole appliance UI down
+ * with it. The service still answers MSG_PING and refuses crypto ops
+ * (vmk_valid = 0), while the smoke gate fails on the missing demo markers and
+ * on this line. */
 static void cr_demo_fail(crypt_state_t *st)
 {
     u_puts("CRYPT: demo fail\n");
@@ -1293,9 +1295,7 @@ void cryptblk_main(void)
     for (i = 0; i < 32UL; i++) /* bound: 32 (seed bytes) */
         seed[i] = 0;
     if (!crypt_get_seed(seed)) {
-        crypt_wipe(seed, sizeof(seed));
-        cr_demo_fail(&st);
-        goto svc_loop;
+        goto demo_fail;
     }
     u_puts("CRYPT: seed 4w\n");
 
@@ -1311,16 +1311,12 @@ void cryptblk_main(void)
         u_puts("CRYPT: volume ok\n");
     } else {
         if (crypt_format(&st, seed) != 0) {
-            crypt_wipe(seed, sizeof(seed));
-            cr_demo_fail(&st);
-            goto svc_loop;
+            goto demo_fail;
         }
         if (blk4k_read(&st, 0, st.io) != 0 ||
             layout_parse(st.io, (unsigned long)LAYOUT_HEADER_USED,
                          &st.hdr) != 0) {
-            crypt_wipe(seed, sizeof(seed));
-            cr_demo_fail(&st);
-            goto svc_loop;
+            goto demo_fail;
         }
         st.hdr_valid = 1;
         crypt_wipe(st.io, sizeof(st.io));
@@ -1331,9 +1327,7 @@ void cryptblk_main(void)
     r = fs_open(&st, CR_FILE_PROBE, (unsigned long)CRYPT_QUBE,
                 (unsigned long)CRYPT_TID);
     if (r != CR_LOCKED) {
-        crypt_wipe(seed, sizeof(seed));
-        cr_demo_fail(&st);
-        goto svc_loop;
+        goto demo_fail;
     }
     u_puts("CRYPT: locked\n");
 
@@ -1354,9 +1348,7 @@ void cryptblk_main(void)
             blk4k_read(&st, 0, st.io) != 0 ||
             layout_parse(st.io, (unsigned long)LAYOUT_HEADER_USED,
                          &st.hdr) != 0) {
-            crypt_wipe(seed, sizeof(seed));
-            cr_demo_fail(&st);
-            goto svc_loop;
+            goto demo_fail;
         }
         st.hdr_valid = 1;
         crypt_wipe(st.io, sizeof(st.io));
@@ -1365,15 +1357,13 @@ void cryptblk_main(void)
     }
     crypt_wipe(seed, sizeof(seed));
     if (r != 0) {
-        cr_demo_fail(&st);
-        goto svc_loop;
+        goto demo_fail;
     }
     u_puts("CRYPT: unlock ok\n");
 
     /* Mount: superblock parse + first-fit arena rebuild. */
     if (super_load(&st) != 0) {
-        cr_demo_fail(&st);
-        goto svc_loop;
+        goto demo_fail;
     }
     pstart = (unsigned long)st.files[0].start;
 
@@ -1384,32 +1374,26 @@ void cryptblk_main(void)
     fd = fs_open(&st, CR_FILE_PROBE, (unsigned long)CRYPT_QUBE,
                  (unsigned long)CRYPT_TID);
     if (fd < 0) {
-        cr_demo_fail(&st);
-        goto svc_loop;
+        goto demo_fail;
     }
     if (fs_write_sec(&st, (unsigned long)fd, (unsigned long)CRYPT_TID,
                      pstart, st.io) != 0) {
-        cr_demo_fail(&st);
-        goto svc_loop;
+        goto demo_fail;
     }
     if (fs_read_sec(&st, (unsigned long)fd, (unsigned long)CRYPT_TID,
                     pstart, st.io) != 0) {
-        cr_demo_fail(&st);
-        goto svc_loop;
+        goto demo_fail;
     }
     for (i = 0; i < 4096UL; i++) { /* bound: 4096 */
         if (st.io[i] != probe_byte(i)) {
-            cr_demo_fail(&st);
-            goto svc_loop;
+            goto demo_fail;
         }
     }
     if (fs_close(&st, (unsigned long)fd, (unsigned long)CRYPT_TID) != 0) {
-        cr_demo_fail(&st);
-        goto svc_loop;
+        goto demo_fail;
     }
     if (blk4k_read(&st, pstart, st.io) != 0) {
-        cr_demo_fail(&st);
-        goto svc_loop;
+        goto demo_fail;
     }
     diff = 0;
     for (i = 0; i < 64UL; i++) { /* bound: 64 (ciphertext sample) */
@@ -1420,8 +1404,7 @@ void cryptblk_main(void)
     }
     crypt_wipe(st.io, sizeof(st.io));
     if (!diff) {
-        cr_demo_fail(&st);
-        goto svc_loop;
+        goto demo_fail;
     }
     u_puts("CRYPT: rw ok\n");
 
@@ -1431,38 +1414,31 @@ void cryptblk_main(void)
     for (i = 0; i < 4096UL; i++) /* bound: 4096 */
         st.io[i] = probe_byte(i);
     if (sec_write(&st, CR_SCRATCH_SEC, st.io) != 0) {
-        cr_demo_fail(&st);
-        goto svc_loop;
+        goto demo_fail;
     }
     if (sec_tag_loc(&st, CR_SCRATCH_SEC, &ts, &tslot) != 0) {
-        cr_demo_fail(&st);
-        goto svc_loop;
+        goto demo_fail;
     }
     if (blk4k_read(&st, ts, st.io) != 0) {
-        cr_demo_fail(&st);
-        goto svc_loop;
+        goto demo_fail;
     }
     st.io[tslot * 16UL] ^= 1;
     if (blk4k_write(&st, ts, st.io) != 0) {
-        cr_demo_fail(&st);
-        goto svc_loop;
+        goto demo_fail;
     }
     r = sec_read(&st, CR_SCRATCH_SEC, st.io);
     if (r != CR_EIO) {
-        cr_demo_fail(&st);
-        goto svc_loop;
+        goto demo_fail;
     }
     for (i = 0; i < 4096UL; i++) { /* bound: 4096 */
         if (st.io[i] != 0) {
-            cr_demo_fail(&st);
-            goto svc_loop;
+            goto demo_fail;
         }
     }
     for (i = 0; i < 4096UL; i++) /* bound: 4096 */
         st.io[i] = probe_byte(i);
     if (sec_write(&st, CR_SCRATCH_SEC, st.io) != 0) {
-        cr_demo_fail(&st);
-        goto svc_loop;
+        goto demo_fail;
     }
     crypt_wipe(st.io, sizeof(st.io));
     u_puts("CRYPT: wrong-key denied\n");
@@ -1472,12 +1448,10 @@ void cryptblk_main(void)
     io_before = st.disk_io;
     r = fs_open(&st, CR_FILE_PROBE, 0UL, 0UL);
     if (r != CR_NOTFOUND) {
-        cr_demo_fail(&st);
-        goto svc_loop;
+        goto demo_fail;
     }
     if (st.disk_io != io_before) {
-        cr_demo_fail(&st);
-        goto svc_loop;
+        goto demo_fail;
     }
     u_puts("CRYPT: leak denied\n");
 
@@ -1488,13 +1462,17 @@ void cryptblk_main(void)
         for (i = 0; i < 568UL; i++) /* bound: 568 (header USED bytes) */
             st.io[i] = 0xA5;
         if (layout_parse(st.io, 568UL, &junk) == 0) {
-            cr_demo_fail(&st);
-            goto svc_loop;
+            goto demo_fail;
         }
         crypt_wipe(&junk, sizeof(junk));
         crypt_wipe(st.io, sizeof(st.io));
     }
     u_puts("CRYPT: no volume\n");
+    goto svc_loop;
+
+demo_fail:
+    crypt_wipe(seed, sizeof(seed));
+    cr_demo_fail(&st);
 
 svc_loop:
     /* Service loop (production path: direct FS ops, approved format

@@ -22,6 +22,7 @@
 #define NET_ARP_TIMEOUT_TICKS 600000000ULL
 
 extern const uint8_t NET_MAC_SELF[6];
+extern const uint8_t NET_MAC_GW[6];
 extern uint32_t NET_IP_SELF;
 extern uint32_t NET_IP_GW;
 extern uint32_t NET_IP_DNS;

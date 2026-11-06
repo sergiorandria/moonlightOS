@@ -334,6 +334,22 @@ int irq_plic_disable(uint32_t irq)
 }
 
 #ifdef __riscv /* target-only: PLIC MMIO + thread table (host test covers the route table above) */
+/* irq_wake_wait: make `tid` runnable if it is a genuine WAIT waiter and
+ * hand it the pre-delivered notify bits as its WAIT return value. Pending
+ * bits stay set, so a re-WAIT still collects them. Caller is in trap or
+ * SIE-masked context (single-hart). Returns 1 if it woke the thread. */
+static int irq_wake_wait(uint8_t tid)
+{
+    if (threads[tid].state != T_BLOCKED || threads[tid].wait_kind != V2_WK_WAIT)
+        return 0;
+    irq_fence_off();
+    threads[tid].state = T_RUNNABLE;
+    threads[tid].wait_kind = V2_WK_NONE;
+    threads[tid].regs[10] = threads[tid].notify;
+    irq_fence_on();
+    return 1;
+}
+
 /* irq_trap: S-mode external IRQ via PLIC claim (S-mode external: virtio
  * IRQ via PLIC claim). Either context may carry the delivery (measured:
  * S does); net/blk/input are served independently so one trap can serve
@@ -351,12 +367,10 @@ void irq_trap(void)
     uint32_t m = *irq_plic_reg((uintptr_t)PLIC_CLAIM_M);
     uint32_t claims[2];
     int served_any = 0;
-    int woken[NTHREADS];
+    uint8_t woken_tid = (uint8_t)NTHREADS; /* sentinel: not a valid tid */
     int i;
     claims[0] = s;
     claims[1] = m;
-    for (i = 0; i < NTHREADS; i++)
-        woken[i] = 0;
     for (i = 0; i < 2; i++)
     { /* bound: 2 PLIC contexts */
         uint32_t c = claims[i];
@@ -380,16 +394,9 @@ void irq_trap(void)
          * woken from WAIT resumes past the ecall with stale a0, so
          * pre-deliver pending bits as its WAIT return; pending stays
          * set, so a re-WAIT still collects. */
-        if (threads[tid].state == T_BLOCKED && threads[tid].wait_kind == V2_WK_WAIT)
-        {
-            irq_fence_off();
-            threads[tid].state = T_RUNNABLE;
-            threads[tid].wait_kind = V2_WK_NONE;
-            threads[tid].regs[10] = threads[tid].notify;
-            irq_fence_on();
-            woken[tid] = 1;
-        }
-        else if (woken[tid])
+        if (irq_wake_wait(tid))
+            woken_tid = tid;
+        else if (tid == woken_tid)
         {
             /* Coalesce: second source for the same owner in one trap
              * (e.g. kbd+mouse -> tid 10) refreshes the pre-delivered
@@ -443,14 +450,7 @@ void irq_deliver_kind(uint8_t tid, uint8_t kind)
         if (irq_routes[i].tid != tid || irq_routes[i].kind != kind)
             continue;
         threads[tid].notify |= irq_routes[i].bits;
-        if (threads[tid].state == T_BLOCKED && threads[tid].wait_kind == V2_WK_WAIT)
-        {
-            irq_fence_off();
-            threads[tid].state = T_RUNNABLE;
-            threads[tid].wait_kind = V2_WK_NONE;
-            threads[tid].regs[10] = threads[tid].notify;
-            irq_fence_on();
-        }
+        (void)irq_wake_wait(tid);
     }
 }
 

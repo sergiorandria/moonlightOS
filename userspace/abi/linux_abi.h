@@ -24,6 +24,7 @@
 #define LX_SYS_unlinkat 35
 #define LX_SYS_symlinkat 36
 #define LX_SYS_linkat 37
+#define LX_SYS_renameat2 276 /* atomic rename (Linux 3.15+, rv64 asm-generic) */
 #define LX_SYS_truncate 45
 #define LX_SYS_ftruncate 46
 #define LX_SYS_faccessat 48

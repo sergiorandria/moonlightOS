@@ -31,10 +31,10 @@
 #define V2_WAIT 6
 #define V2_INVOKE 7
 
-/* mem_server IPC protocol */
-#define REQ_ALLOC 1
-#define REQ_MAP 2
-#define REQ_UNMAP 3
+/* Liveness probe (mirrors services/ipc_protocol.h: the kernel cannot include
+ * the userspace header). */
+#define MSG_PING 0xF002
+#define MSG_PONG 0xF003
 #define RESP_ERR -1
 
 /* S4a GUI color constants (XRGB 32-bit format) */
@@ -319,8 +319,11 @@ __attribute__((section(".utext"), noinline)) void user_b_main(void)
     upark();
 }
 
-/* mem_server_main: receives root caps at boot, handles frame allocation
- * IPC. Main loop: wait for requests, handle them, reply. */
+/* mem_server_main: in-kernel fallback used only if the initrd ELF fails to
+ * spawn (kboot sets this sepc first, elf_loader_spawn overwrites it). It is
+ * a liveness service: MSG_PING -> MSG_PONG, everything else refused. It
+ * cannot serve another thread's memory because V2_INVOKE acts on `cur`
+ * (this thread); see userspace/mem_server/v2_main.c and finding S6. */
 __attribute__((section(".utext"), noinline)) void mem_server_main(void)
 {
     uint64_t buf[4];
@@ -334,50 +337,14 @@ __attribute__((section(".utext"), noinline)) void mem_server_main(void)
     uputc('M');
     uputc('\n');
 
-    /* Main loop: wait for requests, handle them, reply */
     for (;;)
     { /* bound: ∞ — service loop */
         n = urecv(2, buf, 4, &snd, &qb, &ovf);
         if (n < 1)
-        {
-            /* Empty or invalid: reply error */
-            uint64_t resp[1] = {(uint64_t)RESP_ERR};
-            usend(snd, resp, 1);
             continue;
-        }
-
-        long req = (long)buf[0];
-        long rc = RESP_ERR;
-
-        switch (req)
-        {
-        case REQ_ALLOC: {
-            /* Allocate a frame: kernel V2_INV_PT_ALLOC does the work */
-            rc = (long)u_invoke(V2_INV_PT_ALLOC, 0, 0, 0);
-            break;
-        }
-        case REQ_MAP: {
-            /* Map: args = cap_slot, vpn */
-            if (n >= 3)
-            {
-                rc = (long)u_invoke(V2_INV_MAP, buf[1], buf[2], 0);
-            }
-            break;
-        }
-        case REQ_UNMAP: {
-            /* Unmap: args = vpn */
-            if (n >= 2)
-            {
-                rc = (long)u_invoke(V2_INV_UNMAP, buf[1], 0, 0);
-            }
-            break;
-        }
-        default:
-            rc = RESP_ERR;
-            break;
-        }
-
-        uint64_t resp[1] = {(uint64_t)rc};
+        uint64_t resp[1] = {((long)buf[0] == (long)MSG_PING)
+                                ? (uint64_t)MSG_PONG
+                                : (uint64_t)RESP_ERR};
         usend(snd, resp, 1);
     }
 }

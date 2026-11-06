@@ -10,6 +10,10 @@
 #include "eth.h"
 
 const uint8_t NET_MAC_SELF[6] = {0x52, 0x54, 0x00, 0x12, 0x34, 0x56};
+/* QEMU SLIRP virtual gateway (10.0.2.2). Seeding the ARP entry with our
+ * own MAC sent every off-link frame to an address the NIC could equate
+ * with itself; the gateway has its own OUI-distinct MAC. */
+const uint8_t NET_MAC_GW[6] = {0x52, 0x55, 0x0a, 0x00, 0x02, 0x02};
 /* Runtime address state (DHCP lease applies here; boot defaults are the
  * hardcoded SLIRP values). Mutable by design: every builder reads the
  * live value, so no call-site changes are needed on lease apply.
@@ -117,9 +121,9 @@ void net_arp_init(void)
     s_rip = 0;
     for (i = 0; i < ETH_ADDR_LEN; i++)
         s_rmac[i] = 0;
-    /* Seed gateway (design Sec 3: QEMU OUI MAC shared with v2_main ARP). */
+    /* Seed gateway (design Sec 3: QEMU SLIRP 10.0.2.2). */
     s_tab[0].ip = NET_IP_GW;
-    arp_mac_copy(s_tab[0].mac, NET_MAC_SELF);
+    arp_mac_copy(s_tab[0].mac, NET_MAC_GW);
     s_tab[0].last = 0;
     s_tab[0].valid = 1;
 }

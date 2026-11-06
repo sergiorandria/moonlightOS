@@ -135,26 +135,14 @@ The MoonlightOS V2 IPC subsystem has been enhanced with production-grade feature
 - Fallback to secondary service
 - Partial success handling for bulk ops
 
-### 7. Message Prioritization ✅
-**Files:** `kernel/ipc_priority.h`, `kernel/ipc_priority.c`
+### 7. Message Prioritization — REMOVED 2026-11-05 (K13)
+**Files:** deleted (`kernel/ipc_priority.h`, `kernel/ipc_priority.c`)
 
-**Features:**
-- 4 priority levels (CRITICAL, HIGH, NORMAL, LOW)
-- Priority queue selection
-- Starvation prevention (aging, boost interval)
-- Per-priority queue limits
-- Priority statistics
-
-**Priority Levels:**
-- CRITICAL: Security alerts, shutdowns, thermal events
-- HIGH: User input, real-time data, resource warnings
-- NORMAL: Regular application messages, file I/O
-- LOW: Background telemetry, statistics, monitoring
-
-**Starvation Prevention:**
-- Aging threshold for low-priority messages
-- Boost interval ensures fairness
-- Configurable per-priority limits
+The module was linked but never consulted when dequeuing, and its helper
+stored priority in bits 60-63 of user word 0. It was removed rather than
+wired into the hot path. The queue remains a single FIFO; callers that need
+priority order can use separate endpoints. See
+`docs/PRODUCTION_READINESS.md` (K13).
 
 ### 8. Large Message Support Design ✅
 **File:** `docs/IPC_LARGE_MESSAGES_DESIGN.md`
@@ -180,27 +168,14 @@ The MoonlightOS V2 IPC subsystem has been enhanced with production-grade feature
 - Phase 3: Integration (service updates)
 - Phase 4: Optimization (zero-copy, compression)
 
-### 9. Adaptive Flow Control ✅
-**Files:** `kernel/ipc_flow_control.h`, `kernel/ipc_flow_control.c`
+### 9. Adaptive Flow Control — REMOVED 2026-11-05 (K13)
+**Files:** deleted (`kernel/ipc_flow_control.h`, `kernel/ipc_flow_control.c`)
 
-**Features:**
-- Dynamic threshold adjustment
-- Three modes: STATIC, ADAPTIVE, PREDICTIVE
-- Rate-based adaptation
-- Backpressure signaling
-- Congestion avoidance
-- Service-specific tuning
-
-**Adaptive Behavior:**
-- Increase threshold when high throughput, low congestion
-- Decrease threshold when overflows occur
-- Stay within min/max bounds
-- Backpressure timeout to prevent indefinite blocking
-
-**Configuration:**
-- Default: 50% threshold
-- Adaptive: 25-75% range based on traffic
-- Service-specific overrides for GUI/network
+The threshold/tick logic had no caller on the SEND/RECV path. Flow control
+is the existing queue contract: a bounded `V2_IPC_Q`, `V2_ERR_OVERFLOW` for
+a non-blocking send, and the notify badge. The dead module was removed
+rather than adding unused policy to the hot path. See
+`docs/PRODUCTION_READINESS.md` (K13).
 
 ### 10. Fuzzing and Adversarial Testing ✅
 **File:** `tests/fuzz_ipc_syscalls.c`
@@ -234,9 +209,9 @@ The MoonlightOS V2 IPC subsystem has been enhanced with production-grade feature
 └─────────────────────────────────────────────────────────┘
                             │
 ┌─────────────────────────────────────────────────────────┐
-│              Recovery & Prioritization Layer            │
+│                   Recovery Layer                         │
 │  - Timeout, retry, circuit breaker                      │
-│  - Message priority (CRITICAL/HIGH/NORMAL/LOW)          │
+│  - FIFO per endpoint (no priority policy, K13)          │
 └─────────────────────────────────────────────────────────┘
                             │
 ┌─────────────────────────────────────────────────────────┐
@@ -260,8 +235,8 @@ The MoonlightOS V2 IPC subsystem has been enhanced with production-grade feature
 │                    Kernel IPC Layer                      │
 │  ┌─────────────────────────────────────────────────┐   │
 │  │  Flow Control                                   │   │
-│  │  - Adaptive thresholds                          │   │
-│  │  - Backpressure signaling                       │   │
+│  │  - Bounded queue (V2_IPC_Q)                     │   │
+│  │  - Overflow error + notify badge                │   │
 │  └─────────────────────────────────────────────────┘   │
 │  ┌─────────────────────────────────────────────────┐   │
 │  │  Monitoring                                     │   │
@@ -347,10 +322,9 @@ The MoonlightOS V2 IPC subsystem has been enhanced with production-grade feature
 - [x] Monitoring and observability hooks
 - [x] Production documentation
 - [x] Error handling and recovery (timeout, retry, circuit breaker)
-- [x] Message prioritization
 - [x] Large message support design
-- [x] Adaptive flow control
 - [x] Fuzzing and adversarial testing
+- [x] Inert priority/flow-control modules removed (K13, 2026-11-05)
 
 ## Usage Recommendations
 
@@ -399,7 +373,7 @@ The MoonlightOS IPC subsystem is now production-ready with:
 - **Production monitoring** (metrics, observability, alerting)
 - **Robust error handling** (timeout, retry, circuit breaker)
 - **Deadlock prevention** (detection, recovery, guidelines)
-- **Performance optimization** (direct delivery, priority, adaptive flow control)
+- **Performance optimization** (direct delivery, bounded queues)
 - **Security hardening** (fuzzing, validation, capability checks)
 - **Complete documentation** (patterns, best practices, migration guide)
 

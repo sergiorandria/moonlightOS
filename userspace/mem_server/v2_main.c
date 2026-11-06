@@ -9,8 +9,14 @@
  * to _v2_start in U-mode. The MEM-SRV banner below therefore proves
  * userspace execution from the initrd image (not the in-kernel stub).
  *
- * Service loop mirrors the in-kernel stub (kernel/user.c mem_server_main):
- * REQ_ALLOC -> V2_INV_PT_ALLOC in our own table, REQ_MAP/UNMAP forwarded.
+ * Service loop answers the boot liveness probe (MSG_PING -> MSG_PONG) and
+ * rejects everything else. It deliberately does NOT forward allocation or
+ * map requests: V2_INVOKE always acts on the *calling* thread (`cur`), so a
+ * REQ_MAP from another thread would mutate this server's own VSpace, never
+ * the requester's, and the old arms also skipped caller/ownership checks
+ * (S6). Serving other threads' memory needs explicit capability transfer,
+ * which this ABI does not expose; a wrong reply is worse than a clear -1.
+ *
  * String literals are fine here (private rodata, U-mapped); stack buffers
  * live on our own private .ustack window (tid 2 @ 0x81002xxx, inside the
  * IPC data range) — the shared .udata stacks are gone (R1.1).
@@ -24,15 +30,7 @@
 #define V2_PARK 2
 #define V2_SEND 3
 #define V2_RECV 4
-#define V2_INVOKE 7
 
-#define V2_INV_MAP 3
-#define V2_INV_UNMAP 4
-#define V2_INV_PT_ALLOC 6
-
-#define REQ_ALLOC 1
-#define REQ_MAP 2
-#define REQ_UNMAP 3
 #define RESP_ERR (-1L)
 
 static long u_ecall3(long sys, long a0, long a1, long a2)
@@ -43,20 +41,6 @@ static long u_ecall3(long sys, long a0, long a1, long a2)
     register long r_a7 asm("a7") = sys;
     asm volatile("ecall"
                  : "+r"(r_a0), "+r"(r_a1), "+r"(r_a2)
-                 : "r"(r_a7)
-                 : "memory");
-    return r_a0;
-}
-
-static long u_ecall4(long sys, long a0, long a1, long a2, long a3)
-{
-    register long r_a0 asm("a0") = a0;
-    register long r_a1 asm("a1") = a1;
-    register long r_a2 asm("a2") = a2;
-    register long r_a3 asm("a3") = a3;
-    register long r_a7 asm("a7") = sys;
-    asm volatile("ecall"
-                 : "+r"(r_a0), "+r"(r_a1), "+r"(r_a2), "+r"(r_a3)
                  : "r"(r_a7)
                  : "memory");
     return r_a0;
@@ -99,11 +83,6 @@ static long u_recv(unsigned long ep, uint64_t *buf, unsigned long cap,
     return r_a0;
 }
 
-static long u_invoke(long op, long a1, long a2, long a3)
-{
-    return u_ecall4(V2_INVOKE, op, a1, a2, a3);
-}
-
 void mem_server_main(void)
 {
     u_puts("MEM-SRV\n");
@@ -116,31 +95,16 @@ void mem_server_main(void)
         unsigned long qb = 0;
         unsigned long ovf = 0;
         long n = u_recv(2, buf, 4, &snd, &qb, &ovf);
-        long req;
-        long rc = RESP_ERR;
+        long rc;
 
-        if (n < 1) {
-            uint64_t resp[1];
-            resp[0] = (uint64_t)RESP_ERR;
-            u_send(snd, resp, 1);
+        /* Nothing to answer (recv failed): no valid sender exists. */
+        if (n < 1)
             continue;
-        }
 
-        req = (long)buf[0];
-        if (req == (long)MSG_PING) {
-            /* Liveness probe (MSG_PING, services/ipc_protocol.h): reply one
-             * pong word so the boot prober can prove this service runs and
-             * serves IPC. Not a REQ_* frame op; no state is touched. */
-            rc = (long)MSG_PONG;
-        } else if (req == REQ_ALLOC) {
-            rc = u_invoke(V2_INV_PT_ALLOC, 0, 0, 0);
-        } else if (req == REQ_MAP) {
-            if (n >= 3)
-                rc = u_invoke(V2_INV_MAP, (long)buf[1], (long)buf[2], 0);
-        } else if (req == REQ_UNMAP) {
-            if (n >= 2)
-                rc = u_invoke(V2_INV_UNMAP, (long)buf[1], 0, 0);
-        }
+        /* Liveness probe (MSG_PING, services/ipc_protocol.h): reply one
+         * pong word so the boot prober can prove this service runs and
+         * serves IPC. Every other request is refused: see the header. */
+        rc = ((long)buf[0] == (long)MSG_PING) ? (long)MSG_PONG : RESP_ERR;
 
         {
             uint64_t resp[1];

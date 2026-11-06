@@ -192,10 +192,12 @@ char *strtok_r(char *s, const char *delim, char **save) {
     return s;
 }
 
+extern void **__ml_tls_ptr(void);
+
 char *strtok(char *s, const char *delim) {
-    /* Single-threaded libc: one global scan state (documented). */
-    static char *ml_tok_save = 0;
-    return strtok_r(s, delim, &ml_tok_save);
+    /* Per-thread scan state: the libc runs real threads, so a global save
+     * pointer let two strtok users corrupt each other's tokenisation. */
+    return strtok_r(s, delim, (char **)__ml_tls_ptr());
 }
 
 char *strchrnul(const char *s, int c) {
@@ -311,24 +313,9 @@ char *strsignal(int sig) {
         "Stopped (tty output)", "Urgent I/O", "CPU limit", "File size limit",
         "Virtual timer", "Profiling timer", "Window changed", "I/O possible",
         "Power failure", "Bad system call"};
-    static char ml_sigbuf[32];
     if (sig < 0 ||
-        sig >= (int)(sizeof(ml_signames) / sizeof(ml_signames[0]))) {
-        size_t i = 0;
-        const char *p = "Unknown signal ";
-        unsigned u = (unsigned)(sig < 0 ? -sig : sig);
-        char nb[12];
-        int ni = 0;
-        while (*p) ml_sigbuf[i++] = *p++;
-        if (sig < 0) ml_sigbuf[i++] = '-';
-        do {
-            nb[ni++] = (char)('0' + u % 10);
-            u /= 10;
-        } while (u > 0);
-        while (ni > 0) ml_sigbuf[i++] = nb[--ni];
-        ml_sigbuf[i] = '\0';
-        return ml_sigbuf;
-    }
+        sig >= (int)(sizeof(ml_signames) / sizeof(ml_signames[0])))
+        return (char *)"Unknown signal";
     return (char *)ml_signames[sig];
 }
 

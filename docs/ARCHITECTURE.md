@@ -375,7 +375,8 @@ own cap, root bit cleared on copy), `v2_grant` (cross-thread copy), `v2_map`
 (cap right + VPN → mapping; W+X together rejected, W^X enforced), `v2_unmap`,
 `v2_revoke`
 (destroy all non-root caps to an object system-wide + drop all its mappings).
-Root caps survive revocation (the allocator/mem_server retains them).
+Root caps survive revocation (the kernel frame allocator retains them;
+mem_server is a liveness service, not an allocator — S6).
 `Invoke` ops `V2_INV_MINT/GRANT/MAP/UNMAP/REVOKE/PT_ALLOC/WRITE/READ` drive
 real Sv39 leaf PTEs + `sfence.vma` (fail closed: no PTE change on model
 rejection); `V2_INV_ELF_MAP/SPAWN/FORK/EXEC` are the process ops

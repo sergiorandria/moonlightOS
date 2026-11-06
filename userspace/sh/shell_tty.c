@@ -332,8 +332,7 @@ static void shell_probe_services(void)
      * even a failed re-provision still answers this probe. Gating only the
      * first three used to leave "LIVE: tid=9 ok" timing-dependent: a late
      * pong arrived after the shell had moved on and was dropped. */
-    const uint32_t n_expected = n;
-    const uint32_t want = (1u << n_expected) - 1u;
+    const uint32_t want = (1u << n) - 1u;
     ipc_msg_header_t ping = {.msg_type = MSG_PING, .msg_id = 0};
     uint32_t seen = 0;
     uint32_t i;

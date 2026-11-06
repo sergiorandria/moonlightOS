@@ -105,6 +105,7 @@ static long host_nr(long nr)
     case LX_SYS_unlinkat: return 263;
     case LX_SYS_symlinkat: return 266;
     case LX_SYS_linkat: return 265;
+    case LX_SYS_renameat2: return 316;
     case LX_SYS_readlinkat: return 267;
     case LX_SYS_truncate: return 76;
     case LX_SYS_ftruncate: return 77;

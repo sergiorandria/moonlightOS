@@ -852,7 +852,6 @@ char *mktemp(char *t) {
 }
 
 char *realpath(const char *path, char *out) {
-    static char ml_rp_buf[256];
     char tmp[256];
     size_t i, start = 0, n;
     char *dst;
@@ -871,11 +870,24 @@ char *realpath(const char *path, char *out) {
     while (n > 0 && tmp[n - 1] == '/') tmp[--n] = '\0';
     for (i = 0; i < n; i++)
         if (tmp[i] == '/') start = i + 1;
-    dst = out ? out : ml_rp_buf;
+    /* POSIX 2008: a NULL output buffer is allocated and owned by the
+     * caller. A static buffer here was process-global state and raced
+     * across threads (N9). */
+    dst = out;
+    if (!dst) {
+        dst = malloc(n + 2);
+        if (!dst) {
+            errno = ENOMEM;
+            return 0;
+        }
+    }
     dst[0] = '/';
     memcpy(dst + 1, tmp + start, n - start + 1);
     /* Validate existence (realpath must fail ENOENT for missing). */
-    if (access(dst[1] ? dst + 1 : ".", F_OK) != 0) return 0;
+    if (access(dst[1] ? dst + 1 : ".", F_OK) != 0) {
+        if (!out) free(dst); /* never leak the caller-owned allocation */
+        return 0;
+    }
     return dst;
 }
 

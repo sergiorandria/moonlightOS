@@ -1,23 +1,23 @@
-/* tests/test_ipc_production.c — host unit test for the IPC production
- * policy modules and the unified kernel monitor.
+/* tests/test_ipc_production.c — host unit test for IPC liveness policy and
+ * the unified kernel monitor.
  *
  * These translation units are compiled into the S-mode kernel image
- * (kernel/ipc_flow_control.c, ipc_priority.c, ipc_deadlock.c,
- * kernel_monitor.c). This test pins their policy logic on the host — no
+ * (kernel/ipc_deadlock.c, kernel_monitor.c). The adaptive-flow-control and
+ * message-priority modules were removed: they were linked but never
+ * consulted on the SEND/RECV path, and the priority helper rewrote user
+ * payload words (K13). This test pins the live policy on the host — no
  * hardware, no SBI, no QEMU — so tools/verify.sh catches regressions
- * before the boot smoke. Mirrors seL4 src/object test discipline:
- * drive the state machine and assert the invariants directly.
+ * before the boot smoke.
  *
  * Build (verify.sh does this):
  *   gcc -Wall -Wextra -Werror -o /tmp/test_ipc_production \
- *       tests/test_ipc_production.c kernel/ipc_flow_control.c \
- *       kernel/ipc_priority.c kernel/ipc_deadlock.c kernel/kernel_monitor.c
+ *       tests/test_ipc_production.c kernel/ipc_deadlock.c \
+ *       kernel/kernel_monitor.c
  */
 #include <stdio.h>
 
-#include "../kernel/ipc_flow_control.h"
+#include "../kernel/ipc.h"
 #include "../kernel/ipc_deadlock.h"
-#include "../kernel/ipc_priority.h"
 #include "../kernel/kernel_monitor.h"
 
 /* Console sinks the report paths reference. Stubbed so the module objects
@@ -66,121 +66,6 @@ static void spy_reset(int drop_ret)
     spy_wake_calls = spy_wake_tid = spy_wake_status = 0;
 }
 
-static int test_flow_control(void)
-{
-    ipc_fc_stats_t stats;
-
-    ipc_flow_control_init(0); /* default policy */
-    CHECK(ipc_flow_control_get_threshold(0) == V2_FLOW_CONTROL_THRESHOLD);
-
-    /* Trigger/clear hysteresis around the threshold. */
-    CHECK(ipc_flow_control_should_trigger(0, V2_FLOW_CONTROL_THRESHOLD) == 1);
-    CHECK(ipc_flow_control_should_trigger(0, V2_FLOW_CONTROL_THRESHOLD - 1) == 0);
-    CHECK(ipc_flow_control_should_clear(0, (V2_FLOW_CONTROL_THRESHOLD * 3) / 4 - 1) == 1);
-    CHECK(ipc_flow_control_should_clear(0, (V2_FLOW_CONTROL_THRESHOLD * 3) / 4) == 0);
-
-    /* Out-of-range endpoints fail closed (never index the table). */
-    CHECK(ipc_flow_control_should_trigger(-1, 99) == 0);
-    CHECK(ipc_flow_control_should_trigger(V2_NEP, 99) == 0);
-    CHECK(ipc_flow_control_get_threshold(-1) == V2_FLOW_CONTROL_THRESHOLD);
-
-    /* Adaptive increase: sustained send pressure, no overflow -> +10%. */
-    ipc_flow_control_record_send(0);
-    ipc_flow_control_adapt(0);
-    CHECK(ipc_flow_control_get_threshold(0) == 17); /* 16 * 1100/1000 */
-
-    /* Adaptive decrease: an overflow pulls the threshold back down. */
-    ipc_flow_control_record_overflow(0);
-    ipc_flow_control_adapt(0);
-    CHECK(ipc_flow_control_get_threshold(0) == 15); /* 17 * 900/1000 */
-
-    /* Threshold stays inside [min,max] = [25%,75%] of V2_IPC_Q. */
-    for (int i = 0; i < 100; i++) { /* bound: 100 */
-        ipc_flow_control_record_send(0);
-        ipc_flow_control_adapt(0);
-    }
-    CHECK(ipc_flow_control_get_threshold(0) <= (V2_IPC_Q * 3) / 4);
-    for (int i = 0; i < 100; i++) { /* bound: 100 */
-        ipc_flow_control_record_overflow(0);
-        ipc_flow_control_adapt(0);
-    }
-    CHECK(ipc_flow_control_get_threshold(0) >= V2_IPC_Q / 4);
-
-    /* Backpressure set/clear is idempotent and observable. */
-    CHECK(ipc_flow_control_backpressure_active(0) == 0);
-    ipc_flow_control_set_backpressure(0, 1);
-    CHECK(ipc_flow_control_backpressure_active(0) == 1);
-    ipc_flow_control_set_backpressure(0, 1); /* idempotent */
-    CHECK(ipc_flow_control_backpressure_active(0) == 1);
-    ipc_flow_control_set_backpressure(0, 0);
-    CHECK(ipc_flow_control_backpressure_active(0) == 0);
-
-    /* Backpressure times out on the tick clock. */
-    ipc_flow_control_set_backpressure(0, 1);
-    for (int i = 0; i < 101; i++) /* bound: 101 */
-        ipc_flow_control_tick();
-    CHECK(ipc_flow_control_backpressure_active(0) == 0);
-
-    /* Stats snapshot mirrors state; NULL is tolerated. */
-    ipc_flow_control_get_stats(0, &stats);
-    CHECK(stats.current_threshold == ipc_flow_control_get_threshold(0));
-    ipc_flow_control_get_stats(0, 0); /* must not fault */
-    ipc_flow_control_get_stats(-1, &stats); /* invalid ep: no write */
-
-    return 0;
-}
-
-static int test_priority(void)
-{
-    v2_ep_t ep;
-    v2_slot_t out;
-    uint64_t w[V2_MSG_MAX];
-    ipc_priority_stats_t stats;
-
-    ipc_priority_init(0); /* default policy */
-
-    /* Priority metadata round-trips through the high bits of word[0]. */
-    w[0] = 0;
-    ipc_priority_set_meta(w, IPC_PRIORITY_CRITICAL);
-    CHECK(ipc_priority_get_meta(w) == IPC_PRIORITY_CRITICAL);
-    ipc_priority_set_meta(w, IPC_PRIORITY_LOW);
-    CHECK(ipc_priority_get_meta(w) == IPC_PRIORITY_LOW);
-    CHECK(ipc_priority_get_meta(0) == IPC_PRIORITY_NORMAL); /* NULL-safe */
-
-    /* Empty queue selects nothing. */
-    v2_ep_init(&ep);
-    CHECK(ipc_priority_select_next(&ep, &out) == -1);
-    CHECK(ipc_priority_select_next(0, &out) == -1);
-
-    /* Critical is chosen ahead of low regardless of arrival order. */
-    w[0] = 0;
-    ipc_priority_set_meta(w, IPC_PRIORITY_LOW);
-    CHECK(v2_q_send(&ep, 0, w, 1) == V2_OK);
-    w[0] = 0;
-    ipc_priority_set_meta(w, IPC_PRIORITY_CRITICAL);
-    CHECK(v2_q_send(&ep, 1, w, 1) == V2_OK);
-    CHECK(ipc_priority_select_next(&ep, &out) == 0);
-    CHECK(out.sender == 1);
-    CHECK(ipc_priority_get_meta(out.words) == IPC_PRIORITY_CRITICAL);
-
-    /* Per-priority cap (default CRITICAL = 2) is enforced. */
-    v2_ep_init(&ep);
-    for (int i = 0; i < 2; i++) { /* bound: 2 (critical cap) */
-        w[0] = 0;
-        ipc_priority_set_meta(w, IPC_PRIORITY_CRITICAL);
-        CHECK(v2_q_send(&ep, 0, w, 1) == V2_OK);
-    }
-    CHECK(ipc_priority_queue_full(&ep, IPC_PRIORITY_CRITICAL) == 1);
-    CHECK(ipc_priority_queue_full(&ep, IPC_PRIORITY_NORMAL) == 0);
-    CHECK(ipc_priority_queue_full(0, IPC_PRIORITY_CRITICAL) == 1); /* NULL-safe */
-
-    /* Selection is counted in the stats snapshot. */
-    ipc_priority_get_stats(&stats);
-    CHECK(stats.delivered[IPC_PRIORITY_CRITICAL] >= 1);
-    ipc_priority_get_stats(0); /* NULL-safe */
-
-    return 0;
-}
 static int test_deadlock(void)
 {
     int cycle[IPC_DEADLOCK_MAX_THREADS];
@@ -343,8 +228,6 @@ static int test_kernel_monitor(void)
 
 int main(void)
 {
-    CHECK(test_flow_control() == 0);
-    CHECK(test_priority() == 0);
     CHECK(test_deadlock() == 0);
     CHECK(test_kernel_monitor() == 0);
     printf("test_ipc_production: ALL PASS\n");

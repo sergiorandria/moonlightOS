@@ -369,6 +369,8 @@ int net_stack_udp_send(uint32_t dst_ip, uint16_t dst_port, uint16_t src_port,
     for (i = 0; i < (unsigned)len; i++)
         frame_out[42 + i] = payload[i]; /* Payload starts at offset 42 */
     ck = net_udp_checksum(sip, dst_ip, frame_out + ETH_HDR_LEN + IP_MIN, ulen);
+    if (ck == 0)
+        ck = 0xFFFFu; /* RFC 768: on-wire zero means "no checksum" */
     frame_out[40] = (uint8_t)(ck >> 8);
     frame_out[41] = (uint8_t)(ck & 0xFFu);
     *frame_len = total;
@@ -419,7 +421,12 @@ int net_stack_rx(const uint8_t *f, unsigned long len)
         return NET_CLASS_DROP;
     sip = stack_ip_at(f, ETH_HDR_LEN + 12);
     dip = stack_ip_at(f, ETH_HDR_LEN + 16);
-    if (net_udp_checksum(sip, dip, f + off, ulen) != 0)
+    /* RFC 768: a zero checksum means the sender did not compute one, and
+     * an IPv4 receiver must accept it. Verifying the all-zero field would
+     * otherwise mix the pseudo-header into a non-zero result and drop
+     * valid datagrams. */
+    if ((f[off + 6] != 0 || f[off + 7] != 0) &&
+        net_udp_checksum(sip, dip, f + off, ulen) != 0)
         return NET_CLASS_DROP;
     plen = (unsigned long)ulen - (unsigned long)UDP_HDR_LEN;
     if (plen > (unsigned long)NET_UDP_MAX_PAYLOAD)

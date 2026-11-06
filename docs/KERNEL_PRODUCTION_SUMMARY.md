@@ -40,15 +40,16 @@ This document summarizes the production-ready enhancements for the MoonlightOS k
 - `tests/bench_ipc_production.c` - Performance benchmarks
 - `kernel/ipc_deadlock.h/.c` - Deadlock detection
 - `kernel/ipc_monitor.h/.c` - Monitoring and observability
-- `kernel/ipc_flow_control.h/.c` - Adaptive flow control
-- `kernel/ipc_priority.h/.c` - Message prioritization
+- ~~`kernel/ipc_flow_control.h/.c`~~ - removed 2026-11-05 (K13)
+- ~~`kernel/ipc_priority.h/.c`~~ - removed 2026-11-05 (K13)
 - `userspace/lib/ipc_recovery.h/.c` - Error handling and recovery
 - `docs/IPC_LARGE_MESSAGES_DESIGN.md` - Large message design
 - `tests/fuzz_ipc_syscalls.c` - Fuzzing and adversarial testing
 - `docs/IPC_PRODUCTION_GUIDE.md` - Production guide
 - `docs/IPC_PRODUCTION_READINESS.md` - Readiness summary
 
-**Status:** 100% complete, production-ready
+**Status:** production modules shipped for monitoring + deadlock recovery;
+flow-control/priority modules deleted rather than left inert (K13).
 
 ### 2. Unified Kernel Monitoring Infrastructure ✅
 

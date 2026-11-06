@@ -7,7 +7,6 @@
 #include "caps.h"
 #include "ipc.h"
 #include "ipc_deadlock.h"
-#include "ipc_flow_control.h"
 #include "kernel_monitor.h"
 #include "kinternal.h"
 #include "platform.h"
@@ -142,7 +141,8 @@ static int halt_has_irq_waiter(void)
 
 __attribute__((noreturn)) void halt_no_runnable(void)
 {
-    /* TEMP-DIAG (input-death hunt): report interrupt-mask state at halt.
+    /* Deadlock diagnostic: report interrupt-mask and per-thread state at a
+     * genuine halt (no interrupt-waiting thread, so no progress is possible).
      * sie should read 0x220 minus STIE (timer parked); SEIE must stay set
      * or no external IRQ can ever wake us again. */
     uint64_t sie_v = 0, sip_v = 0, sst_v = 0, sepc_v = 0, stvec_v = 0, satp_v = 0;
@@ -293,7 +293,6 @@ void sched_tick(void)
      * cycle does not require the all-blocked halt path to be noticed. */
     if (ipc_deadlock_check_cycle())
         (void)ipc_deadlock_break(&deadlock_ops);
-    ipc_flow_control_tick(); /* adaptive threshold / backpressure timeout */
     /* Never preempt the kernel's own S-mode context. kboot() enables SIE
      * before it finishes spawning the services, so a timer tick there used to
      * switch to an already-runnable U thread and never come back: enter_thread

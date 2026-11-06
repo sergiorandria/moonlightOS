@@ -1506,52 +1506,15 @@ void setbuf(FILE *f, char *buf) {
 }
 
 int rename(const char *oldp, const char *newp) {
-    /* No kernel rename (flat VFS, §7): copy + unlink. Succeeds fully
-     * or leaves the source untouched (destination may be partial on
-     * ENOSPC/IO error, reported like a short write). */
-    int sfd = -1, dfd = -1, rc = -1;
-    char io[1024];
-    ssize_t r;
-    struct stat st;
+    /* N7: one atomic renameat2. The old copy-to-destination-then-unlink
+     * implementation truncated the destination before the copy completed,
+     * so a failure left a partial file and readers could observe it. */
     if (!oldp || !newp) {
         errno = EINVAL;
         return -1;
     }
-    if (strcmp(oldp, newp) == 0) return 0;
-    sfd = open(oldp, O_RDONLY);
-    if (sfd < 0) return -1;
-    if (fstat(sfd, &st) != 0) goto out;
-    if ((st.st_mode & S_IFMT) != S_IFREG) {
-        errno = EINVAL;
-        goto out;
-    }
-    dfd = open(newp, O_CREAT | O_TRUNC | O_WRONLY, 0666);
-    if (dfd < 0) goto out;
-    for (;;) {
-        r = read(sfd, io, sizeof(io));
-        if (r < 0) goto out;
-        if (r == 0) break;
-        {
-            ssize_t w = 0;
-            while (w < r) {
-                ssize_t k = write(dfd, io + w, (size_t)(r - w));
-                if (k <= 0) {
-                    if (k < 0) goto out;
-                    break;
-                }
-                w += k;
-            }
-        }
-    }
-    if (unlink(oldp) != 0) goto out;
-    rc = 0;
-out: {
-    int e = errno;
-    if (sfd >= 0) close(sfd);
-    if (dfd >= 0) close(dfd);
-    if (rc != 0) errno = e;
-    return rc;
-}
+    return (int)__ml_ret(__ML_SYS6(LX_SYS_renameat2, LX_AT_FDCWD, oldp,
+                                  LX_AT_FDCWD, newp, 0, 0));
 }
 
 int fclose(FILE *f) {

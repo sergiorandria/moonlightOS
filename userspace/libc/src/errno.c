@@ -20,6 +20,7 @@
 typedef struct {
     int tid;
     int value;
+    void *tls; /* one private pointer per thread (strtok scan state) */
 } ml_errno_slot_t;
 
 static ml_errno_slot_t ml_errno_tab[ML_ERRNO_SLOTS];
@@ -52,12 +53,17 @@ static int ml_errno_claim(void) {
         found = (empty >= 0) ? empty : 0;
         ml_errno_tab[found].tid = tid;
         ml_errno_tab[found].value = 0; /* thread starts at errno 0 */
+        ml_errno_tab[found].tls = 0;
     }
     ml_errno_give();
     return found;
 }
 
 int *__errno_location(void) { return &ml_errno_tab[ml_errno_claim()].value; }
+
+/* One per-thread pointer cell, keyed by the same slot as errno. Used by
+ * legacy APIs whose C signature forces static state (strtok). */
+void **__ml_tls_ptr(void) { return &ml_errno_tab[ml_errno_claim()].tls; }
 
 /* Thread-exit hook (pthread.c): release this tid's cell. */
 void __ml_errno_forget(void) {
@@ -68,6 +74,7 @@ void __ml_errno_forget(void) {
         if (ml_errno_tab[i].tid == tid) {
             ml_errno_tab[i].tid = 0;
             ml_errno_tab[i].value = 0;
+            ml_errno_tab[i].tls = 0;
             break;
         }
     }

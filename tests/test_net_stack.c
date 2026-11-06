@@ -371,7 +371,8 @@ int main(void)
         net_arp_init();
         CHECK(net_arp_need_reply(&rip, rmac) == 0);
         CHECK(net_arp_lookup(NET_IP_GW, mac) == 0);
-        CHECK(memcmp(mac, NET_MAC_SELF, 6) == 0);
+        CHECK(memcmp(mac, NET_MAC_GW, 6) == 0);
+        CHECK(memcmp(NET_MAC_GW, NET_MAC_SELF, 6) != 0);
         CHECK(net_arp_lookup(0x0A000263u, mac) < 0);
         CHECK(net_arp_lookup(NET_IP_GW, NULL) < 0);
         /* Learn from a reply, then lookup hits. */
@@ -459,7 +460,7 @@ int main(void)
     /* ---- Task 3: UDP send builder + RX queue + dispatch ---- */
     {
         static const uint8_t hello[13] = {0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x2C, 0x20, 0x77, 0x6F, 0x72, 0x6C, 0x64, 0x21};
-        static const uint8_t expect[55] = {0x52, 0x54, 0x00, 0x12, 0x34, 0x56, 0x52, 0x54, 0x00, 0x12, 0x34,
+        static const uint8_t expect[55] = {0x52, 0x55, 0x0a, 0x00, 0x02, 0x02, 0x52, 0x54, 0x00, 0x12, 0x34,
                                            0x56, 0x08, 0x00, 0x45, 0x00, 0x00, 0x29, 0x12, 0x34, 0x40, 0x00,
                                            0x40, 0x11, 0x10, 0x80, 0x0A, 0x00, 0x02, 0x0F, 0x0A, 0x00, 0x02,
                                            0x02, 0xC0, 0x00, 0x00, 0x35, 0x00, 0x15, 0xE6, 0x31, 0x48, 0x65,
@@ -507,6 +508,19 @@ int main(void)
             bad[sizeof(bad) - 1] ^= 0xFFu;
             CHECK(net_stack_rx(bad, sizeof(bad)) == NET_CLASS_DROP);
             CHECK(net_udp_recv(buf, sizeof(buf), &sip, &sport, &trunc) == -(NET_ERR_EMPTY));
+        }
+        {
+            /* RFC 768: a zero UDP checksum means "not computed" and must
+             * be accepted on IPv4 receive. */
+            uint8_t nock[55];
+            memcpy(nock, expect, sizeof(nock));
+            nock[40] = 0;
+            nock[41] = 0;
+            CHECK(net_stack_rx(nock, sizeof(nock)) == NET_CLASS_UDP);
+            trunc = -1;
+            n = net_udp_recv(buf, sizeof(buf), &sip, &sport, &trunc);
+            CHECK(n == 13);
+            CHECK(memcmp(buf, hello, sizeof(hello)) == 0);
         }
         CHECK(net_stack_rx(expect, sizeof(expect)) == NET_CLASS_UDP);
         trunc = -1;

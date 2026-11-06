@@ -142,8 +142,13 @@ int main(void) {
         CHECK(memcmp(buf, "linux", 5) == 0, "tail bytes");
         CHECK(fclose(f) == 0, "fclose r");
         CHECK(access("demo.txt", 0) == 0, "access F_OK");
-        CHECK(unlink("demo.txt") == 0, "unlink");
-        CHECK(access("demo.txt", 0) != 0, "gone");
+        /* N7: rename is one atomic renameat2, not copy-then-truncate. */
+        CHECK(rename("demo.txt", "demo-renamed.txt") == 0, "rename");
+        CHECK(access("demo.txt", 0) != 0, "rename source gone");
+        CHECK(stat("demo-renamed.txt", &st) == 0 && st.st_size == 11,
+              "rename dest intact");
+        CHECK(unlink("demo-renamed.txt") == 0, "unlink");
+        CHECK(access("demo-renamed.txt", 0) != 0, "gone");
         printf("[LINUX-DEMO] files ok\n");
     }
 

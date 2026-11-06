@@ -276,11 +276,10 @@ run_test test_spawn_reuse bash -c "gcc -O2 $SHIPINC -o /tmp/test_spawn_reuse tes
 run_test test_fork_resume bash -c "gcc -O2 $SHIPINC -o /tmp/test_fork_resume tests/test_fork_resume.c 2>&1 && /tmp/test_fork_resume"
 run_test test_tcp bash -c "gcc -O2 $SHIPINC -o /tmp/test_tcp tests/test_tcp.c 2>&1 && /tmp/test_tcp"
 run_test test_ipc_integration bash -c "gcc -O2 $SHIPINC -o /tmp/test_ipc_integration tests/test_ipc_integration.c 2>&1 && /tmp/test_ipc_integration"
-# IPC production policy modules are compiled into the S-mode image
-# (kernel/ipc_flow_control.c, ipc_priority.c, ipc_deadlock.c, kernel_monitor.c).
-# This host test pins their state-machine invariants; docs/IPC_PRODUCTION_MODULES.md
-# already describes it as gated, so gate it rather than let it rot ungated.
-run_test test_ipc_production bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_ipc_production tests/test_ipc_production.c kernel/ipc_flow_control.c kernel/ipc_priority.c kernel/ipc_deadlock.c kernel/kernel_monitor.c 2>&1 && /tmp/test_ipc_production"
+# Live IPC policy (deadlock) + kernel monitor are compiled into the S-mode
+# image. The inert flow-control/priority modules were removed (K13), so the
+# host test links only the modules the kernel actually ships.
+run_test test_ipc_production bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_ipc_production tests/test_ipc_production.c kernel/ipc_deadlock.c kernel/kernel_monitor.c 2>&1 && /tmp/test_ipc_production"
 # Deterministic (fixed-seed) adversarial pass over the inline v2 queue code in
 # kernel/ipc.h used by syscall_ipc.c/syscall_asend.c.
 run_test fuzz_ipc_syscalls bash -c "gcc -Wall -Wextra -Werror -O2 -o /tmp/fuzz_ipc_syscalls tests/fuzz_ipc_syscalls.c 2>&1 && /tmp/fuzz_ipc_syscalls"
@@ -458,7 +457,7 @@ run_test test_moonsh_busybox_san bash -c "gcc ${SAN_FLAGS[*]} -no-pie -o /tmp/te
 run_test test_shell_feed_san bash -c "gcc ${SAN_FLAGS[*]} -no-pie -o /tmp/test_shell_feed_san tests/test_shell_feed.c 2>&1 && /tmp/test_shell_feed_san"
 run_test test_shell_readline_san bash -c "gcc ${SAN_FLAGS[*]} -I userspace/include -o /tmp/test_shell_readline_san tests/test_shell_readline.c 2>&1 && /tmp/test_shell_readline_san"
 run_test test_shell_power_san bash -c "gcc ${SAN_FLAGS[*]} -no-pie -o /tmp/test_shell_power_san tests/test_shell_power.c 2>&1 && /tmp/test_shell_power_san"
-run_test test_ipc_production_san bash -c "gcc ${SAN_FLAGS[*]} -o /tmp/test_ipc_production_san tests/test_ipc_production.c kernel/ipc_flow_control.c kernel/ipc_priority.c kernel/ipc_deadlock.c kernel/kernel_monitor.c 2>&1 && /tmp/test_ipc_production_san"
+run_test test_ipc_production_san bash -c "gcc ${SAN_FLAGS[*]} -o /tmp/test_ipc_production_san tests/test_ipc_production.c kernel/ipc_deadlock.c kernel/kernel_monitor.c 2>&1 && /tmp/test_ipc_production_san"
 run_test test_service_bounds_san bash -c "gcc ${SAN_FLAGS[*]} -I userspace/include -I userspace/console -I userspace/tty -I userspace/abi -o /tmp/test_service_bounds_san tests/test_service_bounds.c userspace/console/console.c userspace/tty/tty.c 2>&1 && ASAN_OPTIONS=detect_leaks=0 /tmp/test_service_bounds_san"
 run_test fuzz_ipc_syscalls_san bash -c "gcc ${SAN_FLAGS[*]} -O2 -o /tmp/fuzz_ipc_syscalls_san tests/fuzz_ipc_syscalls.c 2>&1 && /tmp/fuzz_ipc_syscalls_san"
 # §1i — clang static analysis (plan 5.2). Analyzes every SRC_C TU with the
