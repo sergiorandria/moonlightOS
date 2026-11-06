@@ -52,6 +52,25 @@ uint64_t pte_leaf(uint64_t paddr, uint64_t flags)
     return ((paddr >> 12) << 10) | flags | PTE_V;
 }
 
+/* K9: drop the kernel-image leaf for the trap-stack guard page so an
+ * S-mode stack overflow faults instead of writing over the next .bss
+ * object. The linker reserves the hole; a layout drift is reported rather
+ * than clearing an arbitrary entry. Runs pre-MMU, before satp is armed. */
+static void trap_guard_unmap(void)
+{
+    extern char _kbase[], _trap_guard[];
+    uintptr_t guard = (uintptr_t)_trap_guard;
+    uintptr_t kbase = (uintptr_t)_kbase;
+    if ((guard & 0xFFFUL) == 0 && guard >= kbase &&
+        (guard - kbase) < (uintptr_t)(512 * 4096))
+    {
+        l0_k[(guard - kbase) >> 12] = 0;
+        kputs("K9: trap guard unmapped\n");
+    }
+    else
+        kputs("K9: trap guard layout BAD\n");
+}
+
 uint64_t pte_table(uint64_t *tab)
 {
     return (((uint64_t)tab >> 12) << 10) | PTE_V;
@@ -70,6 +89,7 @@ void pagetable_init(void)
             f = PTE_R | PTE_X | PTE_A;
         l0_k[i] = pte_leaf(pa, f);
     }
+    trap_guard_unmap();
     for (int i = 0; i < 512; i++) /* bound: 512 */
         l0_frames[i] = pte_leaf(V2_FRAME_PHYS_BASE + (uintptr_t)i * 4096, PTE_R | PTE_W | PTE_A | PTE_D);
     l1_m[128] = pte_leaf(0x10000000UL, PTE_R | PTE_W | PTE_A | PTE_D);

@@ -71,7 +71,9 @@ uctx_t halt_ctx;
 
 uint8_t kstack[16384] __attribute__((aligned(16)));
 uint8_t *kstack_top = kstack + sizeof(kstack);
-uint8_t trap_stack[4096] __attribute__((aligned(16)));
+/* K9: page-aligned and preceded by a linker-reserved guard page
+ * (linker.ld _trap_guard); pagetable_init leaves the guard unmapped. */
+uint8_t trap_stack[4096] __attribute__((section(".trap_stack"), aligned(4096)));
 
 uint64_t u_sp[NTHREADS]; /* stashed pre-MMU: S must not read U pages */
 

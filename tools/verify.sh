@@ -719,6 +719,8 @@ PYEOF
     # Every other marker below is a whole line (verified against the kernel
     # kputs/u_puts emitters), so -x is exact and cannot match a substring.
     grep -qF "satp Sv39 on" <<<"$V2LOG" && echo "v2 smoke: satp on" || { echo "v2 smoke: FAIL (no satp)"; QEMU_FAIL=1; }
+    # K9: the trap-stack guard page must be unmapped, not silently adjacent.
+    grep -qxF "K9: trap guard unmapped" <<<"$V2LOG" && echo "v2 smoke: K9 trap guard" || { echo "v2 smoke: FAIL (trap guard missing/BAD)"; QEMU_FAIL=1; }
     grep -qF "entering U-mode" <<<"$V2LOG" && echo "v2 smoke: U-mode entry" || { echo "v2 smoke: FAIL (no U entry)"; QEMU_FAIL=1; }
     grep -qxF "INPUT: kbd found" <<<"$V2LOG" && echo "v2 smoke: input kbd" || { echo "v2 smoke: FAIL (no input kbd)"; QEMU_FAIL=1; }
     grep -qxF "INPUT: mouse found" <<<"$V2LOG" && echo "v2 smoke: input mouse" || { echo "v2 smoke: FAIL (no input mouse)"; QEMU_FAIL=1; }

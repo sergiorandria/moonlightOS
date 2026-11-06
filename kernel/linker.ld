@@ -13,8 +13,17 @@ SECTIONS {
     .data : { *(.data*) }
     _bss = .;
     .bss : { *(.bss*) *(COMMON) }
+    /* K9: one reserved page below the S-mode trap stack. pagetable_init
+     * clears its kernel-image leaf, so a downward overflow faults instead
+     * of silently corrupting adjacent .bss. The page stays inside the
+     * 2 MB kernel window (KBASE..UBASE_TEXT). */
+    . = ALIGN(4096);
+    _trap_guard = .;
+    . += 4096;
+    .trap_stack (NOLOAD) : { *(.trap_stack) }
     . = ALIGN(4096);
     _bss_end = .;
+    _kbase = KBASE;
     PROVIDE(__global_pointer$ = KBASE + 0x800);
     /* U-mode image: separate sections so page tables can split perms. */
     . = UBASE_TEXT;

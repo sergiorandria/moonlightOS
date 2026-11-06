@@ -17,7 +17,7 @@ are referenced by that plan.
 > exits non-zero on any host-test, build or QEMU-marker failure (R0.1–R0.7), and
 > the Phase 1 isolation/reclaim work is implemented with pins (R1.1–R1.9). The
 > kernel/device Critical/High findings K1–K8 and D1/D3 are closed; the remaining
-> open findings are K9, D5–D6, S9, V5, V7, and the
+> open findings are D5–D6, S9, V5, V7, and the
 > R4.4/R4.5/R5.1/R5.3/R5.4 process items.
 >
 > **Status update (2026-11-05).** K13, S6, N7 and N9 are closed. The inert
@@ -29,6 +29,14 @@ are referenced by that plan.
 > the ARP gateway has its own MAC, and RFC 768 zero-checksum datagrams are
 > accepted. Pins: `test_ipc_production`, `test_net_stack`,
 > `test_libc`, `host-x86_64-demo`.
+>
+> **Status update (2026-11-06).** K9 is closed: the S-mode trap stack is
+> page-aligned in its own `NOLOAD` section, and the page immediately below
+> it is reserved by the linker and left unmapped in `l0_k`, so an overflow
+> faults instead of corrupting adjacent `.bss`. The QEMU gate asserts
+> `K9: trap guard unmapped`. The `.trap_stack` output section is `NOLOAD`
+> specifically to keep the ELF at 360 KB (a PROGBITS section after the
+> NOBITS `.bss` padded the file to 688 KB).
 >
 > **Status update (2026-11-04).** R4.2 is closed: `ps`, `mem`, `ipc` and
 > `dmesg` no longer print fabricated tables. The kernel exposes one
@@ -107,7 +115,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 | K6 | **High** | **FIXED 2026-10-27 (R1.5).** Fatal faults only parked the offender, leaking its frames/caps until slot reuse. The fault path now calls `v2_tid_reclaim()` (the same teardown QDESTROY uses), leaving the slot `T_DEAD`/reusable; `sys_park(1)` also exits to `T_DEAD`, and SPAWN/FORK reuse reclaim the previous life. Pin: `test_qube_destroy_auth` drives reclaim directly (frames + caps + routes + PLIC). | `kernel/syscall.c`, `kernel/syscall_qube.c`, `kernel/syscall_ipc.c`; `tests/test_qube_destroy_auth.c` |
 | K7 | **High** | **FIXED 2026-10-27 (R1.6).** SPAWN's reuse snapshot read only `caps.vm`, then wiped `caps.caps`, so a cap-only frame leaked. Both SPAWN and FORK now snapshot mappings and non-root caps, and teardown shared frames only on the dying slot's side. Pin: `test_spawn_reuse` (cap-only frame reclaimed; root cap not). | `kernel/syscall_proc.c`; `tests/test_spawn_reuse.c` |
 | K8 | **High** | **FIXED 2026-10-27 (R2.5).** Deadlock detection was linked but inert: `ipc_deadlock_check()` had no caller and `halt_no_runnable` parked forever. The scheduler now runs a cycle-only scan from `sched_tick` and, on the all-blocked halt path, breaks a detected cycle before parking: the first blocked sender whose newest queued message can be withdrawn is released with `V2_ERR_DEADLOCK` (the message is removed with `v2_q_drop_last`, so the peer queue stays consistent), its wait edge ends, and the cycle state clears. Thread teardown also drops its wait edges, and boot initializes the graph. Pin: `test_ipc_production` spies on the resolver (exactly one wake, right endpoint/sender, fallback to the next member, no effects without a cycle) and pins that the cycle-only check ignores a long acyclic wait; an inert breaker fails the test. | `kernel/ipc_deadlock.c/.h`, `kernel/ipc.h`, `kernel/sched.c`, `kernel/syscall_qube.c`, `kernel/kboot.c`; `tests/test_ipc_production.c` |
-| K9 | **Med** | 4 KB `trap_stack` with no guard page carries the whole syscall/spawn path. | `kernel/sched.c:49` |
+| K9 | **Med** | **FIXED 2026-11-06.** The 4 KB `trap_stack` is page-aligned in its own `NOLOAD` section (sched.c), and the linker reserves `_trap_guard`, one page directly below it. `pagetable_init()` clears that page's kernel-image leaf before arming `satp`, so a downward overflow takes a fault instead of silently overwriting `.bss`; a layout drift prints `K9: trap guard layout BAD` instead of clearing an arbitrary entry. Pin: the QEMU gate requires `K9: trap guard unmapped`. | `kernel/linker.ld`, `kernel/sched.c`, `kernel/vm.c`; `tools/verify.sh` |
 | K10 | **Med** | **FIXED 2026-10-27.** `V2_INV_ELF_MAP` narrowed the entry point through `(int)`, sign-extending VAs ≥ `0x80000000`; it now returns the `uint64_t` entry unchanged. Pin: `test_spawn_reuse` asks for `0x80800010`; the cast fails the assertion. | `kernel/syscall_proc.c`; `tests/test_spawn_reuse.c` |
 | K11 | **Med** | **FIXED 2026-10-27.** Monitoring accepted subsystem ids up to the 16-entry capacity while only the 10 enum ids exist, and the report indexed a 10-name table with 10..15. Every entry point now validates against `KERNEL_SUBSYS_MAX`, the report loop is enum-bounded, and a static assert ties the name table to it. Pin: `test_ipc_production` records id 10, asserts it is not counted, and prints; the old code is an ASan stack-buffer-overflow. | `kernel/kernel_monitor.c`; `tests/test_ipc_production.c` |
 | K12 | **Med** | **FIXED 2026-10-27.** `v2_real_write/read` had no `len` bound despite a comment asserting `len <= V2_WORD_BYTES`, so an overlong length walked past the 4 KB frame. Both directions now go through `v2_frame_copy_bytes()`, which refuses more than one frame (and a null pointer). Pin: `test_frame_copy` exercises the bound, the exact-frame limit and null pointers; an unguarded loop copies past the buffer. | `kernel/frame_copy.h`, `kernel/vm.c`; `tests/test_frame_copy.c` |
@@ -239,6 +247,6 @@ no longer the state:
 - §1h runs ASan/UBSan pins for the hardening suites and §1i runs `clang --analyze` over
   every kernel `SRC_C` TU.
 - What the gate still does **not** prove: refinement from the Isabelle model (V5), the
-  unshipped services (S9), the remaining Med items (K9 trap-stack guard,
-  D5–D6 device policy/MMIO narrowing), the model-refinement/ABI work
-  (V5/V7), and reproducible userspace ELFs across toolchains (R5.4).
+  unshipped services (S9), the remaining Med items (D5–D6 device
+  policy/MMIO narrowing), the model-refinement/ABI work (V5/V7), and
+  reproducible userspace ELFs across toolchains (R5.4).
