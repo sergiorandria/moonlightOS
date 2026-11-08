@@ -28,7 +28,6 @@
 #define V2_SEND 3
 #define V2_RECV 4
 #define V2_NOTIFY 5
-#define V2_WAIT 6
 #define V2_INVOKE 7
 
 /* Liveness probe (mirrors services/ipc_protocol.h: the kernel cannot include
@@ -36,12 +35,6 @@
 #define MSG_PING 0xF002
 #define MSG_PONG 0xF003
 #define RESP_ERR -1
-
-/* S4a GUI color constants (XRGB 32-bit format) */
-#define COLOR_BLACK 0x00000000UL
-#define COLOR_RED 0x00FF0000UL
-#define COLOR_GREEN 0x0000FF00UL
-#define COLOR_BLUE 0x000000FFUL
 
 /* V2_INVOKE sub-operations (must match kernel kboot.c) */
 #define V2_INV_PT_ALLOC 6
@@ -117,11 +110,6 @@ static long unotify(unsigned long t, unsigned long bits)
     return u_ecall3(V2_NOTIFY, (long)t, (long)bits, 0);
 }
 
-static long uwait(void)
-{
-    return u_ecall3(V2_WAIT, 0, 0, 0);
-}
-
 /* Single invoke path: all four args forwarded (a3 reaches the kernel;
  * MINT/GRANT/ELF_CHECK-style dst args are no longer dropped). */
 static long u_invoke(long op, long a1, long a2, long a3)
@@ -150,151 +138,63 @@ __attribute__((section(".utext"), noinline)) static void uputdec(long v)
     uputc((char)('0' + (v % 10)));
 }
 
-/* Thread A: ping -> recv pong -> wait notify -> park. */
+/* S4d display RPC: one SEND to the display server (tid 10) and one reply
+ * RECV on EP0. The server answers R_OK=0 to every accepted call; anything
+ * else parks the caller marker-free. */
+__attribute__((section(".utext"), noinline)) static void gui_call(uint64_t *m, unsigned long n)
+{
+    uint64_t rep[4];
+    unsigned long s = 0, q = 0, o = 0;
+    if (usend(10, m, n) != 0)
+        upark();
+    if (urecv(0, rep, 4, &s, &q, &o) < 1 || rep[0] != 0)
+        upark();
+}
+
+/* Thread A: compositor client demo. This is the only in-kernel U-mode
+ * client: it creates two overlapping windows in the display server, paints
+ * their client areas and text, then asks for a compose. Every call is
+ * SEND EP10 + reply RECV EP0, so the thread blocks on the gui service
+ * instead of spinning, and any denial parks marker-free (the server prints
+ * "GUI: composed ok" only after accepting the whole chain). */
 __attribute__((section(".utext"), noinline)) void user_a_main(void)
 {
-    uint64_t ping[2];
-    uint64_t out[4];
-    unsigned long snd;
-    unsigned long qb;
-    unsigned long ovf;
-    long n;
-    long bits;
-    ping[0] = 'p';
-    ping[1] = 'n';
-    uputc('A');
-    uputc('\n');
-    usend(1, ping, 2);
-    n = urecv(0, out, 4, &snd, &qb, &ovf);
-    uputc('A');
-    uputc((char)('0' + snd)); /* kernel-stamped sender: must be 1 */
-    uputc((char)('0' + ovf)); /* must be 0: pong fits */
-    uputs_n(out, n);
-    bits = uwait(); /* takes B's earlier notify */
-    uputc('W');
-    uputc((char)('0' + bits)); /* must be 1 */
-    uputc('\n');
-    /* Live qrexec legs (deferred-A): wait for the admin handshake
-     * (ADMIN_LIVE_BIT 2), then drive ask + deny over EP3 as
-     * SEND + RECV call/response pairs. */
-    bits = uwait();
-    if (bits != 2)
-        upark();
-    {
-        uint64_t call[4];
-        uint64_t rep[4];
-        unsigned long s = 0, q = 0, o = 0;
-        long n;
-        call[0] = 1; /* T_CALL */
-        call[1] = 1; /* keys.sign */
-        call[2] = 0;
-        call[3] = 0;
-        if (usend(3, call, 4) != 0)
-            upark();
-        n = urecv(0, rep, 4, &s, &q, &o);
-        if (n < 1 || rep[0] != 1) /* R_PENDING: ask enqueued */
-            upark();
-        call[1] = 2; /* clipboard */
-        if (usend(3, call, 4) != 0)
-            upark();
-        n = urecv(0, rep, 4, &s, &q, &o);
-        if (n < 1 || rep[0] != (uint64_t)-1) /* R_DENY: denied */
-            upark();
-    }
-    /* S4a display legs: clear + 3 bars through the gui server.
-     * Words pack lanes (xy = x<<16|y, wh = w<<16|h); GUI_WIDTH×GUI_HEIGHT
-     * needs <=10 bits per lane. Color is 32-bit XRGB in the low 32 bits of
-     * word 3 (the server casts buf[3] to uint32_t). Legs: clear below
-     * chrome (0,20)+800x580; chrome strip is server-painted + 3 full-width
-     * 100px bars (red y=100, green y=250,
-     * blue y=400). Geometry is server-validated (rect_fill_ok over the
-     * GUI_WIDTH-wide stride paint walk: idx = (y+row)*GUI_WIDTH+(x+col),
-     * byte offset idx*4). Each leg: SEND EP10 (expect 0) + RECV EP0
-     * (expect [R_OK=0]); any deviation parks marker-free (no
-     * GUI: fill ok ever prints). */
-    {
-        uint64_t fill[4];
-        uint64_t rep[4];
-        unsigned long s = 0, q = 0, o = 0;
-        long n;
-        /* Clear below chrome (0,20)+800x580; chrome strip is server-painted */
-        fill[0] = 6;
-        fill[1] = (0UL << 16) | 20UL;
-        fill[2] = (800UL << 16) | 580UL;
-        fill[3] = COLOR_BLACK;
-        if (usend(10, fill, 4) != 0)
-            upark();
-        n = urecv(0, rep, 4, &s, &q, &o);
-        if (n < 1 || rep[0] != 0)
-            upark();
-        /* Red bar at y=100, height 100 */
-        fill[0] = 6;
-        fill[1] = (0UL << 16) | 100UL;
-        fill[2] = (800UL << 16) | 100UL;
-        fill[3] = COLOR_RED;
-        if (usend(10, fill, 4) != 0)
-            upark();
-        n = urecv(0, rep, 4, &s, &q, &o);
-        if (n < 1 || rep[0] != 0)
-            upark();
-        /* Green bar at y=250, height 100 */
-        fill[0] = 6;
-        fill[1] = (0UL << 16) | 250UL;
-        fill[2] = (800UL << 16) | 100UL;
-        fill[3] = COLOR_GREEN;
-        if (usend(10, fill, 4) != 0)
-            upark();
-        n = urecv(0, rep, 4, &s, &q, &o);
-        if (n < 1 || rep[0] != 0)
-            upark();
-        /* Blue bar at y=400, height 100 */
-        fill[0] = 6;
-        fill[1] = (0UL << 16) | 400UL;
-        fill[2] = (800UL << 16) | 100UL;
-        fill[3] = COLOR_BLUE;
-        if (usend(10, fill, 4) != 0)
-            upark();
-        n = urecv(0, rep, 4, &s, &q, &o);
-        if (n < 1 || rep[0] != 0)
-            upark();
-    }
-    /* S4b pilot: create surface 0 40x30, fill 20x10 at (5,5) white, compose.
-     * Tag shapes (Task 3 RPCs on EP10): SURF_CREATE [7, sid, wh, flags],
-     * FILL [6, xy, wh, color] (surface-local once owned), COMPOSE [9].
-     * Each leg: SEND EP10 (expect 0) + RECV EP0 (expect [R_OK=0]); any
-     * deviation parks marker-free (COMPOSE prints GUI: composed ok
-     * unconditionally on a valid [9], so the guards keep that marker
-     * honest). Immediates only, no literals, no globals. */
-    {
-        uint64_t m[4];
-        uint64_t rep[4];
-        unsigned long s = 0, q = 0, o = 0;
-        long n;
-        m[0] = 7;
-        m[1] = 0;
-        m[2] = (40u << 16) | 30u;
-        m[3] = 0;
-        if (usend(10, m, 4) != 0)
-            upark();
-        n = urecv(0, rep, 4, &s, &q, &o);
-        if (n < 1 || rep[0] != 0)
-            upark();
-        m[0] = 6;
-        m[1] = (5u << 16) | 5u;
-        m[2] = (20u << 16) | 10u;
-        m[3] = 0xFFFFFFFFu;
-        if (usend(10, m, 4) != 0)
-            upark();
-        n = urecv(0, rep, 4, &s, &q, &o);
-        if (n < 1 || rep[0] != 0)
-            upark();
-        m[0] = 9;
-        if (usend(10, m, 1) != 0)
-            upark();
-        n = urecv(0, rep, 4, &s, &q, &o);
-        if (n < 1 || rep[0] != 0)
-            upark();
-    }
+    uint64_t m[4];
+
+    /* Window 0: outer (40,60) 300x200. */
+    m[0] = 7; /* GUI_RPC_WM_CREATE */
+    m[1] = 0;
+    m[2] = (40UL << 16) | 60UL;
+    m[3] = (300UL << 16) | 200UL;
+    gui_call(m, 4);
+    /* Window 1: outer (260,240) 300x200, overlapping window 0. */
+    m[1] = 1;
+    m[2] = (260UL << 16) | 240UL;
+    m[3] = (300UL << 16) | 200UL;
+    gui_call(m, 4);
+    /* Client area of window 0: (10,10) 100x50, 12-bit red. */
+    m[0] = 10; /* GUI_RPC_WM_FILL */
+    m[1] = 0;
+    m[2] = (10UL << 16) | 10UL;
+    m[3] = (0xF00UL << 20) | (100UL << 10) | 50UL;
+    gui_call(m, 4);
+    /* Client area of window 1: (10,10) 100x50, 12-bit blue. */
+    m[1] = 1;
+    m[3] = (0x00FUL << 20) | (100UL << 10) | 50UL;
+    gui_call(m, 4);
+    /* "Win0" in window 0 at client (8,8): VGA white on blue. */
+    m[0] = 11; /* GUI_RPC_WM_TEXT */
+    m[1] = (0UL << 30) | (8UL << 20) | (8UL << 10);
+    m[2] = (4UL << 16) | (4UL << 8) | 15UL;
+    m[3] = (uint64_t)'W' | ((uint64_t)'i' << 8) | ((uint64_t)'n' << 16) | ((uint64_t)'0' << 24);
+    gui_call(m, 4);
+    /* "Win1" in window 1 at client (8,8). */
+    m[1] = (1UL << 30) | (8UL << 20) | (8UL << 10);
+    m[3] = (uint64_t)'W' | ((uint64_t)'i' << 8) | ((uint64_t)'n' << 16) | ((uint64_t)'1' << 24);
+    gui_call(m, 4);
+    /* Compose: proves the windows reached the server and paint in order. */
+    m[0] = 9; /* GUI_RPC_COMPOSE */
+    gui_call(m, 1);
     upark();
 }
 

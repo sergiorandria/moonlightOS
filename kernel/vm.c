@@ -25,6 +25,16 @@
  * identity map (512 pages = 2M) and the free region above the image. */
 _Static_assert((unsigned long)V2_FRAMES_MAX * 4096UL <= 512UL * 4096UL,
                "frame pool must fit the l0_frames identity map");
+/* S4d: the compositor arena sits above the frame pool and is 2 MB aligned,
+ * so the two l1 megapage leaves below are legal and cannot alias a frame. */
+_Static_assert(GUI_SURF_PHYS % (2UL * 1024UL * 1024UL) == 0,
+               "GUI surface must be 2MB aligned for megapage leaves");
+_Static_assert(GUI_SURF_PHYS >= V2_FRAME_PHYS_BASE + (unsigned long)V2_FRAMES_MAX * 4096UL,
+               "GUI surface must not overlap the frame pool");
+_Static_assert(GUI_TERM_VA + GUI_FB_MIN <= GUI_WIN_VA,
+               "terminal surface must not overlap the window arena");
+_Static_assert(GUI_WIN_VA + 4UL * 480000UL <= GUI_SURF_PHYS + (unsigned long)GUI_SURF_PAGES * 4096UL,
+               "GUI window surfaces must fit the compositor arena");
 /* Threads: 0 A, 1 B, 2 mem_server, 3 qrexec, 4 AdminVM, 5 firewall,
  * 6 net, 7 CAP stub, 8 vault, 9 cryptblk, 10 gui. Growing NTHREADS
  * forces WCET/table re-analysis: threads[], qube_of[], u_sp[] size with
@@ -155,6 +165,12 @@ void pagetable_init(void)
         {
             l1_t[t][6] = pte_table(l0_guifb);
             l1_t[t][7] = pte_table(l0_guiecam);
+            /* S4d compositor arena: two RW, never-X 2 MB U-mode megapages
+             * (VA == PA). Fixed display memory, mapped only here, like the
+             * LFB/ECAM leaves above. The server composites into the RAM
+             * terminal surface and blits the frame to l0_guifb. */
+            l1_t[t][12] = pte_leaf(GUI_SURF_PHYS, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
+            l1_t[t][13] = pte_leaf(GUI_SURF_PHYS + 0x200000UL, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
         }
         root_pt_t[t][0] = pte_table(l1_m);
         root_pt_t[t][2] = pte_table(l1_t[t]);

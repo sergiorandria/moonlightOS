@@ -120,10 +120,12 @@ void kboot(void)
     asm volatile("csrs sie, %0" ::"r"((1UL << 5) | (1UL << 9)) : "memory"); /* STIE + SEIE */
     asm volatile("csrs sstatus, %0" ::"r"(1UL << 1) : "memory");            /* SIE */
 
-    /* Thread 0: parked (was test thread A, not needed for production microkernel) */
+    /* Thread 0: compositor client demo. It sends WM calls to the display
+     * server and blocks on the reply, so it cannot spin; it stays parked
+     * only after its demo completes. */
     threads[0].regs[2] = u_sp[0];
     threads[0].sepc = (uint64_t)user_a_main;
-    threads[0].state = T_PARKED;
+    threads[0].state = T_RUNNABLE;
     threads[1].regs[2] = u_sp[1];
     threads[1].sepc = (uint64_t)user_b_main;
     threads[1].state = T_RUNNABLE;

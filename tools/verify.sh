@@ -710,6 +710,16 @@ PYEOF
         grep -qF "TTY: waking reader tid=1" /tmp/v2_qemu.log 2>/dev/null && break
         sleep 0.3
       done
+      # Wait for help output to drain all the way to the UART before typing
+      # the next command. The shell prints the prompt BEFORE it blocks on
+      # read, and console writes are FIFO, so a second "moonsh> " on the
+      # serial line proves every help line is already mirrored. Without this
+      # wait the kernel's POWER line interleaves into the last help line and
+      # the whole-line assertion below reads "reset the machinPOWER: ...".
+      for _ in $(seq 1 40); do
+        [ "$(grep -acF 'moonsh> ' /tmp/v2_qemu.log 2>/dev/null)" -ge 2 ] && break
+        sleep 0.25
+      done
       # Machine-lifecycle END-TO-END pin: type `poweroff` at the live prompt.
       # The shell reaches the kernel's V2_POWER syscall, which logs "POWER:
       # shutdown requested" and issues SBI SRST; OpenSBI's generic platform
@@ -772,12 +782,15 @@ PYEOF
     # on phantom markers).
     # Anchored markers: -F is a fixed-string match (no regex-metacharacter or
     # substring surprise). -x is added ONLY where the marker is verified to be
-    # a COMPLETE line as emitted. Four markers are legitimately a fragment of
+    # a COMPLETE line as emitted. Five markers are legitimately a fragment of
     # a longer line and stay substring-anchored on purpose:
     #   "satp Sv39 on"         <- "v2: satp Sv39 on, U-bit split ..."
     #   "entering U-mode"      <- "v2: entering U-mode"
     #   "DU: vpn0 mirrored"    <- "DU: vpn0 mirrored 2/2"
     #   "GUI: Bochs VGA found" <- "GUI: Bochs VGA found (dev=...)"
+    #   "POWER: shutdown requested" is printed by the kernel while the
+    #     shell/console may still be mirroring the typed command, so its line
+    #     can carry a leading echo fragment. Only sys_power() emits it.
     # Every other marker below is a whole line (verified against the kernel
     # kputs/u_puts emitters), so -x is exact and cannot match a substring.
     grep -qF "satp Sv39 on" <<<"$V2LOG" && echo "v2 smoke: satp on" || { echo "v2 smoke: FAIL (no satp)"; QEMU_FAIL=1; }
@@ -817,6 +830,13 @@ PYEOF
     grep -qxF "GUI: framebuffer initialised" <<<"$V2LOG" && echo "v2 smoke: fb init" || { echo "v2 smoke: FAIL (no fb init)"; QEMU_FAIL=1; }
     grep -qxF "GUI: keyboard ready" <<<"$V2LOG" && echo "v2 smoke: kbd ready" || { echo "v2 smoke: FAIL (no kbd ready)"; QEMU_FAIL=1; }
     grep -qxF "GUI: mouse ready" <<<"$V2LOG" && echo "v2 smoke: mouse ready" || { echo "v2 smoke: FAIL (no mouse ready)"; QEMU_FAIL=1; }
+    # S4d compositor: the display server composites into the RAM terminal
+    # surface and presents the frame, then the boot demo's two client windows
+    # reach it through WM_CREATE/WM_FILL/WM_TEXT + COMPOSE. "composed ok"
+    # is only printed by the COMPOSE RPC after the server accepted every
+    # earlier demo call (the demo parks marker-free on any denial).
+    grep -qxF "GUI: desktop ready" <<<"$V2LOG" && echo "v2 smoke: desktop present" || { echo "v2 smoke: FAIL (no desktop present)"; QEMU_FAIL=1; }
+    grep -qxF "GUI: composed ok" <<<"$V2LOG" && echo "v2 smoke: composed ok" || { echo "v2 smoke: FAIL (no compositor demo)"; QEMU_FAIL=1; }
     # S4c live-key END-TO-END pin: the injected keystrokes reached userspace
     # (gui consumed a key EVENT and logged it) AND were consumed by the shell
     # (the tty woke tid=1 for the typed line). Both markers are absent if the
@@ -827,8 +847,10 @@ PYEOF
       grep -qxF "GUI: KEY" <<<"$V2LOG" && echo "v2 smoke: live key event (gui)" || { echo "v2 smoke: FAIL (no key event reached the gui)"; QEMU_FAIL=1; }
       grep -qF "TTY: waking reader tid=1" <<<"$V2LOG" && echo "v2 smoke: typed line reached the shell" || { echo "v2 smoke: FAIL (typed line never reached the shell)"; QEMU_FAIL=1; }
       # Machine lifecycle: the typed `poweroff` reached the kernel (V2_POWER)
-      # AND the machine actually halted (SBI SRST -> QEMU exit).
-      grep -qxF "POWER: shutdown requested" <<<"$V2LOG" && echo "v2 smoke: poweroff reached the kernel" || { echo "v2 smoke: FAIL (poweroff never reached the kernel)"; QEMU_FAIL=1; }
+      # AND the machine actually halted (SBI SRST -> QEMU exit). The marker is
+      # substring-anchored because it shares the serial line with userspace
+      # echo (documented in the marker rules above).
+      grep -qF "POWER: shutdown requested" <<<"$V2LOG" && echo "v2 smoke: poweroff reached the kernel" || { echo "v2 smoke: FAIL (poweroff never reached the kernel)"; QEMU_FAIL=1; }
       if [ "$POWER_EXITED" = 1 ]; then
         echo "v2 smoke: poweroff halted the machine (SBI SRST)"
       else
@@ -853,8 +875,9 @@ PYEOF
     #   cryptblk (9). cryptblk reaches its service loop now that R1.9/S10
     #   places it in qube 7 (vault qube 6) and the prober drains all five
     #   expected replies (userspace/sh/shell_tty.c).
-    #   gui (tid 10) has no receive loop and stays covered by its GUI:
-    #   readiness markers.
+    #   gui (tid 10) now serves GUI_RPC_* calls (create/fill/text/raise/
+    #   compose), so its liveness is pinned by the compositor markers above
+    #   and by the boot demo's R_OK-guarded call chain.
     #
     #   The LIVE pin alone is not sufficient to catch a cryptblk that dies
     #   during its boot seam: if the vault's R_DENY raced ahead of the prober's

@@ -109,9 +109,9 @@ build/tty.elf: tty/main.c tty/tty.c lib/ipc_helpers.c $(LIB) lib/v2_start.S v2_u
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ tty/main.c tty/tty.c lib/ipc_helpers.c $(LIB) lib/v2_start.S
 	ls -lh $@
 
-build/gui.elf: gui/gui_hw.c gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c lib/moonlight.c v2_user.ld gui/rect.h gui/pci.h gui/virtio_input.h gui/input.h
+build/gui.elf: gui/gui_hw.c gui/compositor.c gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c lib/moonlight.c v2_user.ld gui/rect.h gui/pci.h gui/virtio_input.h gui/input.h gui/surf.h gui/wm.h gui/compositor.h gui/chrome.h gui/display.h gui/cursor.h
 	@mkdir -p build
-	$(CC) $(CFLAGS_V2) -I gui $(LDFLAGS_V2) -Wl,--no-undefined -o $@ gui/gui_hw.c gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c lib/moonlight.c
+	$(CC) $(CFLAGS_V2) -I gui $(LDFLAGS_V2) -Wl,--no-undefined -o $@ gui/gui_hw.c gui/compositor.c gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c lib/moonlight.c
 	ls -lh $@
 
 build/hello.elf: example/hello_main.c $(LIB) lib/v2_start.S v2_user.ld
@@ -192,15 +192,11 @@ build/linux_demo-x86_64.elf: example/linux_demo.c $(HOST_LIBC_OBJS) libc/start.S
 	ls -lh $@
 
 # Userspace protocol stubs (not spawned; no extra tids).
-stubs: build/net/stack.o build/net/sock.o build/gui/compositor.o
+stubs: build/net/stack.o build/net/sock.o
 
 build/net/%.o: net/%.c
 	@mkdir -p build/net
 	$(CC) $(CFLAGS_DRV) -I net -c $< -o $@
-
-build/gui/compositor.o: gui/compositor.c gui/wm.h gui/compositor.h
-	@mkdir -p build/gui
-	$(CC) $(CFLAGS_DRV) -I gui -c gui/compositor.c -o $@
 
 clean:
 	rm -rf build build-host

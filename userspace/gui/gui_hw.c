@@ -1,17 +1,22 @@
 /*
- * gui_hw.c - GUI Hardware Driver (Production Microkernel Version)
+ * gui_hw.c - Display server (production microkernel version)
  *
  * Thread 10: owns the framebuffer (Bochs VGA), VirtIO keyboard and mouse.
  * Does NOT perform shell logic or line discipline — those belong to the shell
  * (thread 1) and TTY service (thread 4) respectively.
  *
  * Display pipeline (microkernel IPC):
- *   keyboard IRQ → GUI (thread 10) → Console service (thread 3) → TTY (thread 4) → Shell (thread 1)
+ *   console -> MSG_CONSOLE_* (PUTS/FILL/CURSOR/SCROLL) -> terminal surface
+ *   client  -> GUI_RPC_WM_*  (create/fill/text/raise/compose) -> window surface
+ *   present(): terminal surface copy + z-ordered window blits + mouse pointer
+ *              -> LFB MMIO
  *
- * In the interim boot phase (before Console/TTY are connected) the GUI thread
- * directly renders characters to the framebuffer so the user can see output
- * in the QEMU window immediately. Once the IPC pipeline is live the
- * gui_process_messages() loop takes over.
+ * The console and windows never touch the LFB: they paint into the RAM
+ * compositor arena the kernel maps only into this thread (S4d), and
+ * present() is the one place that writes the 800x600x32 frame. A window is
+ * an opaque chrome frame plus a client surface; it can be raised by
+ * clicking it, and the terminal pixels under it stay intact, so a raise or
+ * destroy always recomposes correctly.
  *
  * Key bug fixes applied here:
  *   1. PCI ECAM scan: use (dev*2048 + fn*256) byte offsets, not dword indices.
@@ -24,13 +29,18 @@
  *      rather than parking forever.
  */
 
+#include "chrome.h"
+#include "compositor.h"
+#include "display.h"
 #include "input.h"
 #include "pci.h"
 #include "rect.h"
 #include "services/ipc_helpers.h"
 #include "services/ipc_protocol.h"
 #include "services/v2_uabi.h" /* syscall numbers + ecall stubs, shared */
+#include "surf.h"
 #include "virtio_input.h"
+#include "wm.h"
 #include <stdint.h>
 
 #ifndef NULL
@@ -39,9 +49,14 @@
 
 /* ---- display geometry -------------------------------------------------- */
 #define GUI_TID 10
-#define GUI_LFB_UVA 0x80C00000UL  /* framebuffer (Bochs BAR0) */
+#define GUI_LFB_UVA 0x80C00000UL  /* framebuffer (Bochs BAR0), MMIO */
 #define GUI_ECAM_UVA 0x80E00000UL /* PCI config space (bus 0) */
 /* KBD_MMIO_UVA / MOUSE_MMIO_UVA from virtio_input.h */
+
+/* S4d compositor arena (mirror of kernel/kinternal.h + surf.h). The display
+ * server owns this RAM; the kernel maps it with two megapage leaves. */
+#define GUI_TERM_VA 0x81800000UL /* terminal/desktop surface, 800x600x4 */
+#define GUI_WIN_VA SURF_ARENA_VA /* per-window client surfaces */
 
 #define FB_WIDTH 800
 #define FB_HEIGHT 600
@@ -236,13 +251,45 @@ static const uint8_t gui_font8x16[128][16] = {
 #define CON_COLS (FB_WIDTH / FONT_W)  /* 100 */
 #define CON_ROWS (FB_HEIGHT / FONT_H) /* 37  */
 
-static volatile uint32_t *fb = (volatile uint32_t *)GUI_LFB_UVA;
+static volatile uint32_t *lfb = (volatile uint32_t *)GUI_LFB_UVA;
+/* Terminal/desktop surface in the compositor arena. All console painting
+ * goes here; present() copies it to the LFB and overlays the windows. */
+static uint32_t *fb = (uint32_t *)GUI_TERM_VA;
+/* Frame damage. Console paint only changes terminal rows, so present() can
+ * copy those rows instead of the whole 1.9 MB surface; a window operation
+ * (create/destroy/raise/fill/text) needs a full recompose because it changes
+ * the chrome and the z-order. */
+static int frame_dirty = 1;
+static uint32_t dirty_y0;
+static uint32_t dirty_y1;
+
+static void fb_damage(uint32_t y0, uint32_t y1)
+{
+    if (y0 > (uint32_t)FB_HEIGHT)
+        y0 = (uint32_t)FB_HEIGHT;
+    if (y1 > (uint32_t)FB_HEIGHT)
+        y1 = (uint32_t)FB_HEIGHT;
+    if (y0 >= y1)
+        return;
+    if (y0 < dirty_y0)
+        dirty_y0 = y0;
+    if (y1 > dirty_y1)
+        dirty_y1 = y1;
+}
+
+static inline uint32_t *surf_base(uint32_t sid)
+{
+    return (uint32_t *)(GUI_WIN_VA + (unsigned long)sid * SURF_BYTES);
+}
 
 /* Per-pixel write — bounds-checked */
 static inline void fb_pix(uint32_t x, uint32_t y, uint32_t rgb)
 {
     if (x < FB_WIDTH && y < FB_HEIGHT)
+    {
         fb[y * FB_WIDTH + x] = 0xFF000000u | rgb;
+        fb_damage(y, y + 1u);
+    }
 }
 
 /* Rectangle fill: clip once via rect_clip_fill, then unchecked inner.
@@ -259,6 +306,27 @@ static inline void fb_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint3
     for (r = 0; r < ch; r++) /* bound: 600 */
         for (c = 0; c < cw; c++) /* bound: 800 */
             fb[(cy + r) * FB_WIDTH + (cx + c)] = v;
+    fb_damage(cy, cy + ch);
+}
+
+/* One 8x16 glyph into an arbitrary stride surface. Precondition (callers
+ * clip first): x+8 <= cw, y+16 <= ch, so the inner loops stay unchecked. */
+static inline void glyph_at(uint32_t *base, uint32_t stride, uint32_t x, uint32_t y,
+                            char c, uint32_t fg, uint32_t bg)
+{
+    unsigned idx = (unsigned)(unsigned char)c;
+    const uint8_t *glyph;
+    uint32_t gy, gx;
+    if (idx >= 128u)
+        idx = 0u;
+    glyph = gui_font8x16[idx];
+    for (gy = 0; gy < (uint32_t)FONT_H; gy++) /* bound: 16 */
+    {
+        uint8_t bits = glyph[gy];
+        uint32_t *dst = &base[(y + gy) * stride + x];
+        for (gx = 0; gx < (uint32_t)FONT_W; gx++) /* bound: 8 */
+            dst[gx] = 0xFF000000u | (((bits & (0x80u >> gx)) != 0u) ? (fg & 0x00FFFFFFu) : (bg & 0x00FFFFFFu));
+    }
 }
 
 /* Console default background (COLOR_BLUE -> 0x0000AA). Must match
@@ -286,6 +354,7 @@ static void fb_scroll_n(uint32_t n)
         fb[i] = fb[i + (FB_HEIGHT - move_rows) * FB_WIDTH];
     for (i = 0; i < clear_h * FB_WIDTH; i++) /* bound: 480000 */
         fb[(clear_y * FB_WIDTH) + i] = v;
+    fb_damage(0, (uint32_t)FB_HEIGHT);
 }
 
 /* Scroll one text line up (boot-path wrapper over fb_scroll_n). */
@@ -295,26 +364,12 @@ static void fb_scroll(void)
 }
 
 /* Draw one glyph, unchecked fast path (cell pre-validated).
- * Precondition: glyph_cell_ok(col,row,CON_COLS,CON_ROWS). Then
- * x0+8<=800, y0+16<=600, so inner writes skip per-pixel bounds tests.
- * Ref: IBM VGA 8x16 ROM font, bit7 = leftmost. */
+ * Precondition: glyph_cell_ok(col,row,CON_COLS,CON_ROWS): x0+8<=800,
+ * y0+16<=600. Ref: IBM VGA 8x16 ROM font, bit7 = leftmost. */
 static inline void fb_glyph_fast(char c, uint32_t col, uint32_t row, uint32_t fg, uint32_t bg)
 {
-    unsigned idx = (unsigned)(unsigned char)c;
-    const uint8_t *glyph;
-    uint32_t x0 = col * (uint32_t)FONT_W;
-    uint32_t y0 = row * (uint32_t)FONT_H;
-    uint32_t gy, gx;
-    if (idx >= 128u)
-        idx = 0u;
-    glyph = gui_font8x16[idx];
-    for (gy = 0; gy < (uint32_t)FONT_H; gy++) /* bound: 16 */
-    {
-        uint8_t bits = glyph[gy];
-        volatile uint32_t *dst = &fb[(y0 + gy) * FB_WIDTH + x0];
-        for (gx = 0; gx < (uint32_t)FONT_W; gx++) /* bound: 8 */
-            dst[gx] = (0xFF000000u | ((((bits & (0x80u >> gx)) != 0u) ? (fg & 0x00FFFFFFu) : (bg & 0x00FFFFFFu))));
-    }
+    glyph_at(fb, FB_WIDTH, col * (uint32_t)FONT_W, row * (uint32_t)FONT_H, c, fg, bg);
+    fb_damage(row * (uint32_t)FONT_H, (row + 1u) * (uint32_t)FONT_H);
 }
 
 /* Draw one glyph at character cell (col, row), checked entry. */
@@ -426,9 +481,9 @@ static void fb_cursor_at(uint32_t col, uint32_t row)
 /* Blocking 4-word RECV on our own endpoint (GUI_TID). Call only when
  * the level-triggered queued bit (0x10) is set: this thread is the
  * sole consumer, so exactly one blocking RECV is race-free. */
-static long gui_render_recv(uint64_t *w)
+static long gui_render_recv(uint64_t *w, unsigned long *sender)
 {
-    return u_recv((unsigned long)GUI_TID, w, 4u, NULL, NULL, NULL);
+    return u_recv((unsigned long)GUI_TID, w, 4u, sender, NULL, NULL);
 }
 
 static uint32_t gui_rw(const uint64_t *m, unsigned o)
@@ -459,18 +514,44 @@ static const uint32_t gui_palette[16] = {
     0xFFFFFFFF, /* 15: Bright White */
 };
 
-/* Paint one console render RPC (MSG_CONSOLE_* tags, cell coords for
- * PUTC/CURSOR, pixels + raw RGB for FILL). Unknown tags drop. */
-static void gui_render_dispatch(const uint64_t *m)
+/* ---- window client surfaces (S4d) ------------------------------------- *
+ * Every client surface lives in the compositor arena (surf.h). Stride is
+ * SURF_MAX_W; callers validate the rectangle against the window's real
+ * client size first, so these loops stay unchecked. */
+static void surf_fill_rect(uint32_t sid, uint32_t x, uint32_t y,
+                           uint32_t w, uint32_t h, uint32_t rgb)
+{
+    uint32_t *base = surf_base(sid);
+    uint32_t v = 0xFF000000u | (rgb & 0x00FFFFFFu);
+    uint32_t r, c;
+    for (r = 0; r < h; r++) /* bound: SURF_MAX_H */
+        for (c = 0; c < w; c++) /* bound: SURF_MAX_W */
+            base[(y + r) * SURF_STRIDE + (x + c)] = v;
+}
+
+static void surf_text_run(uint32_t sid, uint32_t x, uint32_t y, const char *chars,
+                          uint32_t len, uint32_t fg, uint32_t bg)
+{
+    uint32_t *base = surf_base(sid);
+    uint32_t i;
+    for (i = 0; i < len; i++) /* bound: 4 */
+        glyph_at(base, SURF_STRIDE, x + i * (uint32_t)FONT_W, y, chars[i], fg, bg);
+}
+
+/* Client calls get exactly one status word back on the sender's endpoint;
+ * console render tags never wait for a reply. */
+static void gui_reply(unsigned long sender, long status)
+{
+    u_reply(sender, status);
+}
+
+/* Paint one console render RPC or one window-manager call. Tag shapes:
+ * display.h (client calls) and ipc_protocol.h (console, 0x200x). Unknown
+ * tags drop without a reply, which only a misbehaving sender can trigger. */
+static void gui_rpc_dispatch(const uint64_t *m, unsigned long sender)
 {
     uint32_t tag = gui_rw(m, 0);
-    if (tag == 0x2000u) /* MSG_CONSOLE_PUTC */
-    {
-        uint32_t x = gui_rw(m, 8), y = gui_rw(m, 12);
-        if (glyph_cell_ok(x, y, (uint32_t)CON_COLS, (uint32_t)CON_ROWS))
-            fb_glyph_fast((char)(gui_rw(m, 16) & 0xFFu), x, y, gui_rw(m, 20), gui_rw(m, 24));
-    }
-    else if (tag == 0x2001u) /* MSG_CONSOLE_FILL */
+    if (tag == 0x2001u) /* MSG_CONSOLE_FILL */
     {
         uint32_t fx = gui_rw(m, 8), fy = gui_rw(m, 12);
         uint32_t fw = gui_rw(m, 16), fh = gui_rw(m, 20);
@@ -534,11 +615,103 @@ static void gui_render_dispatch(const uint64_t *m)
          * jumps, switches, and repaints). */
         fb_cursor_at(x + len, y);
     }
-    else if (tag == 0x2004u) /* MSG_CONSOLE_CLEAR: keep console bg (BLUE) */
+    else if (tag == GUI_RPC_FILL) /* [6, xy, wh, color]: desktop fill */
     {
-        fb_fill(0, 0, FB_WIDTH, FB_HEIGHT, GUI_BG_BLUE);
-        last_cur_x = 0xFFFFFFFFu;
+        fb_fill(gui_rw(m, 8) >> 16, gui_rw(m, 8) & 0xFFFFu,
+                gui_rw(m, 16) >> 16, gui_rw(m, 16) & 0xFFFFu, gui_rw(m, 24));
+        gui_reply(sender, GUI_R_OK);
     }
+    else if (tag == GUI_RPC_WM_CREATE) /* [7, id, xy, wh] */
+    {
+        uint32_t id = gui_rw(m, 8);
+        uint32_t xy = gui_rw(m, 16), wh = gui_rw(m, 24);
+        wm_info_t wi;
+        if (wm_create(id, xy >> 16, xy & 0xFFFFu, wh >> 16, wh & 0xFFFFu) != 0 ||
+            wm_get(id, &wi) != 0)
+        {
+            gui_reply(sender, GUI_R_DENY);
+            return;
+        }
+        /* Paint the client area with a neutral default (the RAM is not
+         * guaranteed zero once a slot is reused). */
+        surf_fill_rect(id, 0, 0, wm_client_w(wi.w), wm_client_h(wi.h), 0x00303030u);
+        frame_dirty = 1;
+        gui_reply(sender, GUI_R_OK);
+    }
+    else if (tag == GUI_RPC_WM_DESTROY) /* [8, id] */
+    {
+        int okay = wm_destroy(gui_rw(m, 8)) == 0;
+        if (okay)
+            frame_dirty = 1;
+        gui_reply(sender, okay ? GUI_R_OK : GUI_R_DENY);
+    }
+    else if (tag == GUI_RPC_COMPOSE) /* [9] */
+    {
+        int visible = wm_compose();
+        static int announced;
+        frame_dirty = 1;
+        if (visible > 0 && !announced)
+        {
+            /* One line, once: proves the client created a window, the
+             * server stored it and the compositor counted it. */
+            u_puts("GUI: composed ok\n");
+            announced = 1;
+        }
+        gui_reply(sender, GUI_R_OK);
+    }
+    else if (tag == GUI_RPC_WM_FILL) /* [10, id, xy, geom] */
+    {
+        uint32_t id = gui_rw(m, 8);
+        uint32_t xy = gui_rw(m, 16), geom = gui_rw(m, 24);
+        uint32_t x = xy >> 16, y = xy & 0xFFFFu;
+        uint32_t w = (geom >> 10) & 0x3FFu, h = geom & 0x3FFu;
+        wm_info_t wi;
+        if (wm_get(id, &wi) != 0 ||
+            !surf_fill_ok(id, wm_client_w(wi.w), wm_client_h(wi.h), x, y, w, h))
+        {
+            gui_reply(sender, GUI_R_DENY);
+            return;
+        }
+        surf_fill_rect(id, x, y, w, h, GUI_RGB12_EXPAND(geom >> 20));
+        frame_dirty = 1;
+        gui_reply(sender, GUI_R_OK);
+    }
+    else if (tag == GUI_RPC_WM_TEXT) /* [11, id<<30|x<<20|y<<10, len<<16|bg<<8|fg, chars] */
+    {
+        uint32_t w1 = gui_rw(m, 8), w2 = gui_rw(m, 16), chars = gui_rw(m, 24);
+        uint32_t id = w1 >> 30, x = (w1 >> 20) & 0x3FFu, y = (w1 >> 10) & 0x3FFu;
+        uint32_t len = (w2 >> 16) & 0xFFu, bg = (w2 >> 8) & 0xFu, fg = w2 & 0xFu;
+        wm_info_t wi;
+        char buf[4];
+        uint32_t i;
+        if (len > 4u)
+            len = 4u;
+        if (wm_get(id, &wi) != 0)
+        {
+            gui_reply(sender, GUI_R_DENY);
+            return;
+        }
+        if (x + len * (uint32_t)FONT_W > wm_client_w(wi.w) || y + (uint32_t)FONT_H > wm_client_h(wi.h))
+        {
+            gui_reply(sender, GUI_R_DENY);
+            return;
+        }
+        for (i = 0; i < len; i++) /* bound: 4 */
+            buf[i] = (char)(chars >> (8u * i));
+        surf_text_run(id, x, y, buf, len, gui_palette[fg], gui_palette[bg]);
+        frame_dirty = 1;
+        gui_reply(sender, GUI_R_OK);
+    }
+    else if (tag == GUI_RPC_WM_RAISE) /* [12, id] */
+    {
+        int okay = wm_raise(gui_rw(m, 8)) == 0;
+        if (okay)
+            frame_dirty = 1;
+        gui_reply(sender, okay ? GUI_R_OK : GUI_R_DENY);
+    }
+    /* Unknown tags drop silently. Tags 0x2000 (PUTC) and 0x2004 (CLEAR)
+     * were retired with their only senders: console output now goes out as
+     * PUTS runs and FILL rectangles. */
 }
 
 /* ---- header bar -------------------------------------------------------- */
@@ -599,6 +772,147 @@ static virtio_input_ring_t kbd_ring __attribute__((aligned(4096)));
 static virtio_input_ring_t mouse_ring __attribute__((aligned(4096)));
 static kbd_modifiers_t kbd_mods;
 static mouse_state_t mouse;
+
+/* ---- compositor: terminal surface + windows -> LFB (S4d) --------------- *
+ * The terminal surface (fb) is the bottom layer and the cursor save-under
+ * buffer keeps mouse-only motion from recompositing the whole frame. A
+ * full present is one 480k-word RAM read + MMIO write plus at most WM_N
+ * window blits; at 800x600x32 that is the same pixel volume as the old
+ * direct-MMIO console, just moved behind one extra copy. */
+#define CURSOR_PX 16
+static uint32_t cursor_save[CURSOR_PX * CURSOR_PX];
+static int cursor_saved;
+static uint32_t cursor_x, cursor_y;
+
+static void lfb_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgb)
+{
+    uint32_t cx, cy, cw, ch, r, c;
+    uint32_t v = 0xFF000000u | (rgb & 0x00FFFFFFu);
+    if (!rect_clip_fill(x, y, w, h, &cx, &cy, &cw, &ch))
+        return;
+    for (r = 0; r < ch; r++) /* bound: 600 */
+        for (c = 0; c < cw; c++) /* bound: 800 */
+            lfb[(cy + r) * FB_WIDTH + (cx + c)] = v;
+}
+
+/* Server-owned title: "Window N", 8x16 glyphs, clipped to the frame the
+ * caller already validated (a minimum-width window cannot fit all eight
+ * cells, and writing past its right edge would escape the opaque rect the
+ * compositor occludes). */
+static void lfb_title(uint32_t x, uint32_t y, uint32_t id, uint32_t max_x)
+{
+    static const char prefix[7] = {'W', 'i', 'n', 'd', 'o', 'w', ' '};
+    char text[8];
+    uint32_t i;
+    for (i = 0; i < 7u; i++)
+        text[i] = prefix[i];
+    text[7] = (char)('0' + (id % 10u));
+    for (i = 0; i < 8u; i++) /* bound: 8 */
+    {
+        if (x + i * (uint32_t)FONT_W + (uint32_t)FONT_W > max_x)
+            break;
+        glyph_at((uint32_t *)lfb, FB_WIDTH, x + i * (uint32_t)FONT_W, y, text[i],
+                 CHROME_FG, CHROME_BG);
+    }
+}
+
+/* One window: opaque frame + title bar + client surface blit. */
+static void lfb_window(const wm_info_t *wi)
+{
+    uint32_t cw = wm_client_w(wi->w);
+    uint32_t ch = wm_client_h(wi->h);
+    uint32_t cx = wm_client_x(wi->x);
+    uint32_t cy = wm_client_y(wi->y);
+    const uint32_t *src = surf_base(wi->id);
+    uint32_t r, c;
+
+    lfb_fill(wi->x, wi->y, wi->w, wi->h, CHROME_FRAME);
+    lfb_fill(wi->x + 1u, wi->y + 1u, wi->w - 2u, (uint32_t)CHROME_H, CHROME_BG);
+    lfb_title(wi->x + 4u, wi->y + 2u, wi->id, wi->x + wi->w - 1u);
+    for (r = 0; r < ch; r++) /* bound: SURF_MAX_H */
+        for (c = 0; c < cw; c++) /* bound: SURF_MAX_W */
+            lfb[(cy + r) * FB_WIDTH + (cx + c)] = src[r * SURF_STRIDE + c];
+}
+
+static void cursor_restore(void)
+{
+    uint32_t r, c;
+    if (!cursor_saved)
+        return;
+    for (r = 0; r < CURSOR_PX; r++) /* bound: 16 */
+        for (c = 0; c < CURSOR_PX; c++) /* bound: 16 */
+            lfb[(cursor_y + r) * FB_WIDTH + cursor_x + c] = cursor_save[r * CURSOR_PX + c];
+    cursor_saved = 0;
+}
+
+/* Save the 16x16 pixels under the pointer, then draw the arrow. The
+ * position is clamped so the whole sprite is on-screen (save/restore
+ * never needs a partial-row case). */
+static void cursor_draw(void)
+{
+    int x = mouse.x, y = mouse.y;
+    uint32_t r, c;
+    if (x > FB_WIDTH - CURSOR_PX)
+        x = FB_WIDTH - CURSOR_PX;
+    if (y > FB_HEIGHT - CURSOR_PX)
+        y = FB_HEIGHT - CURSOR_PX;
+    if (x < 0)
+        x = 0;
+    if (y < 0)
+        y = 0;
+    cursor_x = (uint32_t)x;
+    cursor_y = (uint32_t)y;
+    for (r = 0; r < CURSOR_PX; r++) /* bound: 16 */
+        for (c = 0; c < CURSOR_PX; c++) /* bound: 16 */
+            cursor_save[r * CURSOR_PX + c] = lfb[(cursor_y + r) * FB_WIDTH + cursor_x + c];
+    cursor_saved = 1;
+    cursor_render(lfb, x, y);
+}
+
+/* Compose the frame: terminal surface, then windows bottom-to-top, then
+ * the pointer. Only paint-order matters; the terminal surface keeps the
+ * pixels windows cover, so raising/destroying one always recomposes
+ * correctly.
+ *
+ * A window operation needs the full frame (chrome and z-order changed).
+ * Console paint only changed terminal rows, so present copies those rows
+ * and re-blits the windows that intersect them: one glyph run costs 800
+ * x 16 pixels instead of the whole 1.9 MB frame. */
+static void gui_present(void)
+{
+    wm_info_t win[WM_N];
+    int n = wm_order(win, WM_N);
+
+    if (frame_dirty)
+    {
+        uint32_t i;
+        for (i = 0; i < (uint32_t)FB_PIXELS; i++) /* bound: 480000 */
+            lfb[i] = fb[i];
+        for (int k = 0; k < n; k++) /* bound: WM_N */
+            lfb_window(&win[k]);
+    }
+    else if (dirty_y0 < dirty_y1)
+    {
+        uint32_t y;
+        for (y = dirty_y0; y < dirty_y1; y++) /* bound: 600 */
+        {
+            uint32_t i;
+            for (i = 0; i < (uint32_t)FB_WIDTH; i++) /* bound: 800 */
+                lfb[y * FB_WIDTH + i] = fb[y * FB_WIDTH + i];
+        }
+        for (int k = 0; k < n; k++) /* bound: WM_N */
+        {
+            const wm_info_t *w = &win[k];
+            if (w->y < dirty_y1 && w->y + w->h > dirty_y0)
+                lfb_window(w);
+        }
+    }
+    cursor_saved = 0;
+    cursor_draw();
+    frame_dirty = 0;
+    dirty_y0 = (uint32_t)FB_HEIGHT;
+    dirty_y1 = 0;
+}
 
 /* Confirm the discovered VirtIO input transports (device ID 18). The kernel
  * maps EXACTLY the transport it discovered for each device in its own
@@ -717,10 +1031,17 @@ void gui_main(void)
     fb_puts("\n");
     fb_cursor();
 
+    /* First frame: client windows from the boot demo may already be queued,
+     * but the desktop is visible now even before they arrive. */
+    frame_dirty = 1;
+    gui_present();
+    u_puts("GUI: desktop ready\n");
+
     /* 4. Event loop: WAIT for IRQ notify bits, poll rings */
     for (;;)
     {
         long notify = u_wait();
+        int mouse_moved = 0;
 
         if (notify & SERIAL_IRQ_BIT && serial_kbd_ready)
         {
@@ -795,10 +1116,20 @@ void gui_main(void)
                         mouse_move(&mouse, (int32_t)ev->value, 0);
                     if (ev->code == REL_Y)
                         mouse_move(&mouse, 0, (int32_t)ev->value);
+                    mouse_moved = 1;
                 }
                 else if (ev->type == EV_KEY)
                 {
+                    int was_down = mouse.left;
                     mouse_button(&mouse, ev->code, ev->value != 0);
+                    /* Hit-test on a fresh left press and raise the window
+                     * under the pointer; the next present reorders. */
+                    if (mouse.left && !was_down)
+                    {
+                        int hit = wm_hit((uint32_t)mouse.x, (uint32_t)mouse.y);
+                        if (hit >= 0 && wm_raise((uint32_t)hit) == 0)
+                            frame_dirty = 1;
+                    }
                 }
                 if (!virtio_input_recycle(&mouse_ring, 16, desc_id))
                 {
@@ -822,20 +1153,31 @@ void gui_main(void)
                 virtio_input_ack(&mouse_ring);
             }
         }
-        /* Render drain: console posts FILL/PUTC/PUTS/CURSOR/SCROLL here and
-         * never RECVs, so consume while queued (WAIT returns instantly
-         * while our endpoint has backlog: 0x10 = queued). Only this
-         * thread RECVs ep 10, so draining here is race-free; unknown
-         * tags drop silently. */
+        /* Render drain: the console posts FILL/PUTS/CURSOR/SCROLL and the
+         * demo client posts WM calls here; neither RECVs (client calls get
+         * a reply on the sender's endpoint). WAIT returns instantly while
+         * our endpoint has backlog (0x10 = queued); only this thread RECVs
+         * ep 10, so one blocking RECV per wake is race-free. */
         if ((unsigned long)notify & 0x10UL)
         {
             uint64_t m[4] = {0, 0, 0, 0};
-            /* Render RPCs have different wire sizes: PUTS/FILL are four
-             * words, while SCROLL/CURSOR are three. RECV returns the
-             * sender's word count, so accept any non-empty message; the
-             * zero-filled tail keeps the unused words harmless. */
-            if (gui_render_recv(m) > 0)
-                gui_render_dispatch(m);
+            unsigned long sender = 0;
+            /* Every wire message is at most V2_MSG_MAX (4) words. RECV
+             * returns the sender's word count; the zero-filled tail keeps
+             * the unused lanes harmless for the shorter tags. */
+            if (gui_render_recv(m, &sender) > 0)
+                gui_rpc_dispatch(m, sender);
+        }
+
+        /* One composite per wake: console paint dirtied terminal rows, or a
+         * window call/raise asked for a full frame. Mouse-only motion updates
+         * just the 16x16 save-under sprite, never the frame. */
+        if (frame_dirty || dirty_y0 < dirty_y1)
+            gui_present();
+        else if (mouse_moved)
+        {
+            cursor_restore();
+            cursor_draw();
         }
     }
 }

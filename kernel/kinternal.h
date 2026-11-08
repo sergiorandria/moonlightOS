@@ -174,6 +174,25 @@ typedef struct
 #define GUI_LFB_MAX 0x4000000u                              /* largest BAR the kernel assigns (64M, ELF re-validates) */
 #define GUI_FB_MIN (GUI_WIDTH * GUI_HEIGHT * (GUI_BPP / 8)) /* smallest usable LFB */
 
+/* S4d compositor arena: fixed display RAM, NOT pool frames. The display
+ * server owns it exactly like the LFB; the kernel only maps it.
+ *
+ * 4 MB at 0x81800000 (above the frame pool, below any other user window),
+ * mapped ONLY into tid 10 as two U-mode 2 MB megapage leaves at
+ * l1_t[10][12..13] with VA == PA. Two PTEs cover the whole arena, so this
+ * costs no frame-pool frames, no cap slots and no map entries.
+ * Layout (userspace/gui/surf.h mirrors the offsets):
+ *   0x81800000  terminal/desktop surface  GUI_FB_SIZE = 1,920,000 B (469 p)
+ *   0x819E0000  window surfaces           4 x 400x300x4 = 1,920,000 B (472 p)
+ * The tail 0x81BB4C00..0x81C00000 is unmapped by convention (still mapped
+ * by the leaf; the server never touches it). The kernel never reads or
+ * writes this RAM. */
+#define GUI_SURF_PHYS 0x81800000UL
+#define GUI_SURF_VA GUI_SURF_PHYS
+#define GUI_SURF_PAGES 1024 /* 4 MB = two 2 MB l1 leaves */
+#define GUI_TERM_VA GUI_SURF_VA
+#define GUI_WIN_VA 0x819E0000UL /* window-surface arena base (surface 0) */
+
 typedef struct
 {
     unsigned long t;

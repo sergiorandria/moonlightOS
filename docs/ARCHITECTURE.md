@@ -292,33 +292,41 @@ rdtime + service-gap delta via `rng_mix_ok`, and serves it as
 `RANDOM_REQ 11` on EP8 to cryptblk qube7-only (any other requester
 gets `R_DENY`), reseeding its DRBG per service.
 
-### Display layers (S4a, built)
+### Display layers (S4d, built)
 
 | Layer | Owner | Hardware touch | IPC |
 |---|---|---|---|
-| L0 address mechanics | kernel (`kernel/kboot.c`) | maps LFB + ECAM leaves ONLY into tid-10 tables, no display code | none (existing gates) |
-| L1 display server | gui ELF tid 10 / qube 8 (`userspace/gui/gui_hw.c` → `userspace/build/gui.elf`, initrd 10) | binds bochs-display via bus-0 PCI scan, owns LFB leaf | serves FILL on EP10, replies R_OK/R_DENY |
-| L2 paint client | thread A qube 0 (`kernel/user.c`) | NONE — pixels only via server | SENDs FILL to EP10, RECVs reply on EP0 |
-| L3+ (S4b pilot BUILT no-bump; S4c not built) | thread-A qube 0 pilot legs (`kernel/user.c`) | NONE — pixels only via server | SURF_CREATE 7 / SURF_DESTROY 8 / COMPOSE 9 on EP10, NSURF=4 40x30 |
+| L0 address mechanics | kernel (`kernel/kinternal.h`/`kernel/vm.c`) | maps LFB + ECAM + compositor-arena leaves ONLY into tid-10 tables, no display code | none |
+| L1 display server | gui ELF tid 10 / qube 8 (`userspace/gui/gui_hw.c` → `userspace/build/gui.elf`, initrd 10) | binds bochs-display via bus-0 PCI scan, owns the LFB leaf and the RAM compositor arena | console render tags (fire-and-forget) + client WM RPCs on EP10, replies R_OK/R_DENY |
+| L2 client demo | thread A qube 0 (`kernel/user.c`) | NONE — pixels only via server | WM_CREATE/WM_FILL/WM_TEXT/COMPOSE on EP10, reply on EP0 |
 
-Microkernel invariants (binding): (a) exactly one hardware path —
-LFB (`GUI_LFB_UVA 0x80C00000` = `l1_t[10][6]`, one l0 table = 2 MB ≥
-`GUI_FB_MAX` 800×600×4) + ECAM (`GUI_ECAM_UVA 0x80E00000` =
-`l1_t[10][7]`, 16 pages RW for the BAR mask-probe) windows map ONLY
-into tid-10 tables, one page per device leaf wired by
-`vm_wire_device_leaves` (R1.2); kernel holds no display code (no PCI structs,
-no pixel math — bus-0 BAR0 programming is guest PCI enumeration
-mechanics, S4b may move it into the ELF); (b) all cross-layer traffic
-is addressed IPC with kernel-stamped senders — per-thread EPs incl.
-EP10 (`V2_NEP 11`, `eps[]`, RECV-own-EP rule), client→server FILL on
-EP10 via one qube0→gui QX grant (tid 10 slot 9; A's FILLs ride tid-0's
-in-place QX root — S3 shape), server→client `R_OK 0`/`R_DENY -1` reply
-to stamped `snd` on EP0; svc/rpc tables unchanged; (c) least privilege
-per layer — client names pixels only through validated FILL rects,
-server touches no other qube's memory, S4b/c add RPCs never mappings.
-Bump set 11/11/9/40: `V2_CAP_THREADS`/`NTHREADS` 10→11,
-`V2_NEP`/`max_eps` 10→11, `V2_QUBES_MAX` 8→9 (`qube_next` ends at 9),
-`V2_FRAMES_MAX` 32→40 (LFB is MMIO-leaf range, never pool frames).
+The display server has three fixed windows, all tid-10-only: the LFB
+(`GUI_LFB_UVA 0x80C00000` = `l1_t[10][6]`, one l0 table = 2 MB ≥
+`GUI_FB_MAX` 800×600×4), PCI ECAM (`GUI_ECAM_UVA 0x80E00000` =
+`l1_t[10][7]`, 16 pages RW for the BAR mask-probe), and the 4 MB
+compositor arena at physical/VA `GUI_SURF_PHYS 0x81800000`, mapped by two
+U-mode 2 MB megapage leaves (`l1_t[10][12..13]`, RW, never X, VA == PA).
+The arena is plain display RAM, not pool frames: it costs no
+`V2_FRAMES_MAX` frames, no cap slots and no map entries, and the kernel
+never reads or writes it. Layout (`userspace/gui/surf.h` mirrors the
+offsets; `kernel/vm.c` asserts the bounds):
+
+- `0x81800000` terminal/desktop surface, 800×600×4 = 1,920,000 B;
+- `0x819E0000` window surfaces, 4 × 400×300×4 = 1,920,000 B.
+
+Microkernel invariants (binding): (a) exactly one hardware path — the
+LFB/ECAM/arena windows map ONLY into tid-10 tables; kernel holds no
+display code (no PCI structs, no pixel math — bus-0 BAR0 programming is
+guest PCI enumeration mechanics); (b) all cross-layer traffic is
+addressed IPC with kernel-stamped senders — console render tags are
+fire-and-forget, client WM calls get one `R_OK 0`/`R_DENY -1` reply to
+the stamped sender; (c) least privilege per layer — a window client
+names pixels only through rectangles validated against its own client
+area and can never reach the LFB, the chrome band, or another window's
+surface; the terminal/desktop `FILL` is clipped to the 800×600 terminal
+surface and still cannot reach the LFB. The arena adds no threads,
+endpoints, qubes, caps or frames.
+
 Bochs + bus-0 PCI: `BOCHS_VEN 0x1234`/`BOCHS_DEV 0x1111` (QEMU source),
 `PCI_ECAM_BASE 0x30000000`, scan bus 0 only (dev<32 × fn<8), BAR0 LFB +
 BAR1 high-word-must-be-0, `pci_bar_ok` + `size >= GUI_FB_MAX` gate;
@@ -328,30 +336,61 @@ fail-closed park marker-free on miss. Proved by `max_eps = 11` replay +
 `pci_bus0_covers`, `pci_bus1_invisible`, `pci_bind_needs_scan`,
 `pci_bind_is_bochs`, `pci_bind_ex`, `pci_bar_gate`, `pci_demo_bar_ok`)
 in `kernel/isabelle/V2_C.thy` (0 sorry, 0 axioms, `simp`/`arith` only —
-no `eval` on giant numerals); host-tested by `tests/test_gui.c`
-(`verify.sh [1f]`); smoke-pinned by `GUI: up`
-+ `GUI: fill ok` (`verify.sh [4/4]`).
+no `eval` on giant numerals); host-tested by `tests/test_gui.c` and
+`tests/test_compositor.c` (`verify.sh [1f]`); smoke-pinned by
+`GUI: desktop ready` + `GUI: composed ok` (`verify.sh [4/4]`).
 
-### FILL protocol (S4a, built)
+### Console render tags and window RPCs (S4d, built)
 
-`FILL [6, xy, wh, color]` client→server (`xy = x<<16|y`,
-`wh = w<<16|h`; 800×600 needs ≤10 bits per lane; color is 32-bit XRGB
-in the low 32 bits of word 3 — the server casts `buf[3]` to
-`uint32_t`): server validates `rect_fill_ok` (zero-size/wrap/edge/
-stride-overflow reject, wrap checked BEFORE compare) → per-pixel
-`rect_off` walk (`idx = (y+row)*800+(x+col)`, byte offset `idx*4`,
-`/* bound: GUI_W*GUI_H */`) into volatile `u32` MMIO stores → first
-valid prints `GUI: fill ok` once (`gui_announced` in `.bss`,
-`v2_user.ld` provides data sections) → `u_reply(snd, R_OK)`; OOB/wrap
-→ `R_DENY` with zero pixels touched; unknown tag → `R_DENY`
-(INVALID), no state change; `n<1` → silent drop (vault `not ours`
-shape). Tag `FILL 6` is free in message-tag space (`T_KEY 8` /
-`T_KEY_ACK 10` live elsewhere). L2 pattern (`kernel/user.c`, 4 legs,
-immediates only, no literals): fullscreen black clear (0,0,800,600) +
-red (0,100,800,100) + green (0,250,800,100) + blue (0,400,800,100);
-each leg SEND EP10 expect 0 + RECV EP0 expect `[R_OK=0]`, marker-free
-park on deviation. Server-paints-nothing: every on-screen pixel arrives
-through a validated FILL (even the test pattern is client-driven).
+Console tags stay fire-and-forget (no reply, no client state):
+`0x2001 FILL [tag,xy,wh,color]` paints the RAM terminal surface and
+invalidates the frame; `0x2002 SCROLL [tag,n]` shifts `n` text rows and
+clears the tail; `0x2003 CURSOR [tag,x,y,visible]` draws or erases the
+text cursor; `0x2005 PUTS [tag,xy,len|pal,char0..char15]` paints a
+run of up to sixteen 8×16 glyphs and leaves the cursor at the run end.
+Console geometry is clipped rather than rejected (`rect_clip_fill` /
+`glyph_cell_ok`): out-of-frame pixels and out-of-range cells are skipped,
+so no write ever escapes the 800×600 terminal surface.
+
+Client calls are four words at most (`V2_MSG_MAX = 4`) and each gets one
+status word back:
+
+| Tag | Words | Meaning |
+|---|---|---|
+| 6 `FILL` | `[6, xy, wh, color]` | terminal-surface fill (32-bit XRGB) |
+| 7 `WM_CREATE` | `[7, id, xy, wh]` | create outer rect, id 0..3 |
+| 8 `WM_DESTROY` | `[8, id]` | destroy a window |
+| 9 `COMPOSE` | `[9]` | recompose; prints `GUI: composed ok` once when ≥1 window is visible |
+| 10 `WM_FILL` | `[10, id, xy, geom]` | fill client rect; `geom = (rgb12<<20) \| (w<<10) \| h` |
+| 11 `WM_TEXT` | `[11, (id<<30) \| (x<<20) \| (y<<10), (len<<16) \| (bg<<8) \| fg, chars]` | up to four VGA-palette glyphs |
+| 12 `WM_RAISE` | `[12, id]` | put a window on top |
+
+`xy = x<<16|y` everywhere. A window is an OUTER rectangle: the
+compositor paints an opaque frame, a `CHROME_H` 20 px title band and the
+client surface, so occlusion is computed on the outer rect. The client
+area is `(x+1, y+20, w-2, h-21)`, and `WM_FILL`/`WM_TEXT` bounds are
+checked against the owning window's real client size, so a client can
+never write the chrome or a neighbouring surface. Window bounds are
+16..402 × 37..321 px, `y >= 20` (chrome is server-only), and the rect
+must fit the 800×600 frame.
+
+`present()` is the only LFB writer: it copies the terminal surface to
+the LFB, blits the used windows bottom-to-top (frame, title, client
+surface), then draws the mouse pointer over a 16×16 save-under buffer.
+Console pixels under a window stay intact, so destroying or raising a
+window repaints correctly from the stored terminal surface; mouse-only
+motion restores the save-under and redraws just the pointer. A fresh
+left-click hit-tests `wm_hit` and raises the window under the pointer.
+
+The boot demo (`kernel/user.c`, immediates only, no literals, no globals)
+creates two overlapping windows, fills and labels both client areas, then
+calls `COMPOSE`; thread 0 is started runnable for the demo and parks after
+the last reply. Every leg is SEND EP10 expect 0 + RECV EP0 expect
+`[R_OK=0]`, and any deviation parks marker-free. `gui/compositor.c`
+holds the z-order/occlusion/hit-test bookkeeping and touches no pixels;
+`wm_compose()` reports how many windows still contribute visible pixels
+(the union of higher windows is computed exactly by inclusion–exclusion
+over at most three occluders, i.e. eight subsets).
 
 ### Memory isolation
 
@@ -416,10 +455,13 @@ validates the ABI headers).
     refuses at cap and appends below it), ask args (`test_qargs`), firewall +
     net plane (`test_netfw` over `fw.h`), FDE crypto + layout/slots
     (`test_aead` KATs over `userspace/crypt/`, `test_crypt` over
-    `cryptblk/layout.h` + `slot.h`), S4a pixel + PCI math (`test_gui`
-    over `userspace/gui/rect.h` + `pci.h`: rect origin/last-pixel/
-    edge/wrap/stride-overflow, bus0/dev31/fn7 exactness, 16M BAR ok
-    + 0/oversize/unaligned rejects).
+    `cryptblk/layout.h` + `slot.h`), S4d display geometry (`test_gui`
+    over `userspace/gui/rect.h`, `pci.h`, `surf.h`, `chrome.h`, `wm.h`,
+    `display.h`: rect origin/last-pixel/edge/wrap/stride-overflow,
+    bus0/dev31/fn7 exactness, 16M BAR ok + 0/oversize/unaligned
+    rejects, surface/client-bound and 12-bit colour checks) and the
+    compositor (`test_compositor` over `compositor.c`: z-order,
+    occlusion, `wm_hit`/`wm_raise`/`wm_get`/`wm_order`).
 2. **Production gates**: linker layout (no PROGBITS in `[_bss,_bss_end)`),
    `user.c` rodata ban (immediates-only U-mode code).
 3. **Isabelle**: `isabelle build -D kernel/isabelle -v` (session V2 =

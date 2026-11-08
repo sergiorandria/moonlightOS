@@ -1,25 +1,22 @@
-/* userspace/gui/chrome.h - Trusted chrome band. Server-only paint math. */
+/* userspace/gui/chrome.h - Trusted chrome band. Server-only paint math.
+ * The compositor draws the title bar and frame; clients can only paint
+ * their client-area surface (surf.h), never the chrome. */
 #ifndef GUI_CHROME_H
 #define GUI_CHROME_H
 
 #include <stdint.h>
-#include "surf.h"
 #include "rect.h"
 
+#define CHROME_H 20
 #define CHROME_BG 0x00202830u
 #define CHROME_FG 0x00E8EEF4u
+#define CHROME_FRAME 0x00000000u
 
+/* Screen-space y is chrome-only above CHROME_H; a client surface starts
+ * below it, so client-local y=0 is legal there. */
 static inline int chrome_y_ok(uint32_t y)
 {
     return y < (uint32_t)CHROME_H;
-}
-
-/* Clients must not FILL the chrome strip. */
-static inline int chrome_client_fill_ok(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
-{
-    if (y < (uint32_t)CHROME_H)
-        return 0;
-    return rect_fill_ok(x, y, w, h);
 }
 
 #endif /* GUI_CHROME_H */

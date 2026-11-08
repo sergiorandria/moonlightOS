@@ -8,7 +8,7 @@
  * that union is computed exactly by inclusion-exclusion (at most WM_N-1
  * occluders, so at most eight subsets). Pure C99, no allocation.
  */
-#include "wm.h"
+#include "compositor.h"
 
 typedef struct
 {
@@ -138,6 +138,80 @@ int wm_destroy(uint32_t id)
     wm_win[id].x = wm_win[id].y = wm_win[id].w = wm_win[id].h = 0;
     wm_win[id].z = 0;
     return 0;
+}
+
+int wm_raise(uint32_t id)
+{
+    if (!wm_id_ok(id) || !wm_win[id].used)
+        return -1;
+    wm_win[id].z = ++wm_z_next;
+    return 0;
+}
+
+int wm_get(uint32_t id, wm_info_t *out)
+{
+    if (!out || !wm_id_ok(id) || !wm_win[id].used)
+        return -1;
+    out->id = id;
+    out->x = wm_win[id].x;
+    out->y = wm_win[id].y;
+    out->w = wm_win[id].w;
+    out->h = wm_win[id].h;
+    return 0;
+}
+
+int wm_hit(uint32_t px, uint32_t py)
+{
+    int best = -1;
+    uint64_t best_z = 0;
+    for (int i = 0; i < WM_N; i++)
+    { /* bound: WM_N */
+        const wm_window_t *w = &wm_win[i];
+        if (!w->used || w->z < best_z)
+            continue;
+        if (px < w->x || py < w->y)
+            continue;
+        if (px >= w->x + w->w || py >= w->y + w->h)
+            continue;
+        best = i;
+        best_z = w->z;
+    }
+    return best;
+}
+
+/* Insertion sort by z (WM_N <= 4); bottom first so the caller paints in
+ * order and the last write is the top window. */
+int wm_order(wm_info_t *out, int cap)
+{
+    wm_info_t tmp[WM_N];
+    int n = 0;
+    if (!out || cap <= 0)
+        return 0;
+    for (int i = 0; i < WM_N; i++)
+    { /* bound: WM_N */
+        wm_info_t cur;
+        int j;
+        if (!wm_win[i].used)
+            continue;
+        cur.id = (uint32_t)i;
+        cur.x = wm_win[i].x;
+        cur.y = wm_win[i].y;
+        cur.w = wm_win[i].w;
+        cur.h = wm_win[i].h;
+        for (j = n; j > 0; j--)
+        { /* bound: WM_N - 1 */
+            if (wm_win[tmp[j - 1].id].z <= wm_win[i].z)
+                break;
+            tmp[j] = tmp[j - 1];
+        }
+        tmp[j] = cur;
+        n++;
+    }
+    if (n > cap)
+        n = cap;
+    for (int i = 0; i < n; i++) /* bound: WM_N */
+        out[i] = tmp[i];
+    return n;
 }
 
 /* Number of windows that still contribute visible pixels. */
