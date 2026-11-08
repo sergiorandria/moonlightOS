@@ -17,8 +17,8 @@ are referenced by that plan.
 > exits non-zero on any host-test, build or QEMU-marker failure (R0.1–R0.7), and
 > the Phase 1 isolation/reclaim work is implemented with pins (R1.1–R1.9). The
 > kernel/device Critical/High findings K1–K8 and D1/D3 are closed; the remaining
-> open findings are D5–D6, S9, V7, and the
-> R4.4/R4.5/R5.3/R5.4 process items.
+> open findings are D5–D6, V7, and the
+> R4.5/R5.3/R5.4 process items.
 >
 > **Status update (2026-11-05).** K13, S6, N7 and N9 are closed. The inert
 > `ipc_priority`/`ipc_flow_control` modules were deleted rather than wired
@@ -154,7 +154,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 | S6 | **Med** | **FIXED 2026-11-05.** `mem_server` no longer forwards ALLOC/MAP/UNMAP. `V2_INVOKE` always acts on the calling thread (`cur`), so a forwarded request would mutate mem_server's own VSpace, never the requester's; the arms also skipped caller/ownership checks. The shipped service and its in-kernel spawn fallback now answer `MSG_PING` and refuse everything else with `-1`. A real memory service needs explicit capability transfer, which this ABI does not expose. | `userspace/mem_server/v2_main.c`, `kernel/user.c`; QEMU `MEM-SRV` / `LIVE: tid=2 ok` |
 | S7 | **Med** | **FIXED 2026-10-27.** `vault key_release` waited for cryptblk's ack while holding the VMK frame and grant; expiry now falls through to the same wipe/unmap/revoke path (the four VMK words are zeroed before the caps are dropped), so a lost ack cannot wedge the service holding key material. | `userspace/vault/v2_main.c:547-575` |
 | S8 | **Med** | **FIXED 2026-10-27.** `ipc_send_sync` now matches replies on the low-level `sender_tcb` plus the echoed `msg_id` (0 is accepted for services that do not echo, as are zero-word replies); non-matching traffic is kept in a bounded 16-entry per-owner stash that `ipc_recv` drains instead of being discarded. `ipc_recv` also returns the length-bounded byte count rather than a fixed 32. `ipc_check_flow_control` was `return 0`; it now reports the one overflow event userspace can observe without a new ABI — a SEND/ASEND that returned `V2_ERR_OVERFLOW` — as a read-to-clear latch. The kernel's own 50%-queue notify bit is still unreadable without blocking; that is a deliberate ABI omission (no user-visible flow-control interface), not a helper stub. Pins: `test_ipc_helpers` (matching, zero-id compat, stash drain/eviction, overflow latch and clear), `test_vfs_ipc`. | `userspace/lib/ipc_helpers.c`, `userspace/include/services/ipc_helpers.h`; `tests/test_ipc_helpers.c` |
-| S9 | **Med** | `vfs_server`/`sched_server`/`qrexec`/`firewall`/`adminvm` are not built/spawned; AdminVM auto-approves. | `userspace/Makefile:56`, `mkinitrd.sh:34-46` |
+| S9 | **Med** | **FIXED 2026-11-08 (R4.4).** The unshipped services (`vfs_server`, `sched_server`, `qrexec_server`, `firewall`, `net`, `adminvm`) are now explicitly labelled staged in `userspace/STAGING.md` and in each source header; none is in `make -C userspace all` or `mkinitrd.sh`, and `vfs_server`/`sched_server` keep their host tests. `adminvm` no longer auto-approves: with no GETC in the V2 UABI it sends `T_DECIDE` byte 0 (deny), matching the fail-closed rule. | `userspace/STAGING.md`, `userspace/adminvm/v2_main.c`, staged service headers |
 | S10 | **High** | **FIXED 2026-10-18 (Task 1.10 / R1.9); pin promoted to positive.** cryptblk (tid 9) did not reach its service loop in the shipped boot, making it a **dead service behind a green gate**: `crypt_get_seed` accepts only a seed reply stamped from qube 6, and vault's RANDOM arm accepts only a request stamped from qube 7, but the shipped boot placed every service in qube 0, so vault replied `R_DENY` and cryptblk parked before it could receive. The boot now assigns vault qube 6 and cryptblk qube 7 (`qube_of[]`, `kernel/kboot.c`) and grants QX to the cross-qube pair, cryptblk's boot seed fetch answers the liveness ping and keeps waiting for the vault reply, and the gate asserts `LIVE: tid=9 ok` plus a `CRYPT: rw ok` round-trip. | `userspace/cryptblk/v2_main.c:383`, `userspace/vault/v2_main.c:713`, `kernel/kboot.c:126-132`; pins `tools/verify.sh` (live cryptblk + rw round-trip) |
 
 ### D. Network stack + libc
@@ -230,7 +230,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 - **R4.1** `true`/`false`/`printf` MUST have correct semantics. (S4) — **Satisfied 2026-10-27:** `cmd_true`/`cmd_false` return 0/1 and `cmd_printf` is a real formatter; gate coverage is in `test_moonsh_busybox`.
 - **R4.2** `ps/mem/ipc/dmesg`/`/proc` MUST reflect real state or report "unavailable"; the ISA string MUST be correct. (S4) — **Satisfied 2026-11-04:** `ps`/`mem`/`ipc` read `V2_INV_SYSINFO` (init-only; kernel snapshot of thread state/PC/qube, cap and frame usage, frame pool, IPC queue depths, uptime), `dmesg` reports that no kernel log ring exists, and the host-sim shell reports "introspection unavailable" instead of fabricating rows. ABI pinned by `tests/test_abi_sync.c`; end-to-end pin `SYSINFO: ok` in `tools/verify.sh`. `/proc` carries the RISC-V ISA string.
 - **R4.3** Dead duplicates removed: `kernel/kernel.h`, `kernel/arch/`, `kernel/core/`, `userspace/sh/shell.c`, the 4 v1-rot tests, committed binaries, and `userspace/drivers/plic.c`. (P1) — **Satisfied 2026-11-04:** all named paths are absent and nothing in the build references them.
-- **R4.4** Unshipped services MUST be either wired into the OS or moved to a clearly-labelled staging area; AdminVM MUST NOT auto-approve. (S9)
+- **R4.4** Unshipped services MUST be either wired into the OS or moved to a clearly-labelled staging area; AdminVM MUST NOT auto-approve. (S9) — **Satisfied 2026-11-08:** `userspace/STAGING.md` labels the staged set, and `adminvm` denies (`T_DECIDE` byte 0) because the V2 UABI has no GETC.
 - **R4.5** Docs MUST be regenerated from `verify.sh`; stale status/"COMPLETE" docs removed; non-existent paths fixed. (V7)
 
 ### Phase 5 — Process hardening
@@ -255,6 +255,6 @@ no longer the state:
 - §1h runs ASan/UBSan pins for the hardening suites and §1i runs `clang --analyze` over
   every kernel `SRC_C` TU.
 - What the gate still does **not** prove: full refinement from the Isabelle model
-  to C (only the bounds are bridged), the unshipped services (S9), the remaining
-  Med items (D5–D6 device policy/MMIO narrowing), the ABI/docs work (V7), and
-  reproducible userspace ELFs across toolchains (R5.4).
+  to C (only the bounds are bridged), the remaining Med items (D5–D6 device
+  policy/MMIO narrowing), the ABI/docs work (V7), and reproducible userspace
+  ELFs across toolchains (R5.4).

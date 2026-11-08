@@ -1,4 +1,5 @@
 /* vfs_server - microkernel VFS with kernel-equivalent validation.
+ * STAGED: not in `all` or the initrd (see userspace/STAGING.md).
  *
  * Threat model: mutually untrusted clients share this server through one
  * endpoint. The kernel authenticates the sender (msg.sender_tcb, clamped to

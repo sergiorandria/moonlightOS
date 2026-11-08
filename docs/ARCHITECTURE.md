@@ -185,18 +185,19 @@ thread, drains their in-flight IPC, revokes their caps and clears their
 mappings (`QUB: qube<N> dead`). Reserved args must be zero. Refined by
 `c_q_call_refines` / `c_q_destroy_refines` in `Qubes_B.thy`.
 
-### Packet plane (S3, built)
+### Packet plane (S3, built as staged ELFs — not shipped)
 
 AppVM → firewall → net by R-only cap grants, never by copy; control
 moves as `T_CALL(net.send, slot, len)` / `T_DECIDE` / `T_DELIVER` /
 `T_FWD[6, slot, len, h]` / `T_DONE[7, slot, 0, 0]`. The firewall
-(`userspace/firewall/v2_main.c` → `userspace/build/firewall.elf`) runs a
+(`userspace/firewall/v2_main.c` → `build/firewall.elf`, explicit target;
+staged, see `userspace/STAGING.md`) runs a
 single-flight pipeline: one RECV per loop iteration, MAP slot 8 at
 scratch vpn 8, `fw_decide` (`userspace/firewall/fw.h`: first-match-wins,
 default-deny, IPv4/TCP-UDP/ports, `len ≤ 1514`) over the bytes — ALLOW
 grants R onward + `SEND T_FWD`, ASK and DENY unmap + reply INVALID +
 `FW: deny` (no prompter path, so Ask resolves as deny). The net stub
-(`userspace/net/v2_main.c` → `userspace/build/net.elf`) honors only
+(`userspace/net/v2_main.c` → `build/net.elf`, explicit target; staged) honors only
 `T_FWD` stamped `sender_qube == FW_QUBE` (4) with `slot == NET_IN_SLOT`
 (8): it MAPs, recomputes `qube_fnv1a` (C FNV-1a; Qubes_C models it as the pkt_hash byte-sum stand-in) over `len` bytes, and compares to
 the announced hash — mismatch is a silent drop (spoof-class, no oracle),
@@ -296,7 +297,7 @@ gets `R_DENY`), reseeding its DRBG per service.
 | Layer | Owner | Hardware touch | IPC |
 |---|---|---|---|
 | L0 address mechanics | kernel (`kernel/kboot.c`) | maps LFB + ECAM leaves ONLY into tid-10 tables, no display code | none (existing gates) |
-| L1 display server | gui ELF tid 10 / qube 8 (`userspace/gui/v2_main.c` → `userspace/build/gui.elf`, initrd 10) | binds bochs-display via bus-0 PCI scan, owns LFB leaf | serves FILL on EP10, replies R_OK/R_DENY |
+| L1 display server | gui ELF tid 10 / qube 8 (`userspace/gui/gui_hw.c` → `userspace/build/gui.elf`, initrd 10) | binds bochs-display via bus-0 PCI scan, owns LFB leaf | serves FILL on EP10, replies R_OK/R_DENY |
 | L2 paint client | thread A qube 0 (`kernel/user.c`) | NONE — pixels only via server | SENDs FILL to EP10, RECVs reply on EP0 |
 | L3+ (S4b pilot BUILT no-bump; S4c not built) | thread-A qube 0 pilot legs (`kernel/user.c`) | NONE — pixels only via server | SURF_CREATE 7 / SURF_DESTROY 8 / COMPOSE 9 on EP10, NSURF=4 40x30 |
 

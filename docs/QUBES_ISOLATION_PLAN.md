@@ -92,7 +92,7 @@ minted at creation by AdminVM; the label travels on every IPC (like
 | NetVM/FirewallVM split | `net` qube (`userspace/net/v2_main.c` → `userspace/build/net.elf`, initrd 4, thread 6, qube 5) + `firewall` filter server (`userspace/firewall/fw.h` + `userspace/firewall/v2_main.c` → `userspace/build/firewall.elf`, initrd 3, thread 5, qube 4); host tests `tests/test_netfw.c` + `tests/test_qargs.c`; proofs `kernel/isabelle/Qubes_C.thy` | [HAVE] S3 (USB HCI still TODO) |
 | Encrypted storage | `cryptblk` qube (blk MMIO+IRQ, sector AEAD, `/dev/blk0` ciphertext + `/` plaintext views: `userspace/cryptblk/v2_main.c` → `userspace/build/cryptblk.elf`, initrd 9, thread 9, qube 7) + `vault` qube (KEKs/VMK, per-label slot release: `userspace/vault/v2_main.c` → `userspace/build/vault.elf`, initrd 8, thread 8, qube 6); crypto `userspace/crypt/`; host tests `tests/test_aead.c` + `tests/test_crypt.c`; proofs `kernel/isabelle/Qubes_D.thy` | [HAVE] FDE (templates/overlays/disposables/updates/backup stay TODO) |
 | USBVM | `usb` qube + new USB HCI driver (bulk-only first, no isochronous) | [TODO] S3 |
-| GUI domain | `gui` server (`userspace/gui/v2_main.c` → `userspace/build/gui.elf`, initrd 10, thread 10, qube 8; FILL tag 6, R_OK 0/R_DENY -1; host test `tests/test_gui.c`; proofs `max_eps = 11` + `pci_scan_covers`-family in `kernel/isabelle/V2_C.thy`) | [HAVE] S4a (bring-up: bochs bind + FILL service + 4-leg pattern; markers `GUI: up` / `DEVMMIO: owner pages distinct` / `GUI: fill ok`); S4b pilot BUILT 2026-10-02 (server-owned surfaces 4x40x30, tags 7/8/9 on EP10, 20px chrome, marker `GUI: composed ok`); S4c input BUILT 2026-10-04 (virtio-kbd/mouse over tid-10-only leaves `l1_t[10][9]`/`[10]`, WAIT-driven single-qube console, markers `INPUT: kbd found` / `INPUT: mouse found` / `INPUT: kbd and mouse ready`; focus/clipboard stay [TODO]) |
+| GUI domain | `gui` server (`userspace/gui/gui_hw.c` → `userspace/build/gui.elf`, initrd 10, thread 10, qube 8; FILL tag 6, R_OK 0/R_DENY -1; host test `tests/test_gui.c`; proofs `max_eps = 11` + `pci_scan_covers`-family in `kernel/isabelle/V2_C.thy`) | [HAVE] S4a (bring-up: bochs bind + FILL service + 4-leg pattern; markers `GUI: up` / `DEVMMIO: owner pages distinct` / `GUI: fill ok`); S4b pilot BUILT 2026-10-02 (server-owned surfaces 4x40x30, tags 7/8/9 on EP10, 20px chrome, marker `GUI: composed ok`); S4c input BUILT 2026-10-04 (virtio-kbd/mouse over tid-10-only leaves `l1_t[10][9]`/`[10]`, WAIT-driven single-qube console, markers `INPUT: kbd found` / `INPUT: mouse found` / `INPUT: kbd and mouse ready`; focus/clipboard stay [TODO]) |
 | TemplateVM + overlays | `vfs_server` extensions: ro root caps + per-qube rw overlay, COW | [TODO] S5 |
 | DisposableVMs | `mem_server` overlay-from-template + destroy-on-close | [TODO] S5 |
 | Updates | atomic template swap + hash pin + rollback slot | [TODO] S5 |
@@ -287,7 +287,7 @@ usb         AdminVM     device.attach ask   "attach USB device?"
   - S4a BUILT (bring-up): `userspace/gui/rect.h` + `pci.h`
     (800×600×4 geometry, `rect_off`/`rect_fill_ok`, `pci_cfg_off`/
     `pci_bar_ok`, bochs 0x1234/0x1111 from QEMU source) +
-    `userspace/gui/v2_main.c` (L1 server: bus-0 ECAM scan, bochs bind,
+    `userspace/gui/gui_hw.c` (L1 server: bus-0 ECAM scan, bochs bind,
     LFB-leaf paint, FILL loop on EP10, server-paints-nothing) +
     thread-A 4 FILL legs (`kernel/user.c`: clear + red/green/blue bars)
     + boot wiring (`kernel/kboot.c`: tid 10/qube 8/EP10, `l1_t[10][6]`/

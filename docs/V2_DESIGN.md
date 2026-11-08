@@ -588,7 +588,7 @@ per-function where not).
     `GUI_FB_MAX 800*600*4`, `rect_off`/`rect_fill_ok`) +
     `userspace/gui/pci.h` (`PCI_ECAM_BASE 0x30000000`,
     `pci_cfg_off`/`pci_bar_ok`, `BOCHS_VEN 0x1234`/`BOCHS_DEV 0x1111`
-    fetched from QEMU source) + `userspace/gui/v2_main.c`
+    fetched from QEMU source) + `userspace/gui/gui_hw.c`
     (L1 display server: bus-0 ECAM scan, bochs bind, FILL service on
     EP10, `GUI_TID 10`/`GUI_QUBE 8`/`GUI_EP 10`, `FILL 6`,
     `R_OK 0`/`R_DENY -1`) + `userspace/gui/gui_start.S`

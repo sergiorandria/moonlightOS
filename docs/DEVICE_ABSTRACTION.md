@@ -117,7 +117,7 @@ Index | Owner (tid) | VPN1 | Pages | Virtio ID
 - DMA buffer management
 - File system operations
 
-#### Input Driver (`userspace/drivers/virtio_input.c`)
+#### Input Driver (`userspace/gui/virtio_input.c`)
 - Keyboard and mouse handling
 - Virtqueue programming
 - Event parsing
@@ -205,14 +205,14 @@ Index | Owner (tid) | VPN1 | Pages | Virtio ID
 - **Owner:** T_GUI (thread 10)
 - **MMIO UVA:** 0x81200000 (kbd), 0x81400000 (mouse)
 - **IRQ Bit:** KBD_IRQ_BIT (0x4), MOUSE_IRQ_BIT (0x8)
-- **Userspace Driver:** `userspace/drivers/virtio_input.c`
+- **Userspace Driver:** `userspace/gui/virtio_input.c`
 - **Features:** Keyboard, mouse events
 
 ### GUI (PCI Bochs Display)
 - **Owner:** T_GUI (thread 10)
 - **MMIO UVA:** 0x81000000 (LFB), 0x80E00000 (ECAM)
 - **IRQ:** None (polling mode)
-- **Userspace Driver:** `userspace/gui/v2_main.c`
+- **Userspace Driver:** `userspace/gui/gui_hw.c`
 - **Features:** Framebuffer, VBE mode setting
 
 ## Reserved Devices

@@ -1,4 +1,5 @@
 /* userspace/net/v2_main.c - Net ELF (U-mode): firewall RX audit, virtio
+ * STAGED: not in `all` or the initrd (see userspace/STAGING.md).
  * TX/RX, UDP datagrams and TCP sockets over one RPC endpoint.
  *
  * Freestanding rv64, V2 UABI only (ecalls 0..7, see kernel/kboot.c). Linked

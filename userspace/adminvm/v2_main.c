@@ -9,8 +9,9 @@
  * NOTIFYs it per ask), then runs a WAIT loop: on wake, RECV the queued
  * T_ASK record, print the pinned hash, show the y/n prompt via PUTC, and
  * SEND the T_DECIDE verdict back. There is no GETC in the V2 UABI, so this
- * stage auto-approves after displaying the prompt (the decision bytes
- * still travel the full SEND/RECV + hash re-check path in the broker).
+ * staged service DENIES (decide byte 0) after showing the prompt; it must
+ * never auto-approve. See userspace/STAGING.md. The decision bytes still
+ * travel the full SEND/RECV + hash re-check path in the broker.
  *
  * Non-ASK messages taken by accident are re-SENT (cooperative
  * addressed-EP sharing with the broker). All state is stack-local; string
@@ -173,13 +174,13 @@ void adminvm_main(void)
             u_puts(" hash=");
             u_puthex64(h);
             u_putc('\n');
-            /* Console y/n prompt via PUTC; no GETC in the V2 UABI, so
-             * this stage auto-approves after showing the prompt. */
-            u_puts("ADMIN: approve? [y/n] y\n");
+            /* Console y/n prompt via PUTC; no GETC in the V2 UABI, so this
+             * staged service denies. Never auto-approve (STAGING.md). */
+            u_puts("ADMIN: approve? [y/n] n (no input path: deny)\n");
 
             dec[0] = T_DECIDE;
             dec[1] = idx;
-            dec[2] = 1; /* approve */
+            dec[2] = 0; /* deny: fail closed without a real decision */
             dec[3] = h; /* pinned hash: broker re-checks */
             u_send(3, dec, 4);
 

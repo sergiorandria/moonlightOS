@@ -1,4 +1,5 @@
 /* sched_server - userspace policy, kernel enforces mechanism
+ * STAGED: not in `all` or the initrd (see userspace/STAGING.md).
  * Kernel only exposes SchedContext bind and partition creation. Policy lives here.
  * Uses integer arithmetic (budget*100/period) like kernel's sched_is_schedulable, no float.
  */

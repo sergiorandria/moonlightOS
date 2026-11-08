@@ -1,4 +1,5 @@
 /* userspace/firewall/v2_main.c - S3 firewall ELF (U-mode, phase 1).
+ * STAGED: not in `all` or the initrd (see userspace/STAGING.md).
  *
  * Freestanding rv64, V2 UABI only (ecalls 0..7, see kernel/kboot.c). Linked
  * at the frame-window base via userspace/v2_user.ld; entry is _v2_start

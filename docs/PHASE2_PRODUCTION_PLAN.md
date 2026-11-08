@@ -574,7 +574,7 @@ If Phase 2 introduces critical issues:
 
 ## References
 
-- Network Architecture: `docs/NETWORK_ARCHITRACTION.md`
+- Network Architecture: `docs/NETWORK_ARCHITECTURE.md`
 - Device Architecture: `docs/DEVICE_ABSTRACTION.md`
 - Network Troubleshooting: `docs/NETWORK_TROUBLESHOOTING.md`
 - Device Troubleshooting: `docs/DEVICE_TROUBLESHOOTING.md`
