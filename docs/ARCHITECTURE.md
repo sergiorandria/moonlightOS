@@ -466,7 +466,7 @@ validates the ABI headers).
    `user.c` rodata ban (immediates-only U-mode code).
 3. **Isabelle**: `isabelle build -D kernel/isabelle -v` (session V2 =
     V2_A + V2_B + V2_C (endpoint-indexed: `ep_separation_send` /
-    `ep_separation_recv` + `no_cross_deliver`; S4a: `max_eps = 11` +
+    `ep_separation_recv` + `no_cross_deliver`; S4 display: `max_eps = 11` +
     `pci_scan_covers`-family) + V2_D + Qubes_A + Qubes_B + Qubes_C + Qubes_D; anti-vacuity gate: no sorry,
     no `≡ True` invariants).
 4. **Kernel build**: `make -C kernel` (clang, rv64imac, freestanding).

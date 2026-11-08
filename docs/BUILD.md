@@ -75,8 +75,8 @@ tools/verify.sh
 Stages: host unit tests (ABI regression, servers + shell, driver host-sims,
 freestanding libc, v2 IPC/caps, qube ask-args `test_qargs`, firewall/net
 `test_netfw`, FDE `test_aead` KATs + `test_crypt` layout/slots, RNG
-`test_rng` mixer/scan KATs, S4a
-`test_gui` pixel + PCI KATs) → production gates (linker layout: no
+`test_rng` mixer/scan KATs, S4d display geometry `test_gui` + compositor
+`test_compositor` KATs) → production gates (linker layout: no
 PROGBITS inside the `[_bss,_bss_end)` clear range; `user.c` rodata ban) →
 Isabelle `kernel/isabelle` session (`V2` + `Qubes_A` + `Qubes_B` + `Qubes_C` + `Qubes_D`, anti-vacuity gate) →
 kernel build → QEMU text smoke. All `PASS` required before pushing
@@ -100,79 +100,50 @@ via `vmm_probe`, so no blk change was needed. It attaches `-device
 virtio-rng-device` for the vault RNG (`verify.sh [4/4]` uses the same
 device — without it the vault parks marker-free and the `RNG: up` gate
 fails). It attaches `-device
-bochs-display` (S4a: the display server needs its PCI display device even
+bochs-display` (S4d: the display server needs its PCI display device even
 headless — `run_qemu.sh` falls back to bochs when `VGA_ARGS` is empty, and
 `verify.sh [4/4]` uses the same single cmdline; `-display none` keeps the
 hardware, the `GUI:` readiness markers prove it). It also attaches a 256M raw `virtio-blk` disk
 (`kernel/build/moonlight-disk.img`) for the userspace block compartment;
-use `--no-disk` to boot diskless. Expect:
+use `--no-disk` to boot diskless. Expect (lines from different threads
+interleave, so the order varies):
 
 ```
 v2 stage2: S-mode entry (OpenSBI)
 v2: satp Sv39 on, U-bit split (k U=0 / u U=1), SUM=0
+INPUT: kbd found
+INPUT: mouse found
+INPUT: serial console bound
+GUI: bochs 800x600x32
+DEVMMIO: owner pages distinct
 [spawn] mem_server ELF ok
-[spawn] qrexec ELF ok
-[spawn] adminvm ELF ok
-[spawn] firewall ELF ok
-[spawn] net ELF ok
+[spawn] shell ELF ok
+[spawn] console ELF ok
+[spawn] tty ELF ok
 [spawn] vault ELF ok
 [spawn] cryptblk ELF ok
-GUI: bochs bound
 [spawn] gui ELF ok
-GUIQ: labels ok
-GUI: up
-QUB: qube0 qube1 up
-RNG: up
-VAULT: up
-VAULTQ: labels ok
-CRYPTQ: labels ok
-CRYPT: up
-CRYPT: locked
-CRYPT: unlock ok
-CRYPT: rw ok
-CRYPT: wrong-key denied
-CRYPT: leak denied
-CRYPT: no volume
-CRYPT: formatted # first boot on a fresh image; later boots print `CRYPT: volume ok` (gate accepts either)
-NETQ: labels ok
-QUB: xread denied
-QREXEC: ask
-QREXEC: allow
-QREXEC: deny
-AUD: 3 entries # S2 audit leg
-AUD: full ok # audit-cap self-test (64 appends ok, 65th OVERFLOW intact, helper refuses/appends)
-FW: allow
-FW: deny
-LEAK: denied
-SPOOF: ignored
-AUD: 3 entries # S3 audit leg
-FW: up
-NET: up
-NET: link up
-NET: tx ok
-NET: irq ok
-v2: entering U-mode thread A
-B00pn
-A10pg
-W1
-MEM-SRV
-MEM / CAP / OK invoke reports, DU: vpn0 mirrored, NP
-QREXEC: admin registered # live handshake (admin HELLO->EP3, RECV EP4 [R_OK], NOTIFY(0,2); thread A WAITs bit 2 post-W1)
-VAULT: live ok # thread-A ask leg: keys.sign T_CALL->ASK->DECIDE->DELIVER to EP8
-AUD: deny rpc=2 # thread-A deny leg: clipboard DENY (R_DENY consumed by A)
-GUI: fill ok # S4a: first validated FILL (thread-A 4-leg pattern: clear + red/green/blue bars)
-GUI: composed ok # S4b: first COMPOSE
-no runnable left; parking cpu
+Services: mem+console+tty+vault+cryptblk+gui up
+v2: entering U-mode
+...
+GUI: thread 10 starting
+GUI: Bochs VGA found (dev=...)
+GUI: framebuffer initialised
+GUI: keyboard ready
+GUI: mouse ready
+GUI: serial input ready
+GUI: desktop ready
+GUI: composed ok
+...
+SHELL: moonsh prompt up
 ```
 
-Live-traffic handshake note: after `W1`, thread A blocks in a second
-`V2_WAIT` for bit 2; admin SENDs `HELLO`→EP3, RECVs EP4 for the
-broker's `[R_OK]` reply (without this RECV the broker's reply SEND
-would wedge it against admin's WAIT below), then `NOTIFY`s tid 0 bit 2
-and enters its WAIT loop. Thread A then drives two SEND+RECV pairs
-over EP3 (keys.sign → `[1]` R_PENDING; clipboard → `[-1]` R_DENY —
-reply words, never the `usend` return). Any deviation parks A
-marker-free and the `[4/4]` gate FAILs on the missing markers above.
+The boot also injects one deliberate cross-thread read (the gate's R1.1
+fault pin) and prints `GUI: composed ok` only after thread 0's
+WM_CREATE / WM_FILL / WM_TEXT + COMPOSE calls each returned `R_OK`.
+`qrexec_server`, `adminvm`, `firewall`, `net`, `vfs_server` and
+`sched_server` are staged, not in the boot image; see
+`userspace/STAGING.md`.
 
 FDE honesty notes: the smoke KEK derives from the vault virtio-rng seed
 via PBKDF2 with the per-volume header salt at small smoke iters

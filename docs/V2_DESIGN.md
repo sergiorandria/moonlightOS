@@ -1,6 +1,6 @@
 # Moonlight v2 — Design: a verifiable RISC-V CHERI microkernel
 
-Status: DESIGN + Stages 0–3 and S4a built (see §9 for per-stage BUILT notes).
+Status: DESIGN + Stages 0–3 and the S4 display stack (S4a–S4d) built (see §9 for per-stage BUILT notes).
 Every section ends with what must exist before the next begins. Only §9
 stage entries marked BUILT are claimed as built. The v2/ tree was merged
 into the repo root on 2026-09-14: this repo is now the single codebase.
@@ -582,28 +582,30 @@ per-function where not).
     (S6), §7 non-goals unchanged; demo-convention brittleness (D,
     harness owner: `verify.sh`/`run_qemu.sh` hardening).
 
-- **S4a — GUI bring-up (Qubes S4 partial, not Stage 4 time/console).**
-  - BUILT 2026-09-25: layered display stack — `userspace/gui/rect.h`
-    (`GUI_W 800`, `GUI_H 600`, `GUI_BPP 4`, `GUI_STRIDE 800*4`,
-    `GUI_FB_MAX 800*600*4`, `rect_off`/`rect_fill_ok`) +
-    `userspace/gui/pci.h` (`PCI_ECAM_BASE 0x30000000`,
-    `pci_cfg_off`/`pci_bar_ok`, `BOCHS_VEN 0x1234`/`BOCHS_DEV 0x1111`
-    fetched from QEMU source) + `userspace/gui/gui_hw.c`
-    (L1 display server: bus-0 ECAM scan, bochs bind, FILL service on
-    EP10, `GUI_TID 10`/`GUI_QUBE 8`/`GUI_EP 10`, `FILL 6`,
+- **S4 display — bring-up to windowed compositor (S4a–S4d built; Qubes S4 partial, not Stage 4 time/console).**
+  - BUILT 2026-09-25 → 2026-11-08: layered display stack —
+    `userspace/gui/rect.h` (`GUI_W 800`, `GUI_H 600`, `GUI_BPP 4`,
+    `GUI_STRIDE 800*4`, `GUI_FB_MAX 800*600*4`, `rect_off`/
+    `rect_fill_ok`) + `userspace/gui/pci.h` (`PCI_ECAM_BASE
+    0x30000000`, `pci_cfg_off`/`pci_bar_ok`, `BOCHS_VEN 0x1234`/
+    `BOCHS_DEV 0x1111`) + `surf.h`/`wm.h`/`chrome.h`/`display.h`
+    (four 400×300 client surfaces, outer/client rect math, chrome
+    band, RPC tags) + `compositor.c` (z-order, occlusion, hit/raise) +
+    `userspace/gui/gui_hw.c` (L1 display server: bus-0 ECAM scan,
+    bochs bind, LFB + 4 MB RAM compositor arena, terminal FILL and
+    window RPCs on EP10, `GUI_TID 10`/`GUI_QUBE 8`/`GUI_EP 10`,
     `R_OK 0`/`R_DENY -1`) + `userspace/gui/gui_start.S`
     (vault-start clone) built as `userspace/build/gui.elf`, packed as
     initrd index 10 (`tools/mkinitrd.sh` order 0–10) and SPAWNed at
-    boot into tid 10 / qube 8 (`kernel/kboot.c`, `[spawn] gui ELF ok`)
-    + thread-A 4 FILL legs (`kernel/user.c`: fullscreen black clear
-    + 3 full-width 100px bars red y=100 / green y=250 / blue y=400,
-    geometry 800×600×4, `xy=x<<16|y`/`wh=w<<16|h`, 32-bit XRGB in
-    word 3 low 32 bits, each leg SEND EP10 expect 0 + RECV EP0 expect
-    `[R_OK=0]`, marker-free park on deviation). Host-tested by
-    `tests/test_gui.c` (`PASS: test_gui`, gated in `verify.sh [1f]`);
-    smoke-pinned by `GUI: up` + `GUI: fill ok` (gated in
-    `verify.sh [4/4]`; boot also prints
-    `GUI: bochs bound` + `GUIQ: labels ok`). Proved in
+    boot into tid 10 / qube 8 (`kernel/kboot.c`, `[spawn] gui ELF ok`).
+  - S4d boot demo (`kernel/user.c`, thread 0): WM_CREATE two
+    overlapping 300×200 windows, WM_FILL + WM_TEXT each client area,
+    then COMPOSE. Every call is SEND EP10 + reply RECV EP0 expecting
+    `[R_OK=0]`; any denial parks marker-free. The server prints
+    `GUI: desktop ready` on its first present and `GUI: composed ok`
+    once COMPOSE accepts a visible window set. Host-tested by
+    `tests/test_gui.c` + `tests/test_compositor.c` (`verify.sh [1f]`);
+    the two boot markers are gated in `verify.sh [4/4]`. Proved in
     `kernel/isabelle/V2_C.thy` (`max_eps = 11` replay: per-thread EPs
     incl. EP10 pinned by `ep_separation_send`/`ep_separation_recv` +
     `no_cross_deliver` (unchanged, still cited), gui reach by
@@ -616,22 +618,20 @@ per-function where not).
     `Qubes_D.thy` `FDE_C_MAX_THREADS = 11`); svc/rpc tables unchanged.
   - Layers (binding): L0 address mechanics (kernel maps leaves only,
     no display code) / L1 display server (gui ELF tid 10 qube 8: binds
-    PCI, owns LFB leaf, serves FILL on EP10, replies R_OK/R_DENY) /
-    L2 paint client (thread A qube 0: no hardware touch — pixels only
-    via server, SENDs FILL to EP10, RECVs reply on EP0) / L3+ S4b/c
-    (future ELFs via server RPCs, own bumps — not built). Invariants:
-    (a) exactly one hardware path (LFB + ECAM windows ONLY in tid-10
-    tables via `vm_wire_device_leaves`, one page per device leaf; kernel
-    holds no
-    display code — no PCI structs, no pixel math — mechanics only);
-    (b) all cross-layer traffic is addressed IPC with kernel-stamped
-    senders (client→server FILL on EP10 via one qube0→gui QX grant,
-    server→client reply to stamped snd on EP0); (c) least privilege
-    per layer (client names pixels only through validated FILL rects;
-    server touches no other qube's memory; S4b/c add RPCs, never
-    mappings). Server-paints-nothing: every on-screen pixel arrives
-    through a validated FILL (even the test pattern is client-driven;
-    first-valid FILL prints `GUI: fill ok` once via `gui_announced`).
+    PCI, owns LFB + 4 MB RAM compositor arena, paints the terminal
+    surface, chrome and window composites) / L2 client demo (thread 0
+    qube 0: no hardware touch — pixels only through WM RPCs, replies
+    on EP0). Invariants: (a) exactly one hardware path (LFB + ECAM +
+    arena windows ONLY in tid-10 tables via `vm_wire_device_leaves`;
+    kernel holds no display code — no PCI structs, no pixel math —
+    mechanics only); (b) all cross-layer traffic is addressed IPC with
+    kernel-stamped senders (client→server call on EP10 via one
+    qube0→gui QX grant, server→client reply to stamped snd on EP0);
+    (c) least privilege per layer (a client names pixels only through
+    rectangles validated against its own surface; it cannot reach the
+    LFB, the chrome, another window's surface, or the terminal
+    surface). The arena adds no threads, endpoints, qubes, caps or
+    frames.
   - Bump set 11/11/9/40 (all-or-nothing): `V2_CAP_THREADS`/`NTHREADS`
     10→11, `V2_NEP`/`max_eps` 10→11 (EP10 must exist for the server's
     RECV; `_Static_assert` 11<=11 holds; `V2_MSG_MAX 4`/`V2_IPC_Q 16`/
@@ -646,8 +646,11 @@ per-function where not).
     PCI-bar precedent matching the virtio scan; bus-0-only — QEMU
     places bochs on bus 0, full 256-bus scan is YAGNI until USB);
     (b) layer split L0/L1/L2 ratified (kernel maps, ELF scans+paints,
-    thread A drives — no kernel display code by construction);
-    (c) server-paints-nothing ratified (maximally layered);
+    thread 0 drives the S4d demo — no kernel display code by
+    construction);
+    (c) server-owned chrome: the server paints the title bar and frame,
+    so clients cannot forge them (S4d supersedes the S4a
+    server-paints-nothing rule);
     (d) `V2_NEP` bump mechanics: `kernel/ipc.h` 10→11 plus stale
     `V2_THREADS_MAX` 8→11 doc-only fix (unused, grep-verified);
     (e) U-leaf range sizing: LFB U-window is one l0 table (2 MB,
@@ -658,39 +661,38 @@ per-function where not).
     `GUI_ECAM_UVA 0x80E00000`, Task-2 VAs implemented verbatim);
     kernel BAR0 programming (assigns 0x40000000 + MEM/master) is
     guest PCI enumeration mechanics (QEMU leaves BARs unprogrammed,
-    ELF `pci_bar_ok` rejects base 0 — accepted as mechanics, S4b may
-    move it into the ELF); (f) `eval`-free proofs (`simp`/`arith`/
+    ELF `pci_bar_ok` rejects base 0 — accepted as mechanics, a later
+    stage may move it into the ELF); (f) `eval`-free proofs (`simp`/`arith`/
     `blast` only — FDE giant-numeral lesson; `pci_demo_bar_ok` simp
     on `mod` held in Isabelle2025-2 with arith fallback noted).
   - CLOSED HOLES: `userspace/drivers/vga.c` fiction stays frozen —
     untouched (shape reference for pixel math only, fixed 0x40000000
     framebuffer never mapped by the v2 kernel).
-  - KNOWN DEFERRED / honest remainder (not built): S4b (surfaces,
-    compositor, trusted chrome) / S4c remainder (focus, clipboard
-    RPC — input/keyboard + single-qube console BUILT 2026-10-04, see
-    the S4c entry below); `kbd.c` gap stays open (referenced by
-    `run_qemu.sh`, file absent in-tree, owned by S4c); fallback display devices (ramfb,
-    virtio-gpu — bochs-only this stage); multi-bus PCI scan (bus-0
-     only); resolution assumed 800×600×32 from QEMU default, unchecked
-     (explicit VBE programming deferred to S4b, no scaling); Stage 4
-     time/console, USB HCI + `usb` qube,
-    RX-from-wire, live AppVM→firewall→net traffic, §7 non-goals
-    unchanged.
+  - KNOWN DEFERRED / honest remainder (not built): per-qube window
+    clients (only the in-kernel thread-0 demo talks WM), focus gesture,
+    clipboard RPC, trusted input indicator, `kbd.c` (no such file
+    in-tree; the v2 path uses virtio-input + serial), fallback display
+    devices (ramfb, virtio-gpu — bochs-only this stage), multi-bus PCI
+    scan (bus-0 only), resolution negotiation (800×600×32 assumed from
+    the QEMU default; no VBE programming or scaling), mouse-button
+    actions; Stage 4 time/console, USB HCI + `usb` qube, RX-from-wire,
+    live AppVM→firewall→net traffic, §7 non-goals unchanged.
 - **S4c — VirtIO keyboard/mouse input + single-qube console.**
   - BUILT 2026-10-04: gui ELF (tid 10, qube 8) binds virtio-input over
     tid-10-only U-leaves (`l1_t[10][9]` kbd / `l1_t[10][10]` mouse, each
     one page via `vm_wire_device_leaves`, `DEVMMIO: owner pages distinct`;
     `KBD_IRQ_BIT 0x4` /
-    `MOUSE_IRQ_BIT 0x8` → tid-10 notify, markers `INPUT: kbd found` /
-    `INPUT: mouse found`); phase-split loop (phase 1 pristine S4b
-    FILL/COMPOSE on EP10 tags 6/7/8/9 with no WAIT inside; phase 2
-    WAIT-driven input, poll-only-when-notified, 100×37 console,
-    `INPUT: kbd and mouse ready` + `INPUT: console live`); discovery
+    `MOUSE_IRQ_BIT 0x8` → tid-10 notify; kernel device-probe markers
+    `INPUT: kbd found` / `INPUT: mouse found`, userspace readiness
+    `GUI: keyboard ready` / `GUI: mouse ready` / `GUI: serial input
+    ready`); single WAIT-driven loop (input polls only when notified;
+    console render and compositor RPCs share the loop); discovery
     takes the first dev-18 as mouse, second as keyboard (QEMU
     last-first attach, measured); queue PAs via `V2_INV_FRAME_PA` +
     `fence iorw,iorw`. Host KATs `tests/test_input.c`
     (`PASS: test_input`, gated `verify.sh [1f]`); smoke-pinned by the
-    three `INPUT:` greps (`verify.sh [4/4]`, fail-closed) + device
+    `INPUT: kbd/mouse found` + `GUI: keyboard/mouse ready` greps
+    (`verify.sh [4/4]`, fail-closed) + device
     attach on the QEMU cmdline (`verify.sh`, conditional in
     `run_qemu.sh`); proved by the `ipc_s4c_*` / `input_*` pins in
     `V2_C.thy` (0 sorry, 0 axioms; `max_eps = 11` unchanged). No bump:
