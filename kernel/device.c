@@ -68,6 +68,35 @@ uint64_t l0_uartmmio[512] __attribute__((aligned(4096))); /* UART0 serial input 
 uint64_t l0_guifb[512] __attribute__((aligned(4096)));
 uint64_t l0_guiecam[512] __attribute__((aligned(4096)));
 
+/* One transport register block: transports are consecutive pages at
+ * VIRTIO0_BASE (magic/version/device-id in the first three words). */
+static volatile uint32_t *virtio_transport(int idx)
+{
+    return (volatile uint32_t *)(VIRTIO0_BASE + (unsigned long)idx * DEV_LEAF_STRIDE);
+}
+
+/* IRQ of the first modern (version-2) transport whose device id matches,
+ * skipping the first `skip` matches (virtio-input uses dev id 18 for BOTH
+ * keyboard and mouse). QEMU attaches backends last-first, so scanning for
+ * the identity is the policy, not assuming an index. Returns the IRQ (1+ti)
+ * or VIRTIO_IRQ_NOT_FOUND, so a miss leaves the handler matching nothing. */
+static uint32_t virtio_find(uint32_t dev_id, int skip)
+{
+    for (int ti = 0; ti < VIRTIO_NTRANSPORTS; ti++)
+    { /* bound: 8 */
+        volatile uint32_t *tr = virtio_transport(ti);
+        if (!virtio_ident_match(tr[0], tr[1], tr[2], dev_id))
+            continue;
+        if (skip > 0)
+        {
+            skip--;
+            continue;
+        }
+        return (uint32_t)(1 + ti);
+    }
+    return VIRTIO_IRQ_NOT_FOUND;
+}
+
 /* device_init: virtio transport discovery + IRQ routing + GUI PCI bind.
  * Runs after MMU-on in kboot(); fail-closed on every discovery miss. */
 void device_init(void)
@@ -78,15 +107,7 @@ void device_init(void)
  * transport 0. A found IRQ gets priority 1 + its enable bit with
  * threshold 0 (any priority-1 IRQ fires); none found leaves
  * net_virtio_irq at 0xFFFFFFFF (handler matches nothing, fail closed). */
-for (int ti = 0; ti < VIRTIO_NTRANSPORTS; ti++)
-{ /* bound: 8 */
-    volatile uint32_t *tr = (volatile uint32_t *)(VIRTIO0_BASE + (unsigned long)ti * DEV_LEAF_STRIDE);
-    if (virtio_ident_match(tr[0], tr[1], tr[2], (uint32_t)VIRTIO_DEV_NET))
-    {
-        net_virtio_irq = (uint32_t)(1 + ti);
-        break;
-    }
-}
+net_virtio_irq = virtio_find((uint32_t)VIRTIO_DEV_NET, 0);
 if (net_virtio_irq != VIRTIO_IRQ_NOT_FOUND)
 {
     irq_plic_enable(net_virtio_irq);
@@ -125,15 +146,7 @@ if (net_virtio_irq != VIRTIO_IRQ_NOT_FOUND)
  * No PLIC enable and no IRQ route - the vault owns no IRQ line and polls
  * its own used ring, so RNG_IRQ_BIT_RESERVED stays reserved. The recorded
  * index is consumed solely by vm_wire_device_leaves() for tid 8's leaf. */
-for (int ti = 0; ti < VIRTIO_NTRANSPORTS; ti++)
-{ /* bound: 8 */
-    volatile uint32_t *tr = (volatile uint32_t *)(VIRTIO0_BASE + (unsigned long)ti * DEV_LEAF_STRIDE);
-    if (virtio_ident_match(tr[0], tr[1], tr[2], (uint32_t)VIRTIO_DEV_RNG))
-    {
-        rng_virtio_irq = (uint32_t)(1 + ti);
-        break;
-    }
-}
+rng_virtio_irq = virtio_find((uint32_t)VIRTIO_DEV_RNG, 0);
 /* S4c VirtIO input discovery: mouse (first dev-18) and keyboard
  * (second dev-18). VirtIO-input spec uses device ID 18 for all input
  * devices; the subtype (config.subsel) distinguishes keyboard=1 vs
@@ -148,24 +161,9 @@ for (int ti = 0; ti < VIRTIO_NTRANSPORTS; ti++)
  * 0xFFFFFFFF (handler matches nothing, fail-closed: no input but
  * boot proceeds). */
 {
-    int input_found = 0;
-    for (int ti = 0; ti < VIRTIO_NTRANSPORTS && input_found < 2; ti++)
-    { /* bound: 8 */
-        volatile uint32_t *tr = (volatile uint32_t *)(VIRTIO0_BASE + (unsigned long)ti * DEV_LEAF_STRIDE);
-        if (virtio_ident_match(tr[0], tr[1], tr[2], (uint32_t)VIRTIO_DEV_INPUT))
-        {
-            if (mouse_virtio_irq == VIRTIO_IRQ_NOT_FOUND)
-            {
-                mouse_virtio_irq = (uint32_t)(1 + ti);
-                input_found++;
-            }
-            else if (kbd_virtio_irq == VIRTIO_IRQ_NOT_FOUND)
-            {
-                kbd_virtio_irq = (uint32_t)(1 + ti);
-                input_found++;
-            }
-        }
-    }
+    /* First dev-18 in scan order is the mouse, the second the keyboard. */
+    mouse_virtio_irq = virtio_find((uint32_t)VIRTIO_DEV_INPUT, 0);
+    kbd_virtio_irq = virtio_find((uint32_t)VIRTIO_DEV_INPUT, 1);
 }
 if (kbd_virtio_irq != VIRTIO_IRQ_NOT_FOUND)
 {
@@ -196,7 +194,7 @@ kputs("INPUT: serial console bound\n");
     int ti;
     for (ti = 0; ti < VIRTIO_NTRANSPORTS; ti++)
     { /* bound: 8 */
-        volatile uint32_t *tr = (volatile uint32_t *)(VIRTIO0_BASE + (unsigned long)ti * DEV_LEAF_STRIDE);
+        volatile uint32_t *tr = virtio_transport(ti);
         uint32_t irq = virtio_ident_irq((unsigned)ti);
         uint32_t id;
         if (!virtio_ident_present(tr[0], tr[1]))

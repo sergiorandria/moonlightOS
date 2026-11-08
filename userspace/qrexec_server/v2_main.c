@@ -29,14 +29,9 @@
  */
 #include <stdint.h>
 
-#include "../../kernel/qube.h"
-
-#define V2_PUTC 1
-#define V2_PARK 2
-#define V2_SEND 3
-#define V2_RECV 4
-#define V2_NOTIFY 5
-#define V2_WAIT 6
+#include "../../kernel/qube.h" /* the policy predicates this broker evaluates */
+#include "services/topology.h" /* RPC ids + qube/tid routes, catalog-derived */
+#include "services/v2_uabi.h"  /* syscall numbers + ecall stubs, shared */
 
 #define T_CALL 1
 #define T_DECIDE 2
@@ -44,66 +39,18 @@
 #define T_HELLO 4
 #define T_DELIVER 5
 
-/* Deliver-target table: dst qube -> service tid (= its EP). q0 (demo
- * qube) maps to 0 and is never a deliver target: no allow/ask row has
- * dst qube 0 (boot policy + FDE rows 7-9 audited). Mirrors boot wiring;
- * reviewer checks against kboot qube_of assignments. */
-static const unsigned long svc_of_qube[8] = {0, 2, 3, 4, 5, 6, 8, 9};
-
-/* RPC -> service qube. Rows below address the SERVICE qube as dst;
- * the lookup key is rpc_svc[rpc]. Indexed by rpc id (<10, else
- * INVALID). Mirrors boot wiring; reviewer checks each entry.
- * Ids from this file's defines (NOT the stale S2 comment): net.send
- * is RPC_NET_SEND 3 -> net qube 5; filter.reload is RPC_FILTER_RELOAD
- * 5 -> fw qube 4; rpc 4/6 (NET_FWD/NET_DONE) have no boot row, so 0
- * (INVALID, fail-closed). */
-static const unsigned long rpc_svc[10] = {0, 6, 6, 5, 0, 4, 0, 6, 6, 7};
-/* rpc: 0 unused | 1 keys.sign->vault(6) | 2 clipboard->vault(6)+DENY row
- * 3 net.send->net(5) | 4 net.fwd: no row->INVALID | 5 filter.reload->fw(4)
- * 6 net.done: no row->INVALID | 7 unwrap->vault(6) | 8 rewrap->vault(6)
- * 9 format->cryptblk(7) */
+/* Routing (services/topology.h): ml_rpc_qube_of(rpc) names the qube that must
+ * receive the call, ml_svc_tid(qube) names its owning tid (= its EP). They
+ * return 0 for "no route" / "no service", and 0 is never a service tid, so
+ * both failures share one guard and are audited as a deny. Written in catalog
+ * names, so a renumbered tid or qube cannot leave this file stale. */
 
 #define R_OK 0L
 #define R_PENDING 1L
 #define R_DENY (-1L)
 
-#define RPC_KEYS_SIGN 1
-#define RPC_CLIPBOARD 2
-#define RPC_NET_SEND 3
-#define RPC_NET_FWD 4
-#define RPC_FILTER_RELOAD 5
-#define RPC_NET_DONE 6
-#define RPC_VAULT_UNWRAP 7
-#define RPC_VAULT_REWRAP 8
-#define RPC_VOL_FORMAT 9
-
-#define FW_QUBE 4
-#define NET_QUBE 5
-
-static long u_ecall3(long sys, long a0, long a1, long a2)
-{
-    register long r_a0 asm("a0") = a0;
-    register long r_a1 asm("a1") = a1;
-    register long r_a2 asm("a2") = a2;
-    register long r_a7 asm("a7") = sys;
-    asm volatile("ecall"
-                 : "+r"(r_a0), "+r"(r_a1), "+r"(r_a2)
-                 : "r"(r_a7)
-                 : "memory");
-    return r_a0;
-}
-
-static void u_putc(char c)
-{
-    u_ecall3(V2_PUTC, (long)(unsigned char)c, 0, 0);
-}
-
-static void u_puts(const char *s)
-{
-    while (*s) /* bound: NUL-terminated rodata literal */
-        u_putc(*s++);
-}
-
+/* u_ecall3/u_putc/u_puts/u_send/u_recv/u_reply live in services/v2_uabi.h;
+ * the decimal and hex formatters below are this file's audit-line helpers. */
 static void u_putdec(long v)
 {
     if (v < 0) {
@@ -126,42 +73,9 @@ static void u_puthex64(uint64_t v)
     }
 }
 
-static long u_send(unsigned long ep, const uint64_t *p, unsigned long n)
-{
-    return u_ecall3(V2_SEND, (long)ep, (long)p, (long)n);
-}
-
-/* RECV returns words-written in a0, kernel-stamped sender in a1,
- * sender qube in a2, truncation flag in a3 (explicit, never silent). */
-static long u_recv(unsigned long ep, uint64_t *buf, unsigned long cap,
-                   unsigned long *sender, unsigned long *qube,
-                   unsigned long *ovf)
-{
-    register long r_a0 asm("a0") = (long)ep;
-    register long r_a1 asm("a1") = (long)buf;
-    register long r_a2 asm("a2") = (long)cap;
-    register long r_a3 asm("a3") = 0;
-    register long r_a7 asm("a7") = V2_RECV;
-    asm volatile("ecall"
-                 : "+r"(r_a0), "+r"(r_a1), "+r"(r_a2), "+r"(r_a3)
-                 : "r"(r_a7)
-                 : "memory");
-    *sender = (unsigned long)r_a1;
-    *qube = (unsigned long)r_a2;
-    *ovf = (unsigned long)r_a3;
-    return r_a0;
-}
-
 static long u_notify(unsigned long t, unsigned long bits)
 {
     return u_ecall3(V2_NOTIFY, (long)t, (long)bits, 0);
-}
-
-static void u_reply(unsigned long dst, long v)
-{
-    uint64_t resp[1];
-    resp[0] = (uint64_t)v;
-    u_send(dst, resp, 1);
 }
 
 void qrexec_main(void)
@@ -176,35 +90,33 @@ void qrexec_main(void)
     /* Boot policy table: keys.sign ASK, clipboard DENY, net.send ASK,
      * filter.reload ASK, vault.unwrap ASK (src 0), vault.rewrap ASK
      * (src 3/AdminVM), vol.format ASK (src 3/AdminVM). First match wins.
-     * dst is the SERVICE qube, resolved per call via rpc_svc[rpc]
-     * (qube_decide(&pol, sqb, svc, rpc)); the S2-era collapsed-dst
-     * (every row dst 1 = mem's qube, delivering to
-     * svc_of_qube[1] = mem_server) is retired. The FDE rows pin the
-     * requester src per rpc (unwrap: qube 0; rewrap/format: qube 3)
-     * because T_DELIVER carries no src: the vault/cryptblk distinguish
-     * requesters by rpc. */
+     * dst is the SERVICE qube, named from services/topology.h rather than
+     * written as a literal; qube_decide(&pol, sqb, qube, rpc) matches it.
+     * The FDE rows pin the requester src per rpc (unwrap: QUBE_DEMO;
+     * rewrap/format: QUBE_ADMIN) because T_DELIVER carries no src: the
+     * vault/cryptblk distinguish requesters by rpc. */
     pol.nrules = 7;
     pol.npending = 0;
     pol.naudit = 0;
-    pol.rules[0] = (v2_qrule_t){.src = 0, .dst = 6,
+    pol.rules[0] = (v2_qrule_t){.src = QUBE_DEMO, .dst = QUBE_VAULT,
                                 .rpc = RPC_KEYS_SIGN,
                                 .decision = V2_QDEC_ASK};
-    pol.rules[1] = (v2_qrule_t){.src = V2_QWILD, .dst = 6,
+    pol.rules[1] = (v2_qrule_t){.src = V2_QWILD, .dst = QUBE_VAULT,
                                 .rpc = RPC_CLIPBOARD,
                                 .decision = V2_QDEC_DENY};
-    pol.rules[2] = (v2_qrule_t){.src = 0, .dst = 5,
+    pol.rules[2] = (v2_qrule_t){.src = QUBE_DEMO, .dst = QUBE_NET,
                                 .rpc = RPC_NET_SEND,
                                 .decision = V2_QDEC_ASK};
-    pol.rules[3] = (v2_qrule_t){.src = 3, .dst = 4,
+    pol.rules[3] = (v2_qrule_t){.src = QUBE_ADMIN, .dst = QUBE_FW,
                                 .rpc = RPC_FILTER_RELOAD,
                                 .decision = V2_QDEC_ASK};
-    pol.rules[4] = (v2_qrule_t){.src = 0, .dst = 6,
+    pol.rules[4] = (v2_qrule_t){.src = QUBE_DEMO, .dst = QUBE_VAULT,
                                 .rpc = RPC_VAULT_UNWRAP,
                                 .decision = V2_QDEC_ASK};
-    pol.rules[5] = (v2_qrule_t){.src = 3, .dst = 6,
+    pol.rules[5] = (v2_qrule_t){.src = QUBE_ADMIN, .dst = QUBE_VAULT,
                                 .rpc = RPC_VAULT_REWRAP,
                                 .decision = V2_QDEC_ASK};
-    pol.rules[6] = (v2_qrule_t){.src = 3, .dst = 7,
+    pol.rules[6] = (v2_qrule_t){.src = QUBE_ADMIN, .dst = QUBE_CRYPT,
                                 .rpc = RPC_VOL_FORMAT,
                                 .decision = V2_QDEC_ASK};
 
@@ -216,7 +128,7 @@ void qrexec_main(void)
         unsigned long snd = 0;
         unsigned long sqb = 0;
         unsigned long ovf = 0;
-        long n = u_recv(3, buf, 4, &snd, &sqb, &ovf);
+        long n = u_recv(T_QREXEC, buf, 4, &snd, &sqb, &ovf);
 
         if (n < 1) {
             u_reply(snd, R_DENY);
@@ -246,6 +158,7 @@ void qrexec_main(void)
                     unsigned long a0 = pol.pending[idx].arg0;
                     unsigned long a1 = pol.pending[idx].arg1;
                     unsigned long dstq = pol.pending[idx].dst;
+                    unsigned long dst_tid = ml_svc_tid(dstq);
                     unsigned long srcq = pol.pending[idx].src;
                     if (!qube_audit_room(&pol)) {
                         /* Audit full: dequeue as deny (record best-effort),
@@ -263,15 +176,15 @@ void qrexec_main(void)
                             fwd[1] = rpc;
                             fwd[2] = a0;
                             fwd[3] = a1;
-                            if (dstq >= 8UL || dstq == 0UL) {
-                                /* Never a service: deny-audit, no SEND. */
+                            if (dst_tid == 0) {
+                                /* No service in that qube: deny-audit, no SEND. */
                                 qube_audit(&pol, srcq, dstq, rpc, 0);
                                 u_puts("AUD: deny rpc=");
                                 u_putdec((long)rpc);
                                 u_putc('\n');
                             } else {
                                 /* Backpressure: blocks until a service RECVs. */
-                                u_send(svc_of_qube[dstq], fwd, 4);
+                                u_send(dst_tid, fwd, 4);
                                 u_puts("AUD: allow rpc=");
                                 u_putdec((long)rpc);
                                 u_putc('\n');
@@ -301,26 +214,27 @@ void qrexec_main(void)
 
         {
             unsigned long rpc = (unsigned long)buf[1];
-            /* Service-dst routing: the lookup key is rpc_svc[rpc].
-             * svc 0 is invalid (demo qube, never a deliver target);
-             * rpc >= 10 resolves to qube 8 (no such qube). Either way:
-             * INVALID + deny-audit, no deliver SEND (fail closed). The
-             * caller still gets R_DENY: it rendezvous-waits on its own EP. */
-            unsigned long svc = (rpc < 10) ? rpc_svc[rpc] : 8;
+            /* Resolve the call to its service qube, then check that qube has
+             * an owning service. ml_rpc_qube_of returns 0 for an rpc with no
+             * boot row; ml_svc_tid returns 0 for a qube with no service
+             * (QUBE_DEMO, QUBE_GUI, or out of catalog). Either is INVALID +
+             * deny-audit with no deliver SEND (fail closed). The caller still
+             * gets R_DENY: it rendezvous-waits on its own EP. */
+            unsigned long qube = ml_rpc_qube_of(rpc);
             /* Pin the hash over the received words at call time
              * (24 bytes max, within the <= 512 caller-len bound). */
             uint64_t h = qube_fnv1a((const uint8_t *)&buf[1],
                                     (unsigned long)(n - 1) * 8UL);
             int dec;
-            if (svc == 0 || svc >= 8) {
-                qube_audit(&pol, sqb, svc, rpc, 0);
+            if (ml_svc_tid(qube) == 0) {
+                qube_audit(&pol, sqb, qube, rpc, 0);
                 u_puts("AUD: deny rpc=");
                 u_putdec((long)rpc);
                 u_putc('\n');
                 u_reply(snd, R_DENY);
                 continue;
             }
-            dec = qube_decide(&pol, sqb, svc, rpc);
+            dec = qube_decide(&pol, sqb, qube, rpc);
 
             u_puts("QREXEC: call src=");
             u_putdec((long)sqb);
@@ -329,25 +243,26 @@ void qrexec_main(void)
             u_putc('\n');
 
             if (dec == V2_QDEC_ALLOW) {
-                /* Service-dst deliver: the decide above ran against
-                 * the resolved svc, so delivery targets its EP. The
-                 * guard below is dead by construction (svc is 1..7
-                 * here) but stays fail-closed if the table is edited. */
-                unsigned long dstq = svc;
+                /* Service-dst deliver: the decide above ran against the
+                 * resolved qube, so delivery targets that qube's owning EP.
+                 * The guard below is dead by construction (ml_svc_tid(qube)
+                 * was already checked non-zero) but stays fail-closed if the
+                 * table is edited. */
+                unsigned long dst_tid = ml_svc_tid(qube); /* non-zero: guarded above */
                 uint64_t fwd[4];
                 int k;
                 for (k = 0; k < 4; k++) /* bound: 4 (message words) */
                     fwd[k] = k < n ? buf[k] : 0;
                 fwd[0] = T_DELIVER;
-                if (dstq >= 8UL || dstq == 0UL) {
-                    /* Never a service: deny-audit, no SEND. */
-                    qube_audit(&pol, sqb, svc, rpc, 0);
+                if (dst_tid == 0) {
+                    /* No service in that qube: deny-audit, no SEND. */
+                    qube_audit(&pol, sqb, qube, rpc, 0);
                     u_puts("AUD: deny rpc=");
                     u_putdec((long)rpc);
                     u_putc('\n');
                     u_reply(snd, R_DENY);
                 } else {
-                    if (qube_audit_allow(&pol, sqb, svc, rpc) != 0) {
+                    if (qube_audit_allow(&pol, sqb, qube, rpc) != 0) {
                         /* Audit full: deny-shape print, R_DENY, no SEND. */
                         u_puts("AUD: deny rpc=");
                         u_putdec((long)rpc);
@@ -355,7 +270,7 @@ void qrexec_main(void)
                         u_reply(snd, R_DENY);
                     } else {
                         /* Forward first (backpressure), then reply to caller. */
-                        u_send(svc_of_qube[svc], fwd, 4);
+                        u_send(dst_tid, fwd, 4);
                         u_puts("AUD: allow rpc=");
                         u_putdec((long)rpc);
                         u_putc('\n');
@@ -366,7 +281,7 @@ void qrexec_main(void)
                 v2_qask_t ask;
                 int erc;
                 ask.src = sqb;
-                ask.dst = svc;
+                ask.dst = qube;
                 ask.rpc = rpc;
                 ask.hash = h;
                 ask.arg0 = n >= 3 ? (unsigned long)buf[2] : 0;
@@ -384,7 +299,7 @@ void qrexec_main(void)
                     if (admin_known)
                         u_notify(admin_tid, pol.npending);
                     /* Blocks until the AdminVM RECVs the ask. */
-                    u_send(4, na, 4);
+                    u_send(T_ADMIN, na, 4);
                     u_reply(snd, R_PENDING);
                 } else {
                     /* Queue full: ask_enqueue already deny-audited. */
@@ -392,7 +307,7 @@ void qrexec_main(void)
                     u_reply(snd, R_DENY);
                 }
             } else {
-                qube_audit(&pol, sqb, svc, rpc, 0);
+                qube_audit(&pol, sqb, qube, rpc, 0);
                 u_puts("AUD: deny rpc=");
                 u_putdec((long)rpc);
                 u_putc('\n');

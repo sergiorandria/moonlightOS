@@ -37,12 +37,22 @@
  * R1.1 note: .udata is now mapped into NO thread (per-thread stacks live at
  * UBASE_STACK 0x81000000), so a pointer in [V2_U_TEXT_BASE, V2_U_END) is
  * rejected by the IPC range checks below rather than passing validation and
- * then faulting. Only the live per-thread frame window [0x80800000,
- * 0x82000000) — which also carries the R1.1 private stack windows — is
- * accepted. V2_U_END still anchors the ELF frame window in elf.h. */
+ * then faulting. Only the live per-thread frame window — which also carries
+ * the R1.1 private stack windows — is accepted. */
 #define V2_U_TEXT_BASE 0x80400000UL
 #define V2_U_DATA_BASE 0x80600000UL
+
+/* The live per-thread frame window: vpn N maps VA BASE + N*4096 (vm.c).
+ * Every syscall buffer check, the DMA submit and V2_INV_SYSINFO use this one
+ * pair of bounds; userspace mirrors it as ML_U_FRAME_BASE/ML_U_FRAME_VA
+ * (userspace/include/services/v2_uabi.h).
+ *
+ * V2_U_END stays the one literal: it is both the end of the ELF image area
+ * (elf.h anchors user images there, tools/verify.sh §1e3 parses it) and the
+ * base of the frame window, which begins exactly where the image area ends. */
 #define V2_U_END 0x80800000UL
+#define V2_U_FRAME_BASE V2_U_END
+#define V2_U_FRAME_END 0x82000000UL
 
 /* Range validation limits for overflow-safe checks */
 #define V2_MAX_RANGE_WORDS 262144UL /* 2MB max span (safety limit for u_copy) */
@@ -90,16 +100,25 @@ static inline int v2_range_ok(uintptr_t ua, unsigned long nwords, uintptr_t lo, 
     return 1;
 }
 
-/* SEND buffer: readable per-thread frame window [0x80800000, 0x82000000)
- * (this window also carries the R1.1 private stack windows at 0x81000000).
- * The legacy [0x80400000, 0x80800000) .utext/.udata clause is gone: after
- * R1.1 .udata is unmapped, so accepting it would validate a pointer that
- * then faults (possibly inside u_copy_out_to, under a switched satp). */
+/* A user buffer inside the live frame window [BASE, END). One predicate for
+ * every syscall that touches caller memory (SEND/ASEND copies IN, RECV and
+ * the INVOKE copy-outs), so the accepted window is named in one place. */
+static inline int v2_u_range_ok(uintptr_t ua, unsigned long nwords)
+{
+    return v2_range_ok(ua, nwords, (uintptr_t)V2_U_FRAME_BASE,
+                       (uintptr_t)V2_U_FRAME_END);
+}
+
+/* SEND buffer: readable frame window (which also carries the R1.1 private
+ * stack windows at 0x81000000). The legacy [0x80400000, 0x80800000)
+ * .utext/.udata clause is gone: after R1.1 .udata is unmapped, so accepting
+ * it would validate a pointer that then faults (possibly inside
+ * u_copy_out_to, under a switched satp). */
 static inline int v2_send_range_ok(uintptr_t ua, unsigned long nwords)
 {
     if (!v2_len_ok(nwords))
         return 0;
-    return v2_range_ok(ua, nwords, (uintptr_t)0x80800000UL, (uintptr_t)0x82000000UL);
+    return v2_u_range_ok(ua, nwords);
 }
 
 /* RECV buffer: writable (same live frame window as SEND; text is RX).
@@ -108,7 +127,7 @@ static inline int v2_send_range_ok(uintptr_t ua, unsigned long nwords)
  * range check anyway. */
 static inline int v2_recv_range_ok(uintptr_t ua, unsigned long nwords)
 {
-    return v2_range_ok(ua, nwords, (uintptr_t)0x80800000UL, (uintptr_t)0x82000000UL);
+    return v2_u_range_ok(ua, nwords);
 }
 
 static inline void v2_ep_init(v2_ep_t *ep)

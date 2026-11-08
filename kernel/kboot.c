@@ -15,6 +15,7 @@
 #include "irq.h"
 #include "kinternal.h"
 #include "qube.h"
+#include "services.h" /* service/qube catalog + V2_BOOT_ISOLATED placement */
 #include "stack_layout.h"
 #include "uentry.h"
 
@@ -151,24 +152,13 @@ void kboot(void)
      * the peer's qube (cryptblk requires the reply's sqb == 6; vault's RANDOM
      * arm requires the request's req_qb == 7), so those two services sit in the
      * qubes their own protocol requires. Every other service stays in qube 0.
-     * qube_next stays 1: boot consumes no QCREATE label.
-     * - Thread 0: kernel (qube 0)
-     * - Thread 1: shell/moonsh (qube 0, QX: the liveness prober pings every
-     *   service, so it must cross into qube 6/7)
-     * - Thread 2: mem_server (qube 0)
-     * - Thread 3: console (qube 0)
-     * - Thread 4: tty (qube 0)
-     * - Thread 8: vault (qube 6, QX: replies to qube-7 cryptblk)
-     * - Thread 9: cryptblk (qube 7, QX: requests the qube-6 seed)
-     * - Thread 10: gui (qube 0)
-     */
-    qube_of[1] = 0;  /* Shell */
-    qube_of[2] = 0;  /* mem_server */
-    qube_of[3] = 0;  /* console */
-    qube_of[4] = 0;  /* tty */
-    qube_of[8] = 6;  /* vault */
-    qube_of[9] = 7;  /* cryptblk */
-    qube_of[10] = 0; /* gui */
+     * The placement itself lives in kernel/services.h (V2_BOOT_ISOLATED): one
+     * list feeds this loop and the topology test that cross-checks the qrexec
+     * broker, so the two cannot drift. qube_next stays 1: boot consumes no
+     * QCREATE label. */
+#define V2_PLACE_QUBE(tid, q) qube_of[tid] = (q);
+    V2_BOOT_ISOLATED(V2_PLACE_QUBE)
+#undef V2_PLACE_QUBE
     qube_next = 1;   /* Next available qube for future isolation */
     /* QX grants (see qube_grant_qx): the IPC raw gate denies a cross-qube
      * delivery unless the sender holds QX, so the prober and both ends of the

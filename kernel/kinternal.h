@@ -228,15 +228,8 @@ extern v2_revoke_pair_t v2_revoke_pairs[V2_CAP_THREADS * V2_VPN_SLOTS];
 extern int boot_log_enabled;
 
 /* ---- Console + timer (kboot.c) ---- */
-void sbi_putchar(char c);
+#include "klog.h" /* kputs/kputdec/klog/...: one home, see klog.h */
 void sbi_set_timer(uint64_t stime);
-void kputs(const char *s);
-void kputhex(uint64_t v);
-void kputdec(unsigned long v);
-void klog(const char *s);
-void klog_char(char c);
-void klog_dec(unsigned long v);
-void klog_hex(uint64_t v);
 uint64_t rdtime(void);
 
 /* ---- VM helpers (kboot.c) ---- */

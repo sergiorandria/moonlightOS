@@ -249,6 +249,12 @@ run_test test_virtio_input bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_virti
 run_test test_driver_bounds bash -c "gcc -Wall -Wextra -Werror -I userspace/abi -o /tmp/test_driver_bounds tests/test_driver_bounds.c 2>&1 && /tmp/test_driver_bounds"
 run_test test_rng bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_rng tests/test_rng.c 2>&1 && /tmp/test_rng"
 run_test test_abi_sync bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_abi_sync tests/test_abi_sync.c 2>&1 && /tmp/test_abi_sync"
+# Topology: the qrexec broker's routing tables (qube -> tid, rpc -> qube) are
+# derived in userspace/include/services/topology.h. Nothing in the compiler
+# ties them to where kboot actually spawns each service, so this test asserts
+# that every isolated service owns the qube it is placed in and that each
+# routed rpc reaches the compartment that answers it.
+run_test test_topology bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_topology tests/test_topology.c 2>&1 && /tmp/test_topology"
 # S8: reply matching, bounded deferred stash, overflow-driven backpressure.
 run_test test_ipc_helpers bash -c "gcc -Wall -Wextra -Werror -I userspace/include -I userspace/abi -o /tmp/test_ipc_helpers tests/test_ipc_helpers.c userspace/lib/ipc_helpers.c 2>&1 && /tmp/test_ipc_helpers"
 # Machine lifecycle (V2_POWER -> SBI SRST): the pure action/encoding model the

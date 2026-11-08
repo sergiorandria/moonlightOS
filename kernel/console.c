@@ -34,8 +34,6 @@ void sbi_set_timer(uint64_t stime)
 /* Boot-time logging flag: when 1, print all debug messages.
  * Set to 0 after services spawn to silence runtime IPC/invoke chatter. */
 int boot_log_enabled = 1;
-void kputhex(uint64_t v);
-void kputdec(unsigned long v);
 
 void kputs(const char *s)
 {

@@ -55,70 +55,59 @@ static int sh_info_fetch(void)
            sh_info.version == ML_SYSINFO_VERSION;
 }
 
-/* Bounded string/number builders for the fixed-line hooks. They always
- * NUL-terminate, so the engine can sh_puts() the buffer directly. */
-static unsigned si_put(char *b, unsigned cap, unsigned n, const char *s)
+/* Bounded appenders for the fixed-line hooks. Each copies at most cap-1
+ * bytes, always NUL-terminates and returns the new length, so callers chain
+ * them and hand the finished buffer to sh_puts(). Numbers reuse the engine's
+ * sh_fmt_ulong/sh_fmt_hex (shell_core.h) instead of a second converter. */
+static unsigned si_cat(char *b, unsigned cap, unsigned n, const char *s, unsigned slen)
 {
+    unsigned i;
     if (cap == 0)
-        return n;
-    while (s && *s && n + 1 < cap)
-        b[n++] = *s++;
+        return 0;
+    for (i = 0; i < slen && s[i] != '\0' && n + 1 < cap; i++)
+        b[n++] = s[i];
     b[n] = '\0';
     return n;
 }
 
-static unsigned si_dec(char *b, unsigned cap, unsigned n, unsigned long v)
+static unsigned si_put(char *b, unsigned cap, unsigned n, const char *s)
+{
+    return si_cat(b, cap, n, s, 0xFFFFFFFFu);
+}
+
+static unsigned si_sp(char *b, unsigned cap, unsigned n, unsigned k)
+{
+    while (k-- > 0)
+        n = si_cat(b, cap, n, " ", 1);
+    return n;
+}
+
+static unsigned si_num(char *b, unsigned cap, unsigned n, unsigned long v)
 {
     char tmp[24];
-    unsigned i = 0;
-    do
-    {
-        tmp[i++] = (char)('0' + (v % 10));
-        v /= 10;
-    } while (v != 0 && i < sizeof(tmp));
-    while (i > 0)
-    {
-        if (cap == 0 || n + 1 >= cap)
-            break;
-        b[n++] = tmp[--i];
-    }
-    if (cap > 0)
-        b[n < cap ? n : cap - 1] = '\0';
-    return n;
+    return si_cat(b, cap, n, tmp, (unsigned)sh_fmt_ulong(tmp, v));
 }
 
 static unsigned si_hex(char *b, unsigned cap, unsigned n, unsigned long v)
 {
-    static const char digits[] = "0123456789abcdef";
-    int started = 0;
+    char tmp[24];
     n = si_put(b, cap, n, "0x");
-    for (int shift = 60; shift >= 0; shift -= 4)
-    {
-        unsigned d = (unsigned)((v >> shift) & 0xFUL);
-        if (!started && d == 0 && shift > 0)
-            continue;
-        started = 1;
-        char one[2] = {digits[d], '\0'};
-        n = si_put(b, cap, n, one);
-    }
-    return n;
+    return si_cat(b, cap, n, tmp, (unsigned)sh_fmt_hex(tmp, v, 0));
+}
+
+/* "label<number>": the mem/ipc lines are nothing but these. */
+static unsigned si_kv(char *b, unsigned cap, unsigned n, const char *label, unsigned long v)
+{
+    return si_num(b, cap, si_put(b, cap, n, label), v);
 }
 
 static unsigned si_pad(char *b, unsigned cap, unsigned n, const char *s, unsigned width)
 {
     unsigned used = 0;
-    while (*s && used < width)
-    {
-        char one[2] = {*s++, '\0'};
-        n = si_put(b, cap, n, one);
+    while (s[used] != '\0' && used < width)
         used++;
-    }
-    while (used < width)
-    {
-        n = si_put(b, cap, n, " ");
-        used++;
-    }
-    return n;
+    n = si_cat(b, cap, n, s, used);
+    return si_sp(b, cap, n, width - used);
 }
 
 static const char *sh_task_name(unsigned tid)
@@ -151,31 +140,30 @@ static const char *sh_state_name(unsigned long state)
 
 int moonsh_ps_line(char *buf, unsigned len, unsigned *cursor)
 {
-    unsigned t;
     if (!buf || !cursor || len == 0)
         return 0;
     if (*cursor == 0 && !sh_info_fetch())
         return 0;
-    for (t = *cursor; t < sh_info.threads_total && t < ML_SYSINFO_TASKS; t++)
+    for (unsigned t = *cursor; t < sh_info.threads_total && t < ML_SYSINFO_TASKS; t++)
     {
         const ml_sysinfo_task_t *st = &sh_info.task[t];
         unsigned n = 0;
         *cursor = t + 1;
         if (st->state == ML_TASK_DEAD)
             continue; /* never spawned / reclaimed: not a live process */
-        n = si_pad(buf, len, n, "", 3);
-        n = si_dec(buf, len, n, t);
+        n = si_sp(buf, len, n, 3); /* TID, then the fixed-width columns */
+        n = si_num(buf, len, n, t);
         n = si_put(buf, len, n, " ");
         n = si_pad(buf, len, n, sh_task_name(t), 13);
         n = si_pad(buf, len, n, sh_state_name((unsigned long)st->state), 8);
-        n = si_dec(buf, len, n, (unsigned long)st->qube);
-        n = si_pad(buf, len, n, "", 6);
-        n = si_dec(buf, len, n, (unsigned long)st->caps_used);
-        n = si_pad(buf, len, n, "", 7);
-        n = si_dec(buf, len, n, (unsigned long)st->frames_used);
+        n = si_num(buf, len, n, (unsigned long)st->qube);
+        n = si_sp(buf, len, n, 6);
+        n = si_num(buf, len, n, (unsigned long)st->caps_used);
+        n = si_sp(buf, len, n, 7);
+        n = si_num(buf, len, n, (unsigned long)st->frames_used);
         n = si_put(buf, len, n, "  ");
         n = si_hex(buf, len, n, (unsigned long)st->sepc);
-        n = si_put(buf, len, n, "\n");
+        si_put(buf, len, n, "\n");
         return 1;
     }
     return 0;
@@ -183,23 +171,17 @@ int moonsh_ps_line(char *buf, unsigned len, unsigned *cursor)
 
 int moonsh_mem_status(char *buf, unsigned len)
 {
-    unsigned long used;
     unsigned n = 0;
+    unsigned long total;
     if (!buf || len == 0 || !sh_info_fetch())
         return 0;
-    used = (unsigned long)(sh_info.frames_total - sh_info.frames_free);
-    n = si_put(buf, len, n, "frames: used=");
-    n = si_dec(buf, len, n, used);
-    n = si_put(buf, len, n, " free=");
-    n = si_dec(buf, len, n, (unsigned long)sh_info.frames_free);
-    n = si_put(buf, len, n, " total=");
-    n = si_dec(buf, len, n, (unsigned long)sh_info.frames_total);
-    n = si_put(buf, len, n, " (");
-    n = si_dec(buf, len, n, (unsigned long)sh_info.frames_total * 4UL);
-    n = si_put(buf, len, n, " KiB pool)\nthreads=");
-    n = si_dec(buf, len, n, (unsigned long)sh_info.threads_total);
-    n = si_put(buf, len, n, " uptime=");
-    n = si_dec(buf, len, n, (unsigned long)sh_info.uptime_ms);
+    total = (unsigned long)sh_info.frames_total;
+    n = si_kv(buf, len, n, "frames: used=", total - (unsigned long)sh_info.frames_free);
+    n = si_kv(buf, len, n, " free=", (unsigned long)sh_info.frames_free);
+    n = si_kv(buf, len, n, " total=", total);
+    n = si_kv(buf, len, n, " (", total * 4UL);
+    n = si_kv(buf, len, n, " KiB pool)\nthreads=", (unsigned long)sh_info.threads_total);
+    n = si_kv(buf, len, n, " uptime=", (unsigned long)sh_info.uptime_ms);
     n = si_put(buf, len, n, " ms\n");
     return (int)n;
 }
@@ -209,12 +191,9 @@ int moonsh_ipc_status(char *buf, unsigned len)
     unsigned n = 0;
     if (!buf || len == 0 || !sh_info_fetch())
         return 0;
-    n = si_put(buf, len, n, "ipc: endpoints=");
-    n = si_dec(buf, len, n, (unsigned long)sh_info.endpoints_total);
-    n = si_put(buf, len, n, " sendq=");
-    n = si_dec(buf, len, n, (unsigned long)sh_info.ipc_send_queued);
-    n = si_put(buf, len, n, " recvq-blocked=");
-    n = si_dec(buf, len, n, (unsigned long)sh_info.ipc_recv_waiting);
+    n = si_kv(buf, len, n, "ipc: endpoints=", (unsigned long)sh_info.endpoints_total);
+    n = si_kv(buf, len, n, " sendq=", (unsigned long)sh_info.ipc_send_queued);
+    n = si_kv(buf, len, n, " recvq-blocked=", (unsigned long)sh_info.ipc_recv_waiting);
     n = si_put(buf, len, n, "\n");
     return (int)n;
 }

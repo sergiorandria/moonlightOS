@@ -76,22 +76,7 @@
 #include "../cryptblk/slot.h"
 #include "rng_mix.h"
 #include "rng_scan.h"
-
-#define V2_YIELD 0
-#define V2_PUTC 1
-#define V2_PARK 2
-#define V2_SEND 3
-#define V2_RECV 4
-#define V2_INVOKE 7
-
-#define V2_INV_GRANT 2
-#define V2_INV_MAP 3
-#define V2_INV_UNMAP 4
-#define V2_INV_REVOKE 5
-#define V2_INV_MINT 1
-#define V2_INV_PT_ALLOC 6
-#define V2_INV_WRITE 12
-#define V2_INV_READ 13
+#include "services/v2_uabi.h" /* syscall numbers, DMA descriptor, ecall stubs */
 
 #define V2_RIGHT_R 0x1UL
 
@@ -204,25 +189,10 @@
 #define RNG_R_QDRV_LO 0x090u
 #define RNG_R_QDEV_LO 0x0a0u
 
-/* R1.4: name each device-visible buffer as (vpn, off, len, dir) in OUR own
- * VSpace; the kernel validates ownership and programs the queue. Mirrors
- * kernel/kinternal.h v2_dma_desc exactly (16 bytes). */
-#define V2_INV_DMA_SUBMIT 17 /* (a1 = v2_dma_desc_t[], a2 = count, a3 = ring vpn) */
-#define V2_DMA_DIR_TO_DEV 0u
-#define V2_DMA_DIR_FROM_DEV 1u
-typedef struct
-{
-    uint32_t vpn;
-    uint32_t off;
-    uint32_t len;
-    uint32_t dir;
-} v2_dma_desc_t;
-
 /* DMA frame vpn (net precedent: high vpns 16/17, far from the <8-page
- * ELF image) + frame-window base (kernel/ipc.h V2_U_FRAME_BASE). */
+ * ELF image), mapped at the ABI's frame-window base (services/v2_uabi.h). */
 #define RNG_DMA_VPN 16
-#define RNG_U_FRAME_BASE 0x80800000UL
-#define RNG_DMA_VA (RNG_U_FRAME_BASE + ((unsigned long)RNG_DMA_VPN * 4096UL))
+#define RNG_DMA_VA ML_U_FRAME_VA(RNG_DMA_VPN)
 
 /* Ring geometry is the KERNEL's (kernel/dma_window.h): desc[16] @0,
  * avail @256, used @512, ring metadata reserved below 1024; the 32B sample
@@ -237,8 +207,6 @@ typedef struct
 
 /* Forward declarations: the RNG block above precedes the ecall helpers
  * (kept in net-driver order below); prototypes pin the linkage. */
-static long u_invoke(long op, long a1, long a2, long a3);
-static long u_yield(void);
 static uint64_t u_rdtime(void);
 
 static volatile uint32_t *rng_regs = 0;
@@ -372,88 +340,9 @@ static int vault_read_hw(uint8_t *hw)
     return 1;
 }
 
-static long u_ecall3(long sys, long a0, long a1, long a2)
-{
-    register long r_a0 asm("a0") = a0;
-    register long r_a1 asm("a1") = a1;
-    register long r_a2 asm("a2") = a2;
-    register long r_a7 asm("a7") = sys;
-    asm volatile("ecall" : "+r"(r_a0), "+r"(r_a1), "+r"(r_a2) : "r"(r_a7) : "memory");
-    return r_a0;
-}
-
-static long u_ecall4(long sys, long a0, long a1, long a2, long a3)
-{
-    register long r_a0 asm("a0") = a0;
-    register long r_a1 asm("a1") = a1;
-    register long r_a2 asm("a2") = a2;
-    register long r_a3 asm("a3") = a3;
-    register long r_a7 asm("a7") = sys;
-    asm volatile("ecall" : "+r"(r_a0), "+r"(r_a1), "+r"(r_a2), "+r"(r_a3) : "r"(r_a7) : "memory");
-    return r_a0;
-}
-
-static void u_putc(char c)
-{
-    u_ecall3(V2_PUTC, (long)(unsigned char)c, 0, 0);
-}
-
-static void u_puts(const char *s)
-{
-    while (*s) /* bound: NUL-terminated rodata literal */
-        u_putc(*s++);
-}
-
-/* Single-digit print (slot ids are < 8): avoids a recursive helper. */
 static void u_putdigit(unsigned long v)
 {
     u_putc((char)('0' + (v & 0xFUL)));
-}
-
-static long u_send(unsigned long ep, const uint64_t *p, unsigned long n)
-{
-    return u_ecall3(V2_SEND, (long)ep, (long)p, (long)n);
-}
-
-/* RECV returns words-written in a0, kernel-stamped sender in a1,
- * sender qube in a2, truncation flag in a3 (explicit, never silent). */
-static long u_recv(unsigned long ep, uint64_t *buf, unsigned long cap, unsigned long *sender, unsigned long *qube,
-                   unsigned long *ovf)
-{
-    register long r_a0 asm("a0") = (long)ep;
-    register long r_a1 asm("a1") = (long)buf;
-    register long r_a2 asm("a2") = (long)cap;
-    register long r_a3 asm("a3") = 0;
-    register long r_a7 asm("a7") = V2_RECV;
-    asm volatile("ecall" : "+r"(r_a0), "+r"(r_a1), "+r"(r_a2), "+r"(r_a3) : "r"(r_a7) : "memory");
-    *sender = (unsigned long)r_a1;
-    *qube = (unsigned long)r_a2;
-    *ovf = (unsigned long)r_a3;
-    return r_a0;
-}
-
-static long u_invoke(long op, long a1, long a2, long a3)
-{
-    return u_ecall4(V2_INVOKE, op, a1, a2, a3);
-}
-
-static void u_reply(unsigned long dst, long v)
-{
-    uint64_t resp[1];
-    resp[0] = (uint64_t)v;
-    u_send(dst, resp, 1);
-}
-
-static long u_yield(void)
-{
-    return u_ecall3(V2_YIELD, 0, 0, 0);
-}
-
-static void u_park(void)
-{
-    u_ecall3(V2_PARK, 0, 0, 0);
-    for (;;) /* bound: inf - parked, never rescheduled */
-        u_ecall3(V2_PARK, 0, 0, 0);
 }
 
 static uint64_t u_rdtime(void)

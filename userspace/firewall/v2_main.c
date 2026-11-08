@@ -43,16 +43,9 @@
 #include <stdint.h>
 
 #include "fw.h"
-#include "../../kernel/qube.h"
-
-#define V2_PUTC 1
-#define V2_SEND 3
-#define V2_RECV 4
-#define V2_INVOKE 7
-
-#define V2_INV_GRANT 2
-#define V2_INV_MAP 3
-#define V2_INV_UNMAP 4
+#include "../../kernel/qube.h" /* qube_fnv1a: the packet hash net verifies */
+#include "services/topology.h" /* RPC ids + qube/tid names, catalog-derived */
+#include "services/v2_uabi.h"  /* syscall numbers, INVOKE sub-ops, ecall stubs */
 
 #define T_CALL 1
 #define T_DELIVER 5
@@ -62,106 +55,24 @@
 #define R_OK 0L
 #define R_INVALID (-1L)
 
-#define RPC_NET_SEND 3
-#define RPC_FILTER_RELOAD 5
-
-#define QREXEC_QUBE 2
-#define ADMIN_QUBE 3
-#define NET_QUBE 5
-
-/* Boot wiring (kernel/kboot.c Step 5): firewall runs as tid 5, net as
- * tid 6. Cap ops address tids, so the GRANT names the net thread id. */
-#define NET_TID 6
+/* Boot wiring (kernel/services.h): this compartment is T_FIREWALL, the net
+ * stub is T_NET, and the recompute-grant names the net thread id because cap
+ * ops address tids. */
 
 #define FW_IN_SLOT 8
 #define FW_SCRATCH_MAP_VPN 8
 #define NET_IN_SLOT 8
 
-/* Frame-window base (kernel/ipc.h V2_U_FRAME_BASE): vpn N maps VA
- * base + N*4096. Scratch vpn 8 -> 0x80808000 (ELF image occupies the low
- * vpns only; verified < 8 pages at build). */
-#define FW_U_FRAME_BASE 0x80800000UL
-#define FW_SCRATCH_VA (FW_U_FRAME_BASE + (FW_SCRATCH_MAP_VPN * 4096UL))
+/* Scratch vpn 8 -> 0x80808000 (the ELF image occupies only the low vpns;
+ * verified < 8 pages at build). One frame-window formula: ML_U_FRAME_VA. */
+#define FW_SCRATCH_VA ML_U_FRAME_VA(FW_SCRATCH_MAP_VPN)
 
 /* Reload blob bound: 1 count byte + FW_MAX_RULES * 8B entries = 129 max;
  * 256 is a generous page-local bound for the pre-validate length check. */
 #define FW_RELOAD_MAXLEN 256UL
 
-static long u_ecall3(long sys, long a0, long a1, long a2)
-{
-    register long r_a0 asm("a0") = a0;
-    register long r_a1 asm("a1") = a1;
-    register long r_a2 asm("a2") = a2;
-    register long r_a7 asm("a7") = sys;
-    asm volatile("ecall"
-                 : "+r"(r_a0), "+r"(r_a1), "+r"(r_a2)
-                 : "r"(r_a7)
-                 : "memory");
-    return r_a0;
-}
-
-static long u_ecall4(long sys, long a0, long a1, long a2, long a3)
-{
-    register long r_a0 asm("a0") = a0;
-    register long r_a1 asm("a1") = a1;
-    register long r_a2 asm("a2") = a2;
-    register long r_a3 asm("a3") = a3;
-    register long r_a7 asm("a7") = sys;
-    asm volatile("ecall"
-                 : "+r"(r_a0), "+r"(r_a1), "+r"(r_a2), "+r"(r_a3)
-                 : "r"(r_a7)
-                 : "memory");
-    return r_a0;
-}
-
-static void u_putc(char c)
-{
-    u_ecall3(V2_PUTC, (long)(unsigned char)c, 0, 0);
-}
-
-static void u_puts(const char *s)
-{
-    while (*s) /* bound: NUL-terminated rodata literal */
-        u_putc(*s++);
-}
-
-static long u_send(unsigned long ep, const uint64_t *p, unsigned long n)
-{
-    return u_ecall3(V2_SEND, (long)ep, (long)p, (long)n);
-}
-
-/* RECV returns words-written in a0, kernel-stamped sender in a1,
- * sender qube in a2, truncation flag in a3 (explicit, never silent). */
-static long u_recv(unsigned long ep, uint64_t *buf, unsigned long cap,
-                   unsigned long *sender, unsigned long *qube,
-                   unsigned long *ovf)
-{
-    register long r_a0 asm("a0") = (long)ep;
-    register long r_a1 asm("a1") = (long)buf;
-    register long r_a2 asm("a2") = (long)cap;
-    register long r_a3 asm("a3") = 0;
-    register long r_a7 asm("a7") = V2_RECV;
-    asm volatile("ecall"
-                 : "+r"(r_a0), "+r"(r_a1), "+r"(r_a2), "+r"(r_a3)
-                 : "r"(r_a7)
-                 : "memory");
-    *sender = (unsigned long)r_a1;
-    *qube = (unsigned long)r_a2;
-    *ovf = (unsigned long)r_a3;
-    return r_a0;
-}
-
-static long u_invoke(long op, long a1, long a2, long a3)
-{
-    return u_ecall4(V2_INVOKE, op, a1, a2, a3);
-}
-
-static void u_reply(unsigned long dst, long v)
-{
-    uint64_t resp[1];
-    resp[0] = (uint64_t)v;
-    u_send(dst, resp, 1);
-}
+/* u_ecall3/u_ecall4/u_putc/u_puts/u_send/u_recv/u_invoke/u_reply come from
+ * services/v2_uabi.h; this compartment keeps no syscall port of its own. */
 
 void firewall_main(void)
 {
@@ -202,7 +113,7 @@ void firewall_main(void)
         if (tag == (unsigned long)T_DONE) {
             /* Net completion: net is never waiting (its SEND completed
              * at our RECV), so no reply is sent. Closes the audit trail. */
-            if (sqb == (unsigned long)NET_QUBE)
+            if (sqb == (unsigned long)QUBE_NET)
                 u_puts("FW: done\n");
             continue;
         }
@@ -219,7 +130,7 @@ void firewall_main(void)
                 fw_rule_t tmp[FW_MAX_RULES];
                 unsigned long j;
                 int rc;
-                if (sqb != (unsigned long)ADMIN_QUBE) {
+                if (sqb != (unsigned long)QUBE_ADMIN) {
                     u_puts("FW: reload kept\n");
                     u_reply(snd, R_INVALID);
                     continue;
@@ -267,7 +178,7 @@ void firewall_main(void)
         if (tag != (unsigned long)T_DELIVER || n < 4 ||
             (unsigned long)buf[1] != (unsigned long)RPC_NET_SEND)
             continue; /* not ours: silent drop, no reply (no waiter) */
-        if (sqb != (unsigned long)QREXEC_QUBE)
+        if (sqb != (unsigned long)QUBE_QREXEC)
             continue; /* approval provenance is the kernel stamp */
 
         {
@@ -293,7 +204,7 @@ void firewall_main(void)
             if (dec == FW_ALLOW) {
                 uint64_t fwd[4];
                 long grc;
-                grc = u_invoke(V2_INV_GRANT, (long)slot, (long)NET_TID,
+                grc = u_invoke(V2_INV_GRANT, (long)slot, (long)T_NET,
                                (long)NET_IN_SLOT);
                 if (grc == 0) {
                     fwd[0] = (uint64_t)T_FWD;

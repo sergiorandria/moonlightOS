@@ -20,52 +20,8 @@
  */
 
 #include <stdint.h>
+#include "services/v2_uabi.h" /* syscall numbers, DMA descriptor, ecall stubs */
 #include "virtio_input.h"
-
-/* V2 syscalls */
-#define V2_INVOKE 7
-#define V2_INV_DMA_SUBMIT 17
-
-/* GUI U-image base (v2_user.ld): the per-thread frame window. */
-#define GUI_U_BASE 0x80800000UL
-
-/* Mirrors kernel/kinternal.h v2_dma_desc exactly (16 bytes). */
-#define V2_DMA_DIR_FROM_DEV 1u
-typedef struct
-{
-    uint32_t vpn;
-    uint32_t off;
-    uint32_t len;
-    uint32_t dir;
-} v2_dma_desc_t;
-
-/* a3 packs the ring frame vpn in the low 16 bits and the chosen transport's
- * l1 index above bit 16 (kernel/dma_window.h): a two-transport owner (gui)
- * must say WHICH device it is programming. */
-#define V2_DMA_A3_VPN1_SHIFT 16
-
-/* Syscall helpers */
-static long u_ecall4(long sys, long a0, long a1, long a2, long a3) {
-#ifdef __riscv
-    register long r_a0 asm("a0") = a0;
-    register long r_a1 asm("a1") = a1;
-    register long r_a2 asm("a2") = a2;
-    register long r_a3 asm("a3") = a3;
-    register long r_a7 asm("a7") = sys;
-    asm volatile("ecall"
-                 : "+r"(r_a0), "+r"(r_a1), "+r"(r_a2), "+r"(r_a3)
-                 : "r"(r_a7)
-                 : "memory");
-    return r_a0;
-#else
-    (void)sys; (void)a0; (void)a1; (void)a2; (void)a3;
-    return -1;
-#endif
-}
-
-static long u_invoke(long op, long a1, long a2, long a3) {
-    return u_ecall4(V2_INVOKE, op, a1, a2, a3);
-}
 
 /* Memory fence for device-kick ordering */
 static inline void virtio_fence(void) {
@@ -140,7 +96,7 @@ int virtio_input_init(virtio_input_ring_t *ring, volatile uint32_t *transport,
     if (ring->qnum == 0)
         return 0;
 
-    ring->ring_vpn = ((unsigned long)(uintptr_t)ring - GUI_U_BASE) >> 12;
+    ring->ring_vpn = ((unsigned long)(uintptr_t)ring - ML_U_FRAME_BASE) >> 12;
     ring->transport_vpn1 = transport_vpn1;
     ring->transport = transport;
     ring->last_used_idx = 0;

@@ -117,8 +117,7 @@ long syscall_info_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
      * INVALID instead of a silently truncated/reinterpreted snapshot. */
     if (a2 != (uint64_t)sizeof(v2_sysinfo_t))
         return V2_ERR_INVALID;
-    if (!v2_range_ok((uintptr_t)a1, (unsigned long)(sizeof(v2_sysinfo_t) / 8),
-                     (uintptr_t)0x80800000UL, (uintptr_t)0x82000000UL))
+    if (!v2_u_range_ok((uintptr_t)a1, (unsigned long)(sizeof(v2_sysinfo_t) / 8)))
         return V2_ERR_INVALID;
 
     sysinfo_fill();

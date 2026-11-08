@@ -6,6 +6,7 @@
  */
 #include "ipc_monitor.h"
 #include "ipc.h"
+#include "klog.h" /* kputs/kputdec/kputhex: one home for the console API */
 #include <stddef.h>
 #include <stdint.h>
 
@@ -230,10 +231,6 @@ const ipc_global_stats_t *ipc_monitor_get_global_stats(void) {
  * Statistics Summary
  * ============================================================================ */
 void ipc_monitor_print_summary(void) {
-    extern void kputs(const char *s);
-    extern void kputdec(unsigned long v);
-    extern void kputhex(uint64_t v);
-
     kputs("\n=== IPC Monitoring Summary ===\n");
 
     /* Global statistics */

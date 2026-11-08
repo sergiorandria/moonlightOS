@@ -59,34 +59,11 @@ static inline unsigned long dev_leaf_page_pa(unsigned idx)
     return VIRTIO0_BASE + (unsigned long)idx * DEV_LEAF_STRIDE;
 }
 
-/* Fill one owner leaf with the page the owner may reach: slot 0 is the SINGLE
- * valid entry - the discovered transport page dev_leaf_page_pa(idx) - and
- * every other slot stays 0 (invalid). A discovered index writes EXACTLY one
- * mapping (slot 0); an index that names no transport (DEV_LEAF_ABSENT or out
- * of range) writes NO valid entry - the kernel then maps its read-only zero
- * page at slot 0 itself, so a device page the owner does not own is never
- * mapped. Returns the slot-0 device PA (0 = none). leaf is one Sv39 l0 table
- * (512 entries); dev_wire.c wraps the returned PA in a PTE and the host test
- * asserts this slot policy directly. */
-static inline unsigned long dev_leaf_fill(uint64_t *leaf, unsigned idx)
-{
-    unsigned long pa = dev_leaf_page_pa(idx); /* 0 for absent/out-of-range */
-    int k;
-    for (k = 0; k < 512; k++) /* bound: one Sv39 l0 table */
-        leaf[k] = 0;
-    if (pa != 0)
-    {
-        leaf[0] = (uint64_t)pa;
-        return pa;
-    }
-    return 0;
-}
-
-/* Fill a leaf for a device page that is NOT a virtio transport (UART0).
- * Same slot policy as dev_leaf_fill: slot 0 is the only valid entry, every
- * other slot stays 0. A zero PA writes no entry (the caller maps its own
- * zero page). Shared with the UART serial-input window in dev_wire.c so
- * there is one slot policy for every owner leaf. */
+/* The one slot policy for every owner leaf: slot 0 carries the single page
+ * the owner may reach, every other slot stays 0 (invalid). A zero PA writes
+ * no entry, so the caller maps its own read-only zero page. leaf is one Sv39
+ * l0 table (512 entries); dev_wire.c wraps the returned PA in a PTE and the
+ * host test asserts this policy directly. */
 static inline unsigned long dev_leaf_fill_pa(uint64_t *leaf, unsigned long pa)
 {
     int k;
@@ -98,6 +75,18 @@ static inline unsigned long dev_leaf_fill_pa(uint64_t *leaf, unsigned long pa)
         return pa;
     }
     return 0;
+}
+
+/* Fill one owner leaf with the page the owner may reach: the discovered
+ * transport page dev_leaf_page_pa(idx) at slot 0. An index that names no
+ * transport (DEV_LEAF_ABSENT or out of range) writes NO valid entry - the
+ * kernel then maps its read-only zero page at slot 0 itself, so a device page
+ * the owner does not own is never mapped. Returns the slot-0 device PA
+ * (0 = none). Non-virtio windows (UART0) call dev_leaf_fill_pa directly. */
+static inline unsigned long dev_leaf_fill(uint64_t *leaf, unsigned idx)
+{
+    unsigned long pa = dev_leaf_page_pa(idx); /* 0 for absent/out-of-range */
+    return pa == 0 ? dev_leaf_fill_pa(leaf, 0) : dev_leaf_fill_pa(leaf, pa);
 }
 
 /* True iff every index names a real transport and all are pairwise distinct.

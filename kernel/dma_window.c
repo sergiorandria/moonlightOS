@@ -249,7 +249,7 @@ long syscall_dma_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
         return V2_ERR_INVALID;
     nwords = (unsigned long)a2 * V2_DMA_WORDS_PER_DESC;
     /* a1 is a user pointer: range-check BEFORE the copy (S-mode, SUM off). */
-    if (!v2_range_ok((uintptr_t)a1, nwords, (uintptr_t)0x80800000UL, (uintptr_t)0x82000000UL))
+    if (!v2_u_range_ok((uintptr_t)a1, nwords))
         return V2_ERR_INVALID;
     u_copy_in(kd, (uintptr_t)a1, nwords);
     if (v2_dma_prepare(&caps, tid, ring_vpn, (const v2_dma_desc *)kd, (unsigned long)a2, ent, &rpa) != V2_DMA_OK)

@@ -29,6 +29,7 @@
 #include "rect.h"
 #include "services/ipc_helpers.h"
 #include "services/ipc_protocol.h"
+#include "services/v2_uabi.h" /* syscall numbers + ecall stubs, shared */
 #include "virtio_input.h"
 #include <stdint.h>
 
@@ -36,16 +37,8 @@
 #define NULL ((void *)0)
 #endif
 
-/* ---- V2 syscalls ------------------------------------------------------- */
-#define V2_PUTC 1
-#define V2_PARK 2
-#define V2_SEND 3
-#define V2_RECV 4
-#define V2_WAIT 6
-
 /* ---- display geometry -------------------------------------------------- */
 #define GUI_TID 10
-#define GUI_U_BASE 0x80800000UL
 #define GUI_LFB_UVA 0x80C00000UL  /* framebuffer (Bochs BAR0) */
 #define GUI_ECAM_UVA 0x80E00000UL /* PCI config space (bus 0) */
 /* KBD_MMIO_UVA / MOUSE_MMIO_UVA from virtio_input.h */
@@ -68,8 +61,6 @@
 
 static volatile uint8_t *const serial_regs = (volatile uint8_t *)SERIAL_MMIO_UVA;
 static int serial_kbd_ready;
-
-static void u_puts(const char *s);
 
 /* Open the UART's data-available interrupt. The kernel maps the page RW and
  * routes IRQ 10 to this thread; a stale byte left in the FIFO is dropped so
@@ -103,31 +94,6 @@ static void serial_input_drain(void)
     unsigned guard = 0;
     while ((serial_regs[UART_LSR] & UART_LSR_DR) && guard++ < 256u)
         gui_send_serial_key(serial_regs[UART_RBR]);
-}
-
-/* ---- syscall wrappers -------------------------------------------------- */
-static long u_ecall3(long sys, long a0, long a1, long a2)
-{
-    register long r_a0 asm("a0") = a0;
-    register long r_a1 asm("a1") = a1;
-    register long r_a2 asm("a2") = a2;
-    register long r_a7 asm("a7") = sys;
-    asm volatile("ecall" : "+r"(r_a0), "+r"(r_a1), "+r"(r_a2) : "r"(r_a7) : "memory");
-    return r_a0;
-}
-
-static void u_putc(char c)
-{
-    u_ecall3(V2_PUTC, (long)(unsigned char)c, 0, 0);
-}
-static void u_puts(const char *s)
-{
-    while (*s)
-        u_putc(*s++);
-}
-static long u_wait(void)
-{
-    return u_ecall3(V2_WAIT, 0, 0, 0);
 }
 
 /* ---- 8×16 VGA bitmap font (identical to kernel/fbconsole.h) ----------- *
@@ -462,12 +428,7 @@ static void fb_cursor_at(uint32_t col, uint32_t row)
  * sole consumer, so exactly one blocking RECV is race-free. */
 static long gui_render_recv(uint64_t *w)
 {
-    register long r_a0 asm("a0") = (long)GUI_TID;
-    register long r_a1 asm("a1") = (long)w;
-    register long r_a2 asm("a2") = 4L;
-    register long r_a7 asm("a7") = 4L; /* V2_RECV */
-    asm volatile("ecall" : "+r"(r_a0), "+r"(r_a1) : "r"(r_a2), "r"(r_a7) : "memory");
-    return r_a0;
+    return u_recv((unsigned long)GUI_TID, w, 4u, NULL, NULL, NULL);
 }
 
 static uint32_t gui_rw(const uint64_t *m, unsigned o)

@@ -49,9 +49,11 @@ CFLAGS_DRV = --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64 \
 
 # v2 initrd server (Stage 3): freestanding rv64 ELF on the V2 UABI, linked
 # at the frame-window base via v2_user.ld. No libc, no v1 moonlight.h.
+# -I include is part of the shared flags: every v2 compartment includes the
+# UABI/topology headers as "services/<name>.h", shipped or staged alike.
 CFLAGS_V2 = --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64 \
             -O2 -ffreestanding -nostdlib -fno-builtin -mcmodel=medany -mno-relax \
-            -Wall -Wextra -Werror -I$(CLANG_INC) \
+            -Wall -Wextra -Werror -I include -I$(CLANG_INC) \
             -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast
 LDFLAGS_V2 = --target=riscv64-unknown-elf -fuse-ld=lld -nostdlib -T v2_user.ld
 
@@ -59,7 +61,7 @@ all: build/hello.elf build/moonsh.elf build/linux_demo.elf build/ls.elf build/ca
 
 build/mem_server.elf: mem_server/v2_main.c lib/v2_start.S v2_user.ld
 	@mkdir -p build
-	$(CC) $(CFLAGS_V2) -I include $(LDFLAGS_V2) -Wl,--no-undefined -o $@ mem_server/v2_main.c lib/v2_start.S
+	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ mem_server/v2_main.c lib/v2_start.S
 	ls -lh $@
 
 build/qrexec.elf: qrexec_server/v2_main.c qrexec_server/qrexec_start.S v2_user.ld
@@ -84,32 +86,32 @@ build/net.elf: net/v2_main.c net/net_start.S v2_user.ld
 
 build/vault.elf: vault/v2_main.c vault/vault_start.S v2_user.ld vault/rng_mix.h vault/rng_scan.h crypt/kdf_production.h crypt/aead.h crypt/sha256.h crypt/crypt_util.h cryptblk/slot.h cryptblk/layout.h
 	@mkdir -p build
-	$(CC) $(CFLAGS_V2) -I include $(LDFLAGS_V2) -Wl,--no-undefined -o $@ vault/v2_main.c vault/vault_start.S
+	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ vault/v2_main.c vault/vault_start.S
 	ls -lh $@
 
 build/cryptblk.elf: cryptblk/v2_main.c cryptblk/cryptblk_start.S v2_user.ld cryptblk/layout.h cryptblk/slot.h crypt/aead.h crypt/kdf_production.h crypt/sha256.h crypt/crypt_util.h
 	@mkdir -p build
-	$(CC) $(CFLAGS_V2) -I include $(LDFLAGS_V2) -Wl,--no-undefined -o $@ cryptblk/v2_main.c cryptblk/cryptblk_start.S
+	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ cryptblk/v2_main.c cryptblk/cryptblk_start.S
 	ls -lh $@
 
 build/moonsh.elf: sh/shell_tty.c sh/shell_power.c lib/ipc_helpers.c $(LIB) lib/v2_start.S v2_user.ld
 	@mkdir -p build
-	$(CC) $(CFLAGS_V2) -I include $(LDFLAGS_V2) -Wl,--no-undefined -o $@ sh/shell_tty.c sh/shell_power.c lib/ipc_helpers.c $(LIB) lib/v2_start.S
+	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ sh/shell_tty.c sh/shell_power.c lib/ipc_helpers.c $(LIB) lib/v2_start.S
 	ls -lh $@
 
 build/console.elf: console/main.c console/console.c lib/ipc_helpers.c $(LIB) lib/v2_start.S v2_user.ld
 	@mkdir -p build
-	$(CC) $(CFLAGS_V2) -I include $(LDFLAGS_V2) -Wl,--no-undefined -o $@ console/main.c console/console.c lib/ipc_helpers.c $(LIB) lib/v2_start.S
+	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ console/main.c console/console.c lib/ipc_helpers.c $(LIB) lib/v2_start.S
 	ls -lh $@
 
 build/tty.elf: tty/main.c tty/tty.c lib/ipc_helpers.c $(LIB) lib/v2_start.S v2_user.ld
 	@mkdir -p build
-	$(CC) $(CFLAGS_V2) -I include $(LDFLAGS_V2) -Wl,--no-undefined -o $@ tty/main.c tty/tty.c lib/ipc_helpers.c $(LIB) lib/v2_start.S
+	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ tty/main.c tty/tty.c lib/ipc_helpers.c $(LIB) lib/v2_start.S
 	ls -lh $@
 
 build/gui.elf: gui/gui_hw.c gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c lib/moonlight.c v2_user.ld gui/rect.h gui/pci.h gui/virtio_input.h gui/input.h
 	@mkdir -p build
-	$(CC) $(CFLAGS_V2) -I gui -I include $(LDFLAGS_V2) -Wl,--no-undefined -o $@ gui/gui_hw.c gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c lib/moonlight.c
+	$(CC) $(CFLAGS_V2) -I gui $(LDFLAGS_V2) -Wl,--no-undefined -o $@ gui/gui_hw.c gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c lib/moonlight.c
 	ls -lh $@
 
 build/hello.elf: example/hello_main.c $(LIB) lib/v2_start.S v2_user.ld

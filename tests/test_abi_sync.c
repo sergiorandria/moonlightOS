@@ -9,6 +9,12 @@
  */
 #include <stdio.h>
 
+/* The ONE userspace mirror of the ABI below, included BEFORE kinternal.h: the
+ * two headers define the same V2_* names, so a divergent value is a macro
+ * redefinition with a different body, which -Werror turns into a hard error
+ * instead of a silently wrong syscall number. */
+#include "../userspace/include/services/v2_uabi.h"
+
 #include "../kernel/kinternal.h"
 #include "../kernel/power.h"
 #include "../kernel/sysinfo.h"
@@ -68,6 +74,16 @@ _Static_assert(ML_TASK_RUNNABLE == T_RUNNABLE && ML_TASK_PARKED == T_PARKED &&
 _Static_assert(ML_WAIT_NONE == V2_WK_NONE && ML_WAIT_SEND == V2_WK_SEND &&
                    ML_WAIT_RECV == V2_WK_RECV && ML_WAIT_IRQ == V2_WK_WAIT,
                "wait-kind codes must match");
+
+/* services/v2_uabi.h geometry: the partition the kernel actually enforces
+ * (v2_u_range_ok) and the descriptor layout V2_INV_DMA_SUBMIT copies in. A
+ * drift here validates buffers the kernel rejects, or names the wrong words. */
+_Static_assert(ML_U_FRAME_BASE == V2_U_FRAME_BASE, "frame window base must match kernel/ipc.h");
+_Static_assert(ML_U_FRAME_END == V2_U_FRAME_END, "frame window end must match kernel/ipc.h");
+_Static_assert(ML_U_FRAME_VA(0) == ML_U_FRAME_BASE, "vpn 0 maps at the window base");
+_Static_assert(ML_U_FRAME_VA(16) == ML_U_FRAME_BASE + 16UL * 4096UL, "vpn N maps at base + N*4096");
+_Static_assert(sizeof(v2_dma_desc_t) == sizeof(v2_dma_desc), "DMA descriptor size must match kernel");
+_Static_assert(V2_DMA_DIR_TO_DEV == 0u && V2_DMA_DIR_FROM_DEV == 1u, "DMA directions must match kernel");
 
 /* Second header, same numbers: shell_exec.h duplicates the INVOKE numbers
  * for the SPAWN/FORK/EXEC wrappers — drift here traps wrong the same way. */

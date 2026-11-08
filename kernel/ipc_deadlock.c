@@ -4,6 +4,7 @@
  * Uses DFS-based cycle detection with timeout-based recovery.
  */
 #include "ipc_deadlock.h"
+#include "klog.h" /* kputs/kputdec: one home for the console API */
 #include <stdint.h>
 
 #if IPC_DEADLOCK_ENABLED
@@ -233,9 +234,6 @@ int ipc_deadlock_break(const ipc_deadlock_ops_t *ops) {
  * Print Deadlock Report
  * ============================================================================ */
 void ipc_deadlock_print_report(void) {
-    extern void kputs(const char *s);
-    extern void kputdec(unsigned long v);
-
     kputs("\n=== DEADLOCK DETECTED ===\n");
 
     if (state.deadlock_detected) {

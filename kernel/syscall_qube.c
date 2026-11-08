@@ -13,6 +13,7 @@
 #include "irq.h"
 #include "kinternal.h"
 #include "qube.h"
+#include "services.h" /* v2_qube_label_next: fresh labels skip boot-placed qubes */
 
 /* v2_tid_reclaim: the full per-tid teardown (R1.5). Drops every frame the
  * tid names (shared frames are spared by frame_teardown_owned), clears its
@@ -80,12 +81,17 @@ long syscall_qube_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
         uint32_t elf_size;
         uint64_t entry = 0, brk = 0;
         int child = -1;
+        unsigned char label;
         if (!(a2 == 0 && a3 == 0))
         {
             rc = V2_ERR_INVALID;
             break;
         }
-        if (qube_next >= (unsigned long)V2_QUBES_MAX)
+        /* Take the next label the boot placement does not own (0 = catalog
+         * full). Resolved before any state is touched: a refusal leaves the
+         * child slot and qube_next untouched, so there is no partial spawn. */
+        label = v2_qube_label_next((unsigned char)qube_next);
+        if (label == 0)
         {
             rc = V2_ERR_OVERFLOW;
             break;
@@ -158,7 +164,8 @@ long syscall_qube_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
             v2_pte_sync((unsigned long)child);
             threads[child].regs[2] = u_sp[child];
             threads[child].sepc = entry;
-            qube_of[child] = (uint8_t)qube_next++;
+            qube_of[child] = (uint8_t)label;
+            qube_next = (unsigned long)label + 1;
             kputs("QUB: qube");
             kputdec((unsigned long)qube_of[child]);
             kputs(" up\n");

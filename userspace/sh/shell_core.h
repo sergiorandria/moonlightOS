@@ -2340,22 +2340,25 @@ static inline int cmd_nice(int argc, char **argv)
     return 0;
 }
 
+/* Print what a weak status hook filled in, or an honest gap. Never invent
+ * numbers (production-readiness S4/R4.2); host-sim shells have no hook. */
+static inline int sh_status_hook(int (*hook)(char *, unsigned), char *buf, unsigned cap,
+                                 const char *fallback)
+{
+    if (hook && hook(buf, cap) > 0)
+        sh_puts(buf);
+    else
+        sh_puts(fallback);
+    return 0;
+}
+
 static inline int cmd_mem(int argc, char **argv)
 {
+    char mb[256];
     (void)argc;
     (void)argv;
-    if (moonsh_mem_status)
-    {
-        char mb[256];
-        if (moonsh_mem_status(mb, sizeof(mb)) > 0)
-        {
-            sh_puts(mb);
-            return 0;
-        }
-    }
-    /* Never invent allocator numbers (production-readiness S4/R4.2). */
-    sh_puts("mem: kernel introspection unavailable in this build\n");
-    return 0;
+    return sh_status_hook(moonsh_mem_status, mb, sizeof(mb),
+                          "mem: kernel introspection unavailable in this build\n");
 }
 
 static inline int cmd_ipc(int argc, char **argv)
@@ -2370,17 +2373,9 @@ static inline int cmd_ipc(int argc, char **argv)
     sh_puts("  EP 8  : vault (Key/Secret Service)\n");
     sh_puts("  EP 9  : cryptblk (Encrypted Block Device)\n");
     sh_puts("  EP 10 : gui (VirtIO Display & Input Driver)\n");
-    if (moonsh_ipc_status)
-    {
-        char ib[192];
-        if (moonsh_ipc_status(ib, sizeof(ib)) > 0)
-        {
-            sh_puts(ib);
-            return 0;
-        }
-    }
-    sh_puts("ipc: live queue depths unavailable in this build\n");
-    return 0;
+    char ib[192];
+    return sh_status_hook(moonsh_ipc_status, ib, sizeof(ib),
+                          "ipc: live queue depths unavailable in this build\n");
 }
 
 static inline int cmd_dmesg(int argc, char **argv)
