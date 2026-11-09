@@ -1,6 +1,6 @@
 # Moonlight v2 — Design: a verifiable RISC-V CHERI microkernel
 
-Status: DESIGN + Stages 0–3 and the S4 display stack (S4a–S4d) built (see §9 for per-stage BUILT notes).
+Status: DESIGN + Stages 0–3 and the S4 display stack (S4a–S4e) built (see §9 for per-stage BUILT notes).
 Every section ends with what must exist before the next begins. Only §9
 stage entries marked BUILT are claimed as built. The v2/ tree was merged
 into the repo root on 2026-09-14: this repo is now the single codebase.
@@ -586,7 +586,7 @@ per-function where not).
     (S6), §7 non-goals unchanged; demo-convention brittleness (D,
     harness owner: `verify.sh`/`run_qemu.sh` hardening).
 
-- **S4 display — bring-up to windowed compositor (S4a–S4d built; Qubes S4 partial, not Stage 4 time/console).**
+- **S4 display — bring-up to windowed compositor (S4a–S4e built; Qubes S4 partial, not Stage 4 time/console).**
   - BUILT 2026-09-25 → 2026-11-08: layered display stack —
     `userspace/gui/rect.h` (`GUI_W 800`, `GUI_H 600`, `GUI_BPP 4`,
     `GUI_STRIDE 800*4`, `GUI_FB_MAX 800*600*4`, `rect_off`/
