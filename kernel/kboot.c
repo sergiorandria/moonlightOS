@@ -8,7 +8,6 @@
 
 #include "caps.h"
 #include "dev_leaves.h"
-#include "fbconsole.h" /* S4a kernel framebuffer console output */
 #include "initrd.h"
 #include "ipc.h"
 #include "ipc_deadlock.h"
@@ -78,10 +77,6 @@ void kboot(void)
     asm volatile("csrw satp, %0" ::"r"(satp) : "memory");
     asm volatile("sfence.vma" ::: "memory");
     asm volatile("csrc sstatus, %0" ::"r"((1UL << 18) | (1UL << 19)) : "memory");
-    /* Activate kernel framebuffer console: GUI_LFB_PHYS is now reachable via
-     * the S-only l1_m[385] megapage (mapped pre-MMU in pagetable_init).
-     * Every subsequent kputs() call mirrors to both UART and the display. */
-    fbcon_clear();
     kputs("MoonlightOS v2 kernel\n");
     kputs("v2: satp Sv39 on, U-bit split (k U=0 / u U=1), SUM=0\n");
     device_init();
@@ -148,7 +143,12 @@ void kboot(void)
     int sp_vault = elf_loader_spawn("vault", 8, 8, "FAIL or missing; parked");
     int sp_cryptblk = elf_loader_spawn("cryptblk", 9, 9, "FAIL or missing; parked");
     int sp_gui = elf_loader_spawn("gui", 10, 10, "FAIL; parked");
-    int services_up = sp_mem && sp_shell && sp_console && sp_tty && sp_vault && sp_cryptblk && sp_gui;
+    /* Network compartment: owns the virtio-net transport (R1.2 leaf) and both
+     * DMA queues through the kernel window; the shell reaches it over ep 6.
+     * Same qube 0 as the other non-quarantined services, so the IPC gate needs
+     * no QX grant. */
+    int sp_net = elf_loader_spawn("net", 6, 6, "FAIL; parked");
+    int services_up = sp_mem && sp_shell && sp_console && sp_tty && sp_vault && sp_cryptblk && sp_gui && sp_net;
 
     /* Qube assignments (R1.9 / S10): the vault<->cryptblk seed handoff checks
      * the peer's qube (cryptblk requires the reply's sqb == 6; vault's RANDOM
@@ -173,7 +173,7 @@ void kboot(void)
      * spawn above failed, print a clearly-not-passing alternative so the
      * assertion fails instead of matching an unconditional success claim. */
     if (services_up)
-        kputs("Services: mem+console+tty+vault+cryptblk+gui up\n");
+        kputs("Services: mem+console+tty+vault+cryptblk+gui+net up\n");
     else
         kputs("Services: INCOMPLETE\n");
 

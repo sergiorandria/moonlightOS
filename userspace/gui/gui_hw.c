@@ -19,21 +19,25 @@
  * destroy always recomposes correctly.
  *
  * Key bug fixes applied here:
- *   1. PCI ECAM scan: use (dev*2048 + fn*256) byte offsets, not dword indices.
- *      Previously `ecam[dev * 512]` skipped the right device.
+ *   1. PCIe ECAM addressing: bus<<20 | devfn<<12 (one 4KB config page per
+ *      function). The old dense (dev*2048 + fn*256) formula only happened
+ *      to alias the bochs config word and found no device by its real slot.
  *   2. Vendor/device byte order: PCI id word is vendor=low16, device=high16.
  *      0x1234 | (0x1111<<16) = 0x11111234 — the comparison was correct but
  *      the scan missed the device due to bug 1.
  *   3. Real 8×16 VGA bitmap font instead of solid-colour blocks.
  *   4. Input init is fail-soft: if kbd or mouse is absent the GUI continues
  *      rather than parking forever.
+ *   5. Display bind is fail-closed (D5): this server assigns BAR0/BAR2 and
+ *      programs the VBE mode; a failed check parks it before any LFB write
+ *      and before "GUI: desktop ready".
  */
 
 #include "chrome.h"
 #include "compositor.h"
 #include "display.h"
+#include "explorer.h"
 #include "icons.h"
-#include "panel.h"
 #include "input.h"
 #include "pci.h"
 #include "rect.h"
@@ -41,6 +45,7 @@
 #include "services/ipc_protocol.h"
 #include "services/v2_uabi.h" /* syscall numbers + ecall stubs, shared */
 #include "surf.h"
+#include "text.h"
 #include "virtio_input.h"
 #include "wm.h"
 #include <stdint.h>
@@ -51,8 +56,9 @@
 
 /* ---- display geometry -------------------------------------------------- */
 #define GUI_TID 10
-#define GUI_LFB_UVA 0x80C00000UL  /* framebuffer (Bochs BAR0), MMIO */
-#define GUI_ECAM_UVA 0x80E00000UL /* PCI config space (bus 0) */
+#define GUI_LFB_UVA 0x80C00000UL  /* framebuffer window (Bochs BAR0), MMIO */
+#define GUI_ECAM_UVA 0x80E00000UL /* display function's config page only */
+#define GUI_VBE_UVA 0x80E01000UL  /* Bochs VBE register file (BAR2 page) */
 /* KBD_MMIO_UVA / MOUSE_MMIO_UVA from virtio_input.h */
 
 /* S4d compositor arena (mirror of kernel/kinternal.h + surf.h). The display
@@ -113,7 +119,7 @@ static void serial_input_drain(void)
         gui_send_serial_key(serial_regs[UART_RBR]);
 }
 
-/* ---- 8×16 VGA bitmap font (identical to kernel/fbconsole.h) ----------- *
+/* ---- 8×16 VGA bitmap font --------------------------------------------- *
  * Each entry: 16 bytes, one per scanline, bit7 = leftmost pixel.          */
 static const uint8_t gui_font8x16[128][16] = {
     /* 0x00-0x1F: control characters, rendered as blank */
@@ -303,6 +309,35 @@ static inline void fb_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint3
     fb_damage(cy, cy + ch);
 }
 
+/* Advance for one glyph in UI text (chrome and surfaces). The console keeps
+ * the fixed cell grid: a terminal grid that reflows by glyph width is not a
+ * grid. */
+static inline uint32_t ui_adv(char c)
+{
+    unsigned idx = (unsigned)(unsigned char)c;
+    if (idx >= 128u)
+        idx = 0u;
+    return text_adv(c, gui_font8x16[idx]);
+}
+
+/* Pixels a run occupies. Callers that position a box around a caption use
+ * this instead of len*FONT_W. */
+static uint32_t ui_text_w(const char *s)
+{
+    uint32_t w = 0, i;
+    for (i = 0; s[i] != '\0' && i < 96u; i++) /* bound: 96 */
+        w += ui_adv(s[i]);
+    return w;
+}
+
+static uint32_t ui_text_n_w(const char *s, uint32_t n)
+{
+    uint32_t w = 0, i;
+    for (i = 0; i < n && i < 96u; i++) /* bound: 96 */
+        w += ui_adv(s[i]);
+    return w;
+}
+
 /* One 8x16 glyph into an arbitrary stride surface. Precondition (callers
  * clip first): x+8 <= cw, y+16 <= ch, so the inner loops stay unchecked. */
 static inline void glyph_at(uint32_t *base, uint32_t stride, uint32_t x, uint32_t y,
@@ -323,10 +358,41 @@ static inline void glyph_at(uint32_t *base, uint32_t stride, uint32_t x, uint32_
     }
 }
 
+/* Ink-only glyph for UI text: set bits are painted, clear bits keep whatever
+ * the caller painted underneath. That transparent background is what makes a
+ * gradient title bar possible, and `bold` double-strikes one pixel to the
+ * right - the only weight an 8x16 bitmap font has. `w` is the glyph's
+ * advance; the caller guarantees x+w (+1 when bold) stays inside the rect.
+ * glyph_at above stays the opaque, fixed-cell painter the console uses. */
+static void glyph_span(uint32_t *base, uint32_t stride, uint32_t x, uint32_t y,
+                       char c, uint32_t w, uint32_t fg, int bold)
+{
+    unsigned idx = (unsigned)(unsigned char)c;
+    const uint8_t *glyph;
+    uint32_t gy, gx;
+    if (idx >= 128u)
+        idx = 0u;
+    glyph = gui_font8x16[idx];
+    for (gy = 0; gy < (uint32_t)FONT_H; gy++) /* bound: 16 */
+    {
+        uint8_t bits = glyph[gy];
+        uint32_t *dst = &base[(y + gy) * stride + x];
+        for (gx = 0; gx < w; gx++) /* bound: 8 */
+        {
+            if ((bits & (0x80u >> gx)) == 0u)
+                continue;
+            dst[gx] = 0xFF000000u | fg;
+            if (bold)
+                dst[gx + 1u] = 0xFF000000u | fg;
+        }
+    }
+}
+
 /* ---- console window (S4e) ---------------------------------------------- *
  * The console service paints an 80x25 grid into a box the display server
- * owns (services/ipc_protocol.h); this server frames that box with Luna
- * chrome. Every console RPC below is translated from box coordinates into
+ * owns (services/ipc_protocol.h); this server frames that box with the
+ * same 98 chrome as every window. Every console RPC below is translated
+ * from box coordinates into
  * screen pixels here and clipped to the client box, so no console message
  * can paint over the desktop, the frame or the taskbar.
  *
@@ -496,13 +562,21 @@ static void surf_fill_rect(uint32_t sid, uint32_t x, uint32_t y,
             base[(y + r) * SURF_STRIDE + (x + c)] = v;
 }
 
+/* Proportional run into a surface: clear the run's box to bg, then ink each
+ * glyph within its own span. Precondition (callers clip first): the run's
+ * width fits the client area. */
 static void surf_text_run(uint32_t sid, uint32_t x, uint32_t y, const char *chars,
                           uint32_t len, uint32_t fg, uint32_t bg)
 {
     uint32_t *base = surf_base(sid);
-    uint32_t i;
+    uint32_t i, cx = x;
+    surf_fill_rect(sid, x, y, ui_text_n_w(chars, len), (uint32_t)FONT_H, bg);
     for (i = 0; i < len; i++) /* bound: 4 */
-        glyph_at(base, SURF_STRIDE, x + i * (uint32_t)FONT_W, y, chars[i], fg, bg);
+    {
+        uint32_t adv = ui_adv(chars[i]);
+        glyph_span(base, SURF_STRIDE, cx, y, chars[i], adv, fg, 0);
+        cx += adv;
+    }
 }
 
 /* Client calls get exactly one status word back on the sender's endpoint;
@@ -652,13 +726,13 @@ static void gui_rpc_dispatch(const uint64_t *m, unsigned long sender)
             gui_reply(sender, GUI_R_DENY);
             return;
         }
-        if (x + len * (uint32_t)FONT_W > wm_client_w(wi.w) || y + (uint32_t)FONT_H > wm_client_h(wi.h))
+        for (i = 0; i < len; i++) /* bound: 4 */
+            buf[i] = (char)(chars >> (8u * i));
+        if (x + ui_text_n_w(buf, len) > wm_client_w(wi.w) || y + (uint32_t)FONT_H > wm_client_h(wi.h))
         {
             gui_reply(sender, GUI_R_DENY);
             return;
         }
-        for (i = 0; i < len; i++) /* bound: 4 */
-            buf[i] = (char)(chars >> (8u * i));
         surf_text_run(id, x, y, buf, len, gui_palette[fg], gui_palette[bg]);
         frame_dirty = 1;
         gui_reply(sender, GUI_R_OK);
@@ -684,237 +758,52 @@ static void gui_rpc_dispatch(const uint64_t *m, unsigned long sender)
 
 /* ---- chrome text + desktop (S4e) --------------------------------------- */
 
-/* Ink-only glyph: set bits are painted, clear bits keep whatever the caller
- * painted underneath. That transparent background is what makes a gradient
- * title bar possible, and `bold` double-strikes one pixel to the right —
- * the only weight an 8x16 bitmap font has. The caller guarantees the run
- * plus that one bold column stays inside the rect. */
-static void ink_glyph(uint32_t *base, uint32_t stride, uint32_t x, uint32_t y, char c, uint32_t fg, int bold)
-{
-    unsigned idx = (unsigned)(unsigned char)c;
-    const uint8_t *glyph;
-    uint32_t gy, gx;
-    if (idx >= 128u)
-        idx = 0u;
-    glyph = gui_font8x16[idx];
-    for (gy = 0; gy < (uint32_t)FONT_H; gy++) /* bound: 16 */
-    {
-        uint8_t bits = glyph[gy];
-        uint32_t *dst = &base[(y + gy) * stride + x];
-        for (gx = 0; gx < (uint32_t)FONT_W; gx++) /* bound: 8 */
-        {
-            if ((bits & (0x80u >> gx)) == 0u)
-                continue;
-            dst[gx] = 0xFF000000u | fg;
-            if (bold)
-                dst[gx + 1u] = 0xFF000000u | fg;
-        }
-    }
-}
-
 /* Run of chrome text on an arbitrary surface. max_chars is the caller's
- * guarantee that the run (plus the bold column) fits the rect. */
+ * guarantee that the run (plus the bold column) fits the rect; it stays an
+ * upper bound because proportional advances are never wider than cells. */
 static void ink_text(uint32_t *base, uint32_t stride, uint32_t x, uint32_t y, const char *s,
                      uint32_t max_chars, uint32_t fg, int bold)
 {
-    uint32_t i;
+    uint32_t i, cx = x;
     for (i = 0; i < max_chars && s[i] != '\0'; i++) /* bound: max_chars */
-        ink_glyph(base, stride, x + i * (uint32_t)FONT_W, y, s[i], fg, bold);
-}
-
-/* ---- desktop wallpaper ------------------------------------------------- */
-
-static uint16_t desk_hill[FB_WIDTH];
-/* Wallpaper skin (chrome.h ramps): 0 Bliss horizon, 1 Azul, 2 Noche. Owned
- * by this server, so a swatch in My Computer changes it for real. */
-static uint32_t wall_mode = 0;
-
-/* Bliss's hill: one broad crest just left of centre that falls away to
- * both sides, so the horizon rolls across the whole screen instead of
- * forming a straight wedge. A parabola divided by a constant is cheap and
- * smooth; the crest's flat top is where the real wallpaper's meadow lies.
- * Precomputed per column, so painting costs one compare per pixel. */
-#define WALL_HILL_CREST_X 430
-#define WALL_HILL_TOP 296
-#define WALL_HILL_CURVE 1500
-
-static void desktop_hill_init(void)
-{
-    uint32_t x;
-    for (x = 0; x < (uint32_t)FB_WIDTH; x++) /* bound: 800 */
     {
-        int32_t dx = (int32_t)x - WALL_HILL_CREST_X;
-        int32_t y = WALL_HILL_TOP + (dx * dx) / WALL_HILL_CURVE;
-        if (y > FB_HEIGHT)
-            y = FB_HEIGHT;
-        if (y < 0)
-            y = 0;
-        desk_hill[x] = (uint16_t)y;
+        uint32_t adv = ui_adv(s[i]);
+        glyph_span(base, stride, cx, y, s[i], adv, fg, bold);
+        cx += adv;
     }
 }
 
-/* Rows the meadow takes to shade from sunlit to full shade, measured BELOW
- * the crest at each column rather than from the top of the frame: shading by
- * depth is what makes one crest read as a rounded hill. */
-#define WALL_GROUND_SPAN 240u
-
-/* Probe the wallpaper ramps at an absolute screen row. The swatch in My
- * Computer samples these at proportionally scaled rows, so the miniature
- * is a true preview rather than a second, hand-tuned gradient. */
-static uint32_t wall_sky_at(uint32_t mode, uint32_t py)
+/* ---- desktop background ------------------------------------------------ *
+ * One flat colour. XP's own desktop is a photograph, and a hand-painted
+ * imitation of one reads as a blurry smear at 800x600; the classic solid
+ * desktop colour stays crisp under every window edge and icon outline, and
+ * an icon erase is one fill instead of a per-pixel gradient lookup. Change
+ * WIN98_DESK_BG in chrome.h to repaint the whole desktop. */
+static void desktop_clear_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 {
-    uint32_t horizon = chrome_wall_horizon(mode);
-    if (horizon == 0u)
-        horizon = 1u;
-    if (py >= horizon)
-        py = horizon - 1u;
-    return chrome_wall_sky(mode, py, horizon);
+    fb_fill(x, y, w, h, WIN98_DESK_BG);
 }
 
-/* Meadow colour at `depth` rows below the crest of that column. */
-static uint32_t wall_ground_at(uint32_t mode, uint32_t depth)
-{
-    if (depth > WALL_GROUND_SPAN)
-        depth = WALL_GROUND_SPAN;
-    return chrome_wall_ground(mode, depth, WALL_GROUND_SPAN);
-}
-
-/* ---- Bliss clouds ----------------------------------------------------- *
- * Four soft white masses over the sky band. Each puff is separable, so it
- * reduces to two 1-D kernels: alpha = sum(kx[dx] * ky[dy]) >> 8. That keeps
- * the per-pixel cost at four table reads with no division, which matters
- * because a skin change repaints the whole 800x600 sky.
- *
- * Only the Bliss skin has clouds (the flat blue and the night sky do not),
- * and only rows inside the puffs' vertical extent are ever sampled.
- */
-#define WALL_CLOUD_N 4
-typedef struct
-{
-    uint16_t cx, cy, rx, ry;
-} wall_cloud_t;
-
-static const wall_cloud_t wall_clouds[WALL_CLOUD_N] = {
-    {150u, 150u, 210u, 54u},
-    {430u, 108u, 170u, 44u},
-    {650u, 178u, 215u, 60u},
-    {300u, 214u, 130u, 26u},
-};
-static uint16_t cloud_kx[WALL_CLOUD_N][FB_WIDTH];
-static uint16_t cloud_ky[WALL_CLOUD_N][FB_HEIGHT];
-/* Bottom row any puff reaches, so the sky loop can skip the lookup. */
-static uint32_t wall_cloud_bot;
-
-static uint16_t cloud_kernel(uint32_t d, uint32_t r)
-{
-    uint32_t v;
-    if (r == 0u || d >= r)
-        return 0u;
-    v = 256u - (d * d * 256u) / (r * r);
-    return (uint16_t)v;
-}
-
-static void wall_cloud_init(void)
-{
-    uint32_t k, i;
-    wall_cloud_bot = 0u;
-    for (k = 0; k < (uint32_t)WALL_CLOUD_N; k++) /* bound: 4 */
-    {
-        int32_t cx = wall_clouds[k].cx, cy = wall_clouds[k].cy;
-        for (i = 0; i < (uint32_t)FB_WIDTH; i++) /* bound: 800 */
-            cloud_kx[k][i] = cloud_kernel((uint32_t)((int32_t)i > cx ? (int32_t)i - cx : cx - (int32_t)i),
-                                          wall_clouds[k].rx);
-        for (i = 0; i < (uint32_t)FB_HEIGHT; i++) /* bound: 600 */
-            cloud_ky[k][i] = cloud_kernel((uint32_t)((int32_t)i > cy ? (int32_t)i - cy : cy - (int32_t)i),
-                                          wall_clouds[k].ry);
-        if (wall_clouds[k].cy + wall_clouds[k].ry > wall_cloud_bot)
-            wall_cloud_bot = (uint32_t)wall_clouds[k].cy + wall_clouds[k].ry;
-    }
-}
-
-/* Cloud opacity (0..256) at a desktop pixel. */
-static uint32_t wall_cloud_at(uint32_t px, uint32_t py)
-{
-    uint32_t a = 0u, k;
-    if (py >= wall_cloud_bot)
-        return 0u;
-    for (k = 0; k < (uint32_t)WALL_CLOUD_N; k++) /* bound: 4 */
-        a += ((uint32_t)cloud_kx[k][px] * (uint32_t)cloud_ky[k][py]) >> 8;
-    return a > 256u ? 256u : a;
-}
-
-/* Sky colour at a desktop pixel, clouds mixed in. */
-static uint32_t wall_sky_px(uint32_t mode, uint32_t px, uint32_t py)
-{
-    uint32_t c = wall_sky_at(mode, py);
-    if (chrome_wall_mode(mode) == 0u)
-    {
-        uint32_t a = wall_cloud_at(px, py);
-        if (a != 0u)
-            c = chrome_mix(c, 0xFFFFFFu, (a * 176u) >> 8);
-    }
-    return c;
-}
-
-/* Meadow colour at a desktop pixel: a 1px sunlit rim on the crest, a short
- * falloff into the ramp, then the depth-shaded ground. */
-static uint32_t wall_hill_px(uint32_t px, uint32_t py)
-{
-    uint32_t d = py - (uint32_t)desk_hill[px];
-    if (d == 0u)
-        return chrome_wall_rim(wall_mode);
-    if (d < 4u)
-        return chrome_mix(chrome_wall_rim(wall_mode), wall_ground_at(wall_mode, d - 1u), d * 64u);
-    return wall_ground_at(wall_mode, d - 1u);
-}
-
-/* Paint the wallpaper inside a rect: sky above the hill, shaded meadow
- * below. Desktop icons erase their cell through this instead of recomputing
- * the whole frame, and desktop_paint() paints the same way once at boot. */
-static void desktop_wall_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
-{
-    uint32_t r, c;
-    int hill = chrome_wall_hill(wall_mode);
-    for (r = 0; r < h; r++) /* bound: 600 */
-    {
-        uint32_t py = y + r;
-        uint32_t *row;
-        if (py >= (uint32_t)FB_HEIGHT)
-            break;
-        row = &fb[py * FB_WIDTH];
-        for (c = 0; c < w; c++) /* bound: 800 */
-        {
-            uint32_t px = x + c;
-            if (px >= (uint32_t)FB_WIDTH)
-                break;
-            row[px] = 0xFF000000u | ((hill && py >= (uint32_t)desk_hill[px]) ? wall_hill_px(px, py)
-                                                                            : wall_sky_px(wall_mode, px, py));
-        }
-    }
-}
-
-/* Desktop brand, top-right on the sky. The colour follows the skin so it
- * stays readable on the dark wallpapers too. */
+/* Brand, top-right. White on a 1px navy shadow reads on the desktop colour
+ * and is the same treatment the icon captions use. */
 static void desktop_brand(void)
 {
-    uint32_t bx = (uint32_t)GUI_W - 12u - 12u * (uint32_t)FONT_W;
-    ink_text(fb, FB_WIDTH, bx + 1u, 9u, "MoonlightOS", 12u, chrome_wall_shadow(wall_mode), 1);
-    ink_text(fb, FB_WIDTH, bx, 8u, "MoonlightOS", 12u, chrome_wall_text(wall_mode), 1);
+    uint32_t bx = (uint32_t)GUI_W - 12u - ui_text_w("MoonlightOS");
+    ink_text(fb, FB_WIDTH, bx + 1u, 9u, "MoonlightOS", 12u, WIN98_ICON_SHADOW, 1);
+    ink_text(fb, FB_WIDTH, bx, 8u, "MoonlightOS", 12u, WIN98_ICON_TEXT, 1);
 }
 
-/* Paint the desktop once into the compositor surface: sky above the hill,
- * ground below. The console, the windows and the taskbar all composite on
- * top of it, so this runs at boot instead of every frame. */
+/* Paint the desktop once: flat colour, then the brand. Windows, the taskbar
+ * and the icons composite on top of it, so this runs at boot and after any
+ * full repaint - never per frame. */
 static void desktop_paint(void)
 {
-    desktop_hill_init();
-    wall_cloud_init();
-    desktop_wall_rect(0, 0, (uint32_t)FB_WIDTH, (uint32_t)FB_HEIGHT);
+    desktop_clear_rect(0, 0, (uint32_t)FB_WIDTH, (uint32_t)FB_HEIGHT);
     desktop_brand();
     fb_damage(0, (uint32_t)FB_HEIGHT);
 }
 
-/* Luna frame around the console's client box. Painted into the desktop
+/* 98 frame around the console's client box. Painted into the desktop
  * surface once: the console only ever repaints inside its box, so this
  * chrome survives every console clear and scroll. */
 static void desktop_console_frame(void)
@@ -923,211 +812,431 @@ static void desktop_console_frame(void)
     uint32_t fy = (uint32_t)CONSOLE_PX_Y - (uint32_t)CHROME_H;
     uint32_t fw = (uint32_t)CONSOLE_PX_W + 2u * (uint32_t)CHROME_BORDER;
     uint32_t fh = (uint32_t)CONSOLE_PX_H + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER;
-    uint32_t r;
+    uint32_t cx = (uint32_t)CONSOLE_PX_X;
+    uint32_t cy = (uint32_t)CONSOLE_PX_Y;
 
-    fb_fill(fx, fy, fw, fh, LUNA_FRAME);
-    for (r = 0; r < (uint32_t)CHROME_H; r++) /* bound: 24 */
-    {
-        uint32_t inset = chrome_corner_inset(r);
-        fb_fill(fx + inset, fy + r, fw - 2u * inset, 1, chrome_title_row(r, (uint32_t)CHROME_H, 1));
-    }
-    fb_fill(fx, fy + (uint32_t)CHROME_H - 1u, fw, 1u, LUNA_TITLE_SEP);
-    ink_text(fb, FB_WIDTH, fx + (uint32_t)CHROME_TITLE_INSET + 1u,
-             fy + chrome_text_y((uint32_t)CHROME_H, (uint32_t)FONT_H) + 1u, "moonsh console", 15u,
-             LUNA_TITLE_SEP, 1);
-    ink_text(fb, FB_WIDTH, fx + (uint32_t)CHROME_TITLE_INSET,
-             fy + chrome_text_y((uint32_t)CHROME_H, (uint32_t)FONT_H), "moonsh console", 15u, LUNA_TITLE_FG, 1);
-    fb_fill((uint32_t)CONSOLE_PX_X, (uint32_t)CONSOLE_PX_Y, (uint32_t)CONSOLE_PX_W, (uint32_t)CONSOLE_PX_H, con_bg);
-    /* 1px bevel between the console's own pixels and its frame. */
-    fb_fill((uint32_t)CONSOLE_PX_X - 1u, (uint32_t)CONSOLE_PX_Y, 1u, (uint32_t)CONSOLE_PX_H, LUNA_CLIENT_EDGE);
-    fb_fill((uint32_t)CONSOLE_PX_X + (uint32_t)CONSOLE_PX_W, (uint32_t)CONSOLE_PX_Y, 1u,
-            (uint32_t)CONSOLE_PX_H, LUNA_CLIENT_EDGE);
-    fb_fill((uint32_t)CONSOLE_PX_X, (uint32_t)CONSOLE_PX_Y + (uint32_t)CONSOLE_PX_H,
-            (uint32_t)CONSOLE_PX_W, 1u, LUNA_CLIENT_EDGE);
-    /* Same 1px outline every other window gets, so the console's frame
-     * separates from the wallpaper instead of bleeding into it. */
-    fb_fill(fx + 2u, fy, 1u, 1u, LUNA_OUTLINE);
-    fb_fill(fx + fw - 3u, fy, 1u, 1u, LUNA_OUTLINE);
-    fb_fill(fx + 1u, fy + 1u, 1u, 1u, LUNA_OUTLINE);
-    fb_fill(fx + fw - 2u, fy + 1u, 1u, 1u, LUNA_OUTLINE);
-    fb_fill(fx, fy + 2u, 1u, fh - 2u, LUNA_OUTLINE);
-    fb_fill(fx + fw - 1u, fy + 2u, 1u, fh - 2u, LUNA_OUTLINE);
-    fb_fill(fx + 1u, fy + fh - 1u, fw - 2u, 1u, LUNA_OUTLINE);
+    fb_fill(fx, fy, fw, fh, WIN98_FACE);
+    /* The same 2px relief every window has: white then #DFDFDF on the top
+     * and left, #808080 then black on the bottom and right. */
+    fb_fill(fx, fy, fw, 1u, WIN98_HI);
+    fb_fill(fx, fy, 1u, fh, WIN98_HI);
+    fb_fill(fx, fy + fh - 1u, fw, 1u, WIN98_DARK);
+    fb_fill(fx + fw - 1u, fy, 1u, fh, WIN98_DARK);
+    fb_fill(fx + 1u, fy + 1u, fw - 3u, 1u, WIN98_LT);
+    fb_fill(fx + 1u, fy + 1u, 1u, fh - 3u, WIN98_LT);
+    fb_fill(fx + 1u, fy + fh - 2u, fw - 2u, 1u, WIN98_SHADOW);
+    fb_fill(fx + fw - 2u, fy + 1u, 1u, fh - 2u, WIN98_SHADOW);
+    /* Flat navy caption between the side borders, text 2px from the top. */
+    fb_fill(fx + (uint32_t)CHROME_BORDER, fy + 1u, fw - 2u * (uint32_t)CHROME_BORDER,
+            (uint32_t)CHROME_H - 1u, WIN98_TITLE);
+    ink_text(fb, FB_WIDTH, fx + (uint32_t)CHROME_BORDER + (uint32_t)CHROME_TITLE_INSET, fy + 3u,
+             "moonsh console", 15u, WIN98_TITLE_FG, 1);
+    fb_fill(cx, cy, (uint32_t)CONSOLE_PX_W, (uint32_t)CONSOLE_PX_H, con_bg);
+    /* Sunken 1px line around the console's own pixels. */
+    fb_fill(cx - 1u, cy - 1u, (uint32_t)CONSOLE_PX_W + 2u, 1u, WIN98_SHADOW);
+    fb_fill(cx - 1u, cy - 1u, 1u, (uint32_t)CONSOLE_PX_H + 2u, WIN98_SHADOW);
+    fb_fill(cx - 1u, cy + (uint32_t)CONSOLE_PX_H, (uint32_t)CONSOLE_PX_W + 2u, 1u, WIN98_HI);
+    fb_fill(cx + (uint32_t)CONSOLE_PX_W, cy - 1u, 1u, (uint32_t)CONSOLE_PX_H + 2u, WIN98_HI);
 }
 
 /* ---- desktop icons ---------------------------------------------------- *
- * The icon column lives on the wallpaper (fb), right of the console frame,
- * so a click on it must be routed before the window hit-test. Selection is
- * a painted caption box; a second click on the SAME icon activates it, which
- * is the whole of "double-click" without needing a clock. */
-
-/* Server-owned panels: window ids 2 and 3 are never created by a client,
- * so their 400x300 surfaces are painted here and they composite like any
- * other window (title bar, Close, task button, drag all come from the WM).
- * "My Computer" reports facts this server owns; "Help" documents the
- * interactions this desktop actually implements. */
-#define SYSTEM_WIN_ID 2u
-#define SYSTEM_WIN_X 392u
-#define SYSTEM_WIN_Y 120u
-#define SYSTEM_WIN_W 260u
-#define SYSTEM_WIN_H 262u
-
-_Static_assert(PANEL_MIN_CLIENT_W <= SYSTEM_WIN_W - 2u * (uint32_t)CHROME_BORDER,
-               "My Computer client must hold the wallpaper swatch row");
-_Static_assert(PANEL_MIN_CLIENT_H <= SYSTEM_WIN_H - (uint32_t)CHROME_H - (uint32_t)CHROME_BORDER,
-               "My Computer client must hold the swatch label");
-_Static_assert(PANEL_MIN_CLIENT_H <= SURF_MAX_H && PANEL_MIN_CLIENT_W <= SURF_MAX_W,
-               "panel content must fit a surface");
-
-#define HELP_WIN_ID 3u
-#define HELP_WIN_X 292u
-#define HELP_WIN_Y 96u
-#define HELP_WIN_W 288u
-#define HELP_WIN_H 244u
-
+ * Two shortcuts, one column to the right of the console frame. The glyph is
+ * the 32x32 art from icons.h; a click selects (XP paints a box behind the
+ * caption, not a tinted glyph) and a second click activates, which is the
+ * whole of "double-click" without needing a clock. */
 static int icon_selected = -1;
+static const char *const icon_labels[ICON_N] = {"My Computer", "Recycle Bin"};
 
-/* One run of panel text, four glyphs per SURF RPC-shaped write. */
-static void win_text(uint32_t sid, uint32_t x, uint32_t y, const char *s, uint32_t fg)
+static void desktop_icon_paint(uint32_t i)
 {
-    uint32_t n = 0, o;
-    char chunk[4];
+    uint32_t lw = ui_text_w(icon_labels[i]);
+    uint32_t lx, ly = icon_label_y(i);
+
+    /* XP centres a caption under its icon and paints the select box around
+     * the caption's pixels, not around a fixed cell. */
+    lx = icon_x(i) + ((uint32_t)ICON_CELL_W - lw) / 2u;
+    if (icon_selected == (int)i)
+        fb_fill(lx - 4u, ly - 3u, lw + 8u, 21u, WIN98_ICON_SELECT);
+    icon_blit(fb, FB_WIDTH, icon_glyph_x(i), icon_glyph_y(i), icon_art(i), 0);
+    ink_text(fb, FB_WIDTH, lx + 1u, ly + 1u, icon_labels[i], 11u, WIN98_ICON_SHADOW, 0);
+    ink_text(fb, FB_WIDTH, lx, ly, icon_labels[i], 11u, WIN98_ICON_TEXT, 0);
+}
+
+/* Restore the cell's background first, so deselecting clears the caption box
+ * without touching the console's pixels or any window. */
+static void desktop_icon_redraw(uint32_t i)
+{
+    desktop_clear_rect(icon_x(i), icon_y(i), (uint32_t)ICON_CELL_W, (uint32_t)ICON_CELL_H);
+    desktop_icon_paint(i);
+    fb_damage(icon_y(i), icon_y(i) + (uint32_t)ICON_CELL_H);
+}
+
+/* ---- server window surfaces: shared painting -------------------------- *
+ * A server-hosted window paints its own client area (this process IS the
+ * compositor), so these take a surface id and client-local pixels - the same
+ * coordinate space a client's WM_FILL uses. */
+static void surf_text(uint32_t sid, uint32_t x, uint32_t y, const char *s, uint32_t fg, uint32_t bg)
+{
+    uint32_t n = 0;
     while (s[n] != '\0' && n < 64u) /* bound: 64 */
         n++;
-    for (o = 0; o < n; o += 4u) /* bound: 64 */
+    surf_text_run(sid, x, y, s, n, fg, bg);
+}
+
+/* Decimal digits of n into buf (no libc here). Returns the length. */
+static uint32_t num_str(uint32_t n, char *buf)
+{
+    char tmp[10];
+    uint32_t i = 0, j;
+    if (n == 0u)
     {
-        uint32_t k, len = n - o;
-        if (len > 4u)
-            len = 4u;
-        for (k = 0; k < 4u; k++) /* bound: 4 */
-            chunk[k] = (k < len) ? s[o + k] : '\0';
-        surf_text_run(sid, x + o * (uint32_t)FONT_W, y, chunk, len, fg, 0xF4F3EEu);
+        buf[0] = '0';
+        return 1u;
     }
-}
-
-/* Paint a server panel's client area: cream page, navy header rule, rows. */
-static void win_page(uint32_t sid, uint32_t w, uint32_t h)
-{
-    uint32_t cw = wm_client_w(w);
-    uint32_t ch = wm_client_h(h);
-    surf_fill_rect(sid, 0, 0, cw, ch, 0xF4F3EEu);
-    surf_fill_rect(sid, 0, 0, cw, 3u, 0x0A246Au);
-}
-
-/* Defined with the desktop painters below; a swatch press applies the skin. */
-static void desktop_repaint_wall(void);
-
-/* Wallpaper names, indexed like the chrome.h ramps. */
-static const char *const wall_names[LUNA_WALL_N] = {"Bliss", "Azul", "Noche"};
-
-/* One wallpaper swatch: a 1px frame (navy when selected) around a miniature
- * of the skin, painted from the same ramps the desktop uses. */
-static void system_swatch_paint(uint32_t i)
-{
-    uint32_t x = panel_swatch_x(i);
-    uint32_t y = PANEL_SWATCH_Y;
-    uint32_t h = PANEL_SWATCH_H - 2u;
-    uint32_t w = PANEL_SWATCH_W - 2u;
-    uint32_t r, c;
-    int sel = (wall_mode == i);
-    int hill = chrome_wall_hill(i);
-
-    surf_fill_rect(SYSTEM_WIN_ID, x, y, PANEL_SWATCH_W, PANEL_SWATCH_H, sel ? 0x0A246Au : 0x9AA8C0u);
-    /* Each swatch row samples the desktop's own ramps at the proportional
-     * screen row, and each column samples desk_hill() at the proportional
-     * screen column: the tile shows the wallpaper it selects. A run ends
-     * where the sampled COLOUR changes (a cloud edge, a crest), so a row
-     * costs a few writes instead of 42 RPCs. */
-    for (r = 0; r < h; r++) /* bound: 28 */
+    while (n != 0u && i < (uint32_t)sizeof(tmp)) /* bound: 10 */
     {
-        uint32_t py = (r * (uint32_t)FB_HEIGHT) / h;
-        uint32_t run_x = 0, run_len = 0, run_col = 0;
-
-        for (c = 0; c < w; c++) /* bound: 42 */
-        {
-            uint32_t px = (c * (uint32_t)FB_WIDTH) / w;
-            uint32_t col = (hill && py >= (uint32_t)desk_hill[px]) ? wall_hill_px(px, py)
-                                                                  : wall_sky_px(i, px, py);
-            if (run_len > 0u && col == run_col)
-            {
-                run_len++;
-                continue;
-            }
-            if (run_len > 0u)
-                surf_fill_rect(SYSTEM_WIN_ID, x + 1u + run_x, y + 1u + r, run_len, 1u, run_col);
-            run_x = c;
-            run_len = 1u;
-            run_col = col;
-        }
-        if (run_len > 0u)
-            surf_fill_rect(SYSTEM_WIN_ID, x + 1u + run_x, y + 1u + r, run_len, 1u, run_col);
+        tmp[i++] = (char)('0' + (int)(n % 10u));
+        n /= 10u;
     }
+    for (j = 0; j < i; j++) /* bound: 10 */
+        buf[j] = tmp[i - 1u - j];
+    return i;
 }
 
-/* Facts this server actually owns, so the panel never invents state. */
-static void system_panel_fill(void)
+/* Build "<n> <noun>" for a status bar. Returns nothing: the caller already
+ * owns the buffer, and a status line is never longer than 24 bytes. */
+static void status_line(uint32_t n, const char *noun, char *buf, uint32_t cap)
 {
-    uint32_t i, n = 0;
-    char wline[12] = {'W', 'i', 'n', 'd', 'o', 'w', 's', ':', ' ', '0', '\0', '\0'};
-
-    for (i = 0; i < (uint32_t)WM_N; i++) /* bound: WM_N */
+    uint32_t len = num_str(n, buf);
+    uint32_t i = 0;
+    if (len + 2u < cap)
     {
-        wm_info_t wi;
-        if (wm_get(i, &wi) == 0)
-            n++;
+        buf[len++] = ' ';
+        while (noun[i] != '\0' && len + 1u < cap) /* bound: cap */
+            buf[len++] = noun[i++];
     }
-    wline[9] = (char)('0' + (int)(n % 10u));
-
-    win_page(SYSTEM_WIN_ID, SYSTEM_WIN_W, SYSTEM_WIN_H);
-    win_text(SYSTEM_WIN_ID, 10u, 12u, "MoonlightOS", 0x0A246Au);
-    win_text(SYSTEM_WIN_ID, 10u, 30u, "S-mode microkernel", 0x203050u);
-    win_text(SYSTEM_WIN_ID, 10u, 46u, "RISC-V 64-bit", 0x203050u);
-    win_text(SYSTEM_WIN_ID, 10u, 64u, "Display 800x600x32", 0x203050u);
-    win_text(SYSTEM_WIN_ID, 10u, 80u, "Surfaces 4 x 400x300", 0x203050u);
-    win_text(SYSTEM_WIN_ID, 10u, 96u, "Input kbd + mouse", 0x203050u);
-    win_text(SYSTEM_WIN_ID, 10u, 112u, wline, 0x0A246Au);
-
-    /* Display section: the swatches are this panel's controls. */
-    surf_fill_rect(SYSTEM_WIN_ID, 10u, PANEL_RULE_Y, (uint32_t)SYSTEM_WIN_W - 26u, 1u, 0xC6D6F0u);
-    win_text(SYSTEM_WIN_ID, 10u, PANEL_CAPTION_Y, "Wallpaper", 0x0A246Au);
-    for (i = 0; i < (uint32_t)LUNA_WALL_N; i++) /* bound: LUNA_WALL_N */
-        system_swatch_paint(i);
-    win_text(SYSTEM_WIN_ID, 10u, PANEL_LABEL_Y, wall_names[wall_mode], 0x203050u);
+    buf[len] = '\0';
 }
 
-/* A press inside the panel's client area: apply the swatch under the
- * pointer. The desktop repaint keeps the console's pixels untouched. */
-static void system_panel_click(uint32_t lx, uint32_t ly)
+/* 1px bevel around a raised (button) or sunken (field) rectangle: raised is
+ * white top-left over #808080 bottom-right, sunken the inverse - the same
+ * two-tone relief the window frame uses. */
+static void surf_bevel(uint32_t sid, uint32_t x, uint32_t y, uint32_t w, uint32_t h, int raised)
 {
-    int i = panel_swatch_hit(lx, ly);
-    if (i < 0 || (uint32_t)i == wall_mode)
+    uint32_t hi = raised ? WIN98_HI : WIN98_SHADOW;
+    uint32_t lo = raised ? WIN98_SHADOW : WIN98_HI;
+    if (w < 2u || h < 2u)
         return;
-    wall_mode = (uint32_t)i;
-    system_panel_fill();
-    desktop_repaint_wall();
+    surf_fill_rect(sid, x, y, w, 1u, hi);
+    surf_fill_rect(sid, x, y, 1u, h, hi);
+    surf_fill_rect(sid, x, y + h - 1u, w, 1u, lo);
+    surf_fill_rect(sid, x + w - 1u, y, 1u, h, lo);
 }
 
-/* The desktop's own help text: every line describes a behaviour this
- * server implements, so the page cannot drift into fiction. */
-static void help_panel_fill(void)
+/* One push button: the 98 grey face under a 2px raised bevel. `enabled` 0
+ * keeps the same box (so the row never reflows), drops the relief to a 1px
+ * grey outline and greys the label, exactly as 98 draws a disabled control. */
+static void surf_button(uint32_t sid, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                        const char *label, int enabled)
 {
-    uint32_t rule_y = 170u;
+    char fit[9];
+    uint32_t n, avail, tx, ty;
+    if (w < 2u || h < 2u)
+        return;
+    /* Centre the label, but never trust it to fit: a caption wider than the
+     * button used to make (w - n*FONT_W) wrap to ~2^32, and the centring
+     * math then stored the glyph through a wild pointer and took the whole
+     * display server down. Clip to the pixels the button can hold instead -
+     * after the 2px inset each side - so the fit follows the new advances. */
+    fit[0] = '\0';
+    avail = (w > 4u) ? w - 4u : 0u;
+    for (n = 0; label[n] != '\0' && n < (uint32_t)sizeof(fit) - 1u; n++) /* bound: 8 */
+    {
+        fit[n] = label[n];
+        fit[n + 1u] = '\0';
+        if (ui_text_w(fit) > avail)
+        {
+            fit[n] = '\0';
+            break;
+        }
+    }
 
-    win_page(HELP_WIN_ID, HELP_WIN_W, HELP_WIN_H);
-    win_text(HELP_WIN_ID, 10u, 12u, "MoonlightOS desktop", 0x0A246Au);
-    win_text(HELP_WIN_ID, 10u, 36u, "drag a title bar to move", 0x203050u);
-    win_text(HELP_WIN_ID, 10u, 54u, "close + minimize at top right", 0x203050u);
-    win_text(HELP_WIN_ID, 10u, 72u, "start opens this menu", 0x203050u);
-    win_text(HELP_WIN_ID, 10u, 90u, "task button minimizes", 0x203050u);
-    win_text(HELP_WIN_ID, 10u, 108u, "click an icon, then again", 0x203050u);
-    win_text(HELP_WIN_ID, 10u, 126u, "type help at the moonsh prompt", 0x203050u);
-    win_text(HELP_WIN_ID, 10u, 144u, "swatches change the wallpaper", 0x203050u);
-    surf_fill_rect(HELP_WIN_ID, 10u, rule_y, (uint32_t)HELP_WIN_W - 26u, 1u, 0xC6D6F0u);
-    win_text(HELP_WIN_ID, 10u, rule_y + 10u, "surfaces cap at 400x300", 0x5A6C8Cu);
+    surf_fill_rect(sid, x, y, w, h, WIN98_FACE);
+    surf_bevel(sid, x, y, w, h, 1);
+    if (!enabled)
+    {
+        surf_fill_rect(sid, x + 1u, y + 1u, w - 2u, h - 2u, WIN98_FACE);
+        surf_fill_rect(sid, x, y, w, 1u, WIN98_LT);
+        surf_fill_rect(sid, x, y, 1u, h, WIN98_LT);
+        surf_fill_rect(sid, x, y + h - 1u, w, 1u, WIN98_SHADOW);
+        surf_fill_rect(sid, x + w - 1u, y, 1u, h, WIN98_SHADOW);
+    }
+    tx = x + (w - ui_text_w(fit)) / 2u;
+    ty = y + (h - (uint32_t)FONT_H) / 2u + 2u;
+    surf_text(sid, tx, ty, fit, enabled ? WIN98_TEXT : WIN98_TEXT_DIS, WIN98_FACE);
 }
 
-/* Name a fresh window: 4 bytes per WM_TITLE write, NUL-terminated by the
- * compositor after the last chunk. */
+/* Explorer type column, derived from the node name so the node table stays
+ * the single source of truth for what an entry is. */
+static const char *ex_type_name(uint32_t id)
+{
+    const char *s = ex_name(id);
+    uint32_t n = 0;
+    if (ex_kind(id) == (uint8_t)EX_KIND_DRIVE)
+        return "Local Disk";
+    if (ex_kind(id) == (uint8_t)EX_KIND_FOLDER)
+        return "File Folder";
+    while (s[n] != '\0' && n < 64u) /* bound: 64 */
+        n++;
+    if (n >= 4u && s[n - 4u] == '.' && s[n - 1u] == 't')
+        return "Text Document";
+    if (n >= 4u && s[n - 4u] == '.' && s[n - 1u] == 'g')
+        return "Log File";
+    return "File";
+}
+
+static const char *const *ex_icon_art(uint32_t id)
+{
+    if (ex_kind(id) == (uint8_t)EX_KIND_DRIVE)
+        return icon_drive;
+    if (ex_kind(id) == (uint8_t)EX_KIND_FOLDER)
+        return icon_folder;
+    return icon_file;
+}
+
+/* ---- My Computer (window id 2) --------------------------------------- */
+#define EXPLORER_WIN_ID 2u
+#define EXPLORER_WIN_X 296u
+#define EXPLORER_WIN_Y 132u
+#define EXPLORER_WIN_W (EX_CLIENT_W + 2u * (uint32_t)CHROME_BORDER)
+#define EXPLORER_WIN_H (EX_CLIENT_H + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER)
+
+_Static_assert(EXPLORER_WIN_W <= WM_MAX_W, "explorer must fit a WM surface");
+_Static_assert(EXPLORER_WIN_H <= WM_MAX_H, "explorer must fit a WM surface");
+_Static_assert(EXPLORER_WIN_H <= CHROME_WORK_H, "explorer must fit the work area");
+
+static ex_state_t ex;
+static int ex_sel = -1;
+
+/* The node under the selected row, or EX_NONE. */
+static uint32_t ex_sel_id(void)
+{
+    return ex_sel >= 0 ? ex_child_nth(&ex, ex.folder, (uint32_t)ex_sel) : (uint32_t)EX_NONE;
+}
+
+static void trash_fill(void);
+
+static void explorer_fill(void)
+{
+    uint32_t sid = EXPLORER_WIN_ID;
+    uint32_t r;
+    char path[64];
+    char line[24];
+
+    /* Toolbar: one flat face-grey band under a 1px shadow rule - the 98
+     * command bar, with the buttons standing on it. */
+    surf_fill_rect(sid, 0, 0, EX_CLIENT_W, EX_TOOLBAR_H, WIN98_FACE);
+    surf_fill_rect(sid, 0, EX_TOOLBAR_H - 1u, EX_CLIENT_W, 1u, WIN98_SHADOW);
+    surf_button(sid, ex_btn_x(EX_BTN_BACK), EX_BTN_Y, EX_BTN_W, EX_BTN_H, "Back", ex_can_back(&ex));
+    surf_button(sid, ex_btn_x(EX_BTN_UP), EX_BTN_Y, EX_BTN_W, EX_BTN_H, "Up", ex_can_up(&ex));
+    surf_button(sid, ex_btn_x(EX_BTN_DEL), EX_BTN_Y, EX_BTN_W, EX_BTN_H, "Delete",
+                ex_sel >= 0 && ex_deletable(ex_sel_id()));
+
+    /* Address strip: label, then the sunken white field with the path. */
+    surf_fill_rect(sid, 0, EX_TOOLBAR_H, EX_CLIENT_W, EX_ADDRESS_H, WIN98_FACE);
+    surf_text(sid, 6u, EX_TOOLBAR_H + 3u, "Address", WIN98_TEXT, WIN98_FACE);
+    surf_fill_rect(sid, 62u, EX_TOOLBAR_H + 1u, EX_CLIENT_W - 68u, EX_ADDRESS_H - 2u, WIN98_CLIENT_BG);
+    surf_bevel(sid, 62u, EX_TOOLBAR_H + 1u, EX_CLIENT_W - 68u, EX_ADDRESS_H - 2u, 0);
+    ex_path(&ex, path, (uint32_t)sizeof(path));
+    surf_text(sid, 68u, EX_TOOLBAR_H + 3u, path, WIN98_TEXT, WIN98_CLIENT_BG);
+
+    /* Column header: two raised cells, the way 98 draws a details header -
+     * each caption sits on its own raised button face. */
+    {
+        uint32_t hy = EX_TOOLBAR_H + EX_ADDRESS_H;
+        surf_fill_rect(sid, 0, hy, EX_CLIENT_W, EX_HEADER_H, WIN98_FACE);
+        surf_bevel(sid, 0, hy, 241u, EX_HEADER_H, 1);
+        surf_bevel(sid, 241u, hy, EX_CLIENT_W - 241u, EX_HEADER_H, 1);
+        surf_text(sid, 24u, hy + 2u, "Name", WIN98_TEXT, WIN98_FACE);
+        surf_text(sid, 250u, hy + 2u, "Type", WIN98_TEXT, WIN98_FACE);
+    }
+
+    /* Rows: white page down to the status bar (the strip under the last
+     * whole row is page, not a row), one entry per live child. */
+    surf_fill_rect(sid, 0, EX_ROWS_Y, EX_CLIENT_W, EX_STATUS_Y - EX_ROWS_Y, WIN98_CLIENT_BG);
+    for (r = 0; r < (uint32_t)EX_ROWS; r++) /* bound: 6 */
+    {
+        uint32_t id = ex_child_nth(&ex, ex.folder, r);
+        uint32_t ry = EX_ROWS_Y + r * EX_ROW_H;
+        int sel;
+        if (id == (uint32_t)EX_NONE)
+            break;
+        sel = ((int)r == ex_sel);
+        if (sel)
+            surf_fill_rect(sid, 0, ry, EX_CLIENT_W, EX_ROW_H, WIN98_SELECT);
+        icon_blit(surf_base(sid), SURF_STRIDE, 6u, ry + 2u, ex_icon_art(id), 1);
+        surf_text(sid, 24u, ry + 2u, ex_name(id), sel ? WIN98_SELECT_FG : WIN98_TEXT,
+                  sel ? WIN98_SELECT : WIN98_CLIENT_BG);
+        surf_text(sid, 250u, ry + 2u, ex_type_name(id), sel ? WIN98_SELECT_FG : WIN98_TEXT,
+                  sel ? WIN98_SELECT : WIN98_CLIENT_BG);
+    }
+
+    /* Status bar: face grey under a 1px shadow line, live count. */
+    surf_fill_rect(sid, 0, EX_STATUS_Y, EX_CLIENT_W, EX_STATUS_H, WIN98_FACE);
+    surf_fill_rect(sid, 0, EX_STATUS_Y, EX_CLIENT_W, 1u, WIN98_SHADOW);
+    status_line(ex_child_count(&ex, ex.folder), "object(s)", line, (uint32_t)sizeof(line));
+    surf_text(sid, 6u, EX_STATUS_Y + 3u, line, WIN98_TEXT, WIN98_FACE);
+}
+
+/* A press inside the explorer's client area. Buttons first, then rows: the
+ * same geometry the painter used. A second press on the selected row opens a
+ * folder, which is this desktop's double-click. */
+static void explorer_click(uint32_t lx, uint32_t ly)
+{
+    int btn = ex_btn_at(lx, ly);
+    int row;
+    if (btn >= 0)
+    {
+        if (btn == EX_BTN_BACK && ex_can_back(&ex))
+        {
+            ex_back(&ex);
+            ex_sel = -1;
+            explorer_fill();
+            frame_dirty = 1;
+        }
+        else if (btn == EX_BTN_UP && ex_can_up(&ex))
+        {
+            ex_up(&ex);
+            ex_sel = -1;
+            explorer_fill();
+            frame_dirty = 1;
+        }
+        else if (btn == EX_BTN_DEL && ex_deletable(ex_sel_id()))
+        {
+            if (ex_delete(&ex, ex_sel_id()))
+            {
+                ex_sel = -1;
+                explorer_fill();
+                trash_fill();
+                frame_dirty = 1;
+            }
+        }
+        return;
+    }
+    row = ex_row_at(ly);
+    if (row < 0 || (uint32_t)row >= ex_child_count(&ex, ex.folder))
+        return;
+    if (ex_sel == row)
+    {
+        uint32_t id = ex_child_nth(&ex, ex.folder, (uint32_t)row);
+        if (ex_is_folder(id))
+        {
+            ex_goto(&ex, id);
+            ex_sel = -1;
+            explorer_fill();
+            frame_dirty = 1;
+        }
+        return;
+    }
+    ex_sel = row;
+    explorer_fill();
+    frame_dirty = 1;
+}
+
+/* ---- Recycle Bin (window id 3) --------------------------------------- */
+#define TRASH_WIN_ID 3u
+#define TRASH_WIN_X 88u
+#define TRASH_WIN_Y 156u
+#define TRASH_WIN_W (TR_CLIENT_W + 2u * (uint32_t)CHROME_BORDER)
+#define TRASH_WIN_H (TR_CLIENT_H + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER)
+
+_Static_assert(TRASH_WIN_W <= WM_MAX_W, "bin must fit a WM surface");
+_Static_assert(TRASH_WIN_H <= WM_MAX_H, "bin must fit a WM surface");
+_Static_assert(TRASH_WIN_H <= CHROME_WORK_H, "bin must fit the work area");
+
+static int tr_sel = -1;
+
+static void trash_fill(void)
+{
+    uint32_t sid = TRASH_WIN_ID;
+    uint32_t r, n = ex_trash_count(&ex);
+    char line[24];
+
+    /* Same command band and header as My Computer: the two windows are one
+     * application, so they must not use two different toolbars. */
+    surf_fill_rect(sid, 0, 0, TR_CLIENT_W, EX_TOOLBAR_H, WIN98_FACE);
+    surf_fill_rect(sid, 0, EX_TOOLBAR_H - 1u, TR_CLIENT_W, 1u, WIN98_SHADOW);
+    surf_button(sid, tr_btn_x(TR_BTN_RESTORE), EX_BTN_Y, TR_BTN_W, EX_BTN_H, "Restore",
+                tr_sel >= 0 && n > 0u);
+    surf_button(sid, tr_btn_x(TR_BTN_EMPTY), EX_BTN_Y, TR_BTN_W, EX_BTN_H, "Empty", n > 0u);
+
+    surf_fill_rect(sid, 0, EX_TOOLBAR_H, TR_CLIENT_W, EX_HEADER_H, WIN98_FACE);
+    surf_bevel(sid, 0, EX_TOOLBAR_H, TR_CLIENT_W, EX_HEADER_H, 1);
+    surf_text(sid, 24u, EX_TOOLBAR_H + 2u, "Name", WIN98_TEXT, WIN98_FACE);
+
+    surf_fill_rect(sid, 0, TR_ROWS_Y, TR_CLIENT_W, TR_STATUS_Y - TR_ROWS_Y, WIN98_CLIENT_BG);
+    for (r = 0; r < (uint32_t)TR_ROWS; r++) /* bound: 5 */
+    {
+        uint32_t id = ex_trash_at(&ex, r);
+        uint32_t ry = TR_ROWS_Y + r * EX_ROW_H;
+        int sel;
+        if (id == (uint32_t)EX_NONE || r >= n)
+            break;
+        sel = ((int)r == tr_sel);
+        if (sel)
+            surf_fill_rect(sid, 0, ry, TR_CLIENT_W, EX_ROW_H, WIN98_SELECT);
+        icon_blit(surf_base(sid), SURF_STRIDE, 6u, ry + 2u, icon_bin_full, 1);
+        surf_text(sid, 24u, ry + 2u, ex_name(id), sel ? WIN98_SELECT_FG : WIN98_TEXT,
+                  sel ? WIN98_SELECT : WIN98_CLIENT_BG);
+    }
+
+    surf_fill_rect(sid, 0, TR_STATUS_Y, TR_CLIENT_W, 1u, WIN98_SHADOW);
+    surf_fill_rect(sid, 0, TR_STATUS_Y + 1u, TR_CLIENT_W, EX_STATUS_H - 1u, WIN98_FACE);
+    if (n == 0u)
+        surf_text(sid, 6u, TR_STATUS_Y + 3u, "The Recycle Bin is empty", WIN98_TEXT_DIS, WIN98_FACE);
+    else
+    {
+        status_line(n, n == 1u ? "item" : "items", line, (uint32_t)sizeof(line));
+        surf_text(sid, 6u, TR_STATUS_Y + 3u, line, WIN98_TEXT, WIN98_FACE);
+    }
+}
+
+static void trash_click(uint32_t lx, uint32_t ly)
+{
+    int btn = tr_btn_at(lx, ly);
+    int row;
+    if (btn == TR_BTN_RESTORE && tr_sel >= 0)
+    {
+        if (ex_restore(&ex, (uint32_t)tr_sel) != (uint32_t)EX_NONE)
+        {
+            tr_sel = -1;
+            trash_fill();
+            explorer_fill();
+            frame_dirty = 1;
+        }
+        return;
+    }
+    if (btn == TR_BTN_EMPTY)
+    {
+        ex_empty_trash(&ex);
+        tr_sel = -1;
+        trash_fill();
+        explorer_fill();
+        frame_dirty = 1;
+        return;
+    }
+    row = tr_row_at(ly);
+    if (row < 0 || (uint32_t)row >= ex_trash_count(&ex))
+        return;
+    tr_sel = row;
+    trash_fill();
+    frame_dirty = 1;
+}
+
+/* ---- opening windows ---------------------------------------------------
+ * A server window is a WM slot this process creates and paints itself. Open
+ * raises an existing window (restoring it when minimized); Close destroys it,
+ * which is why every open path tolerates a missing window. */
 static void win_title(uint32_t id, const char *s)
 {
     uint32_t off = 0;
@@ -1141,7 +1250,6 @@ static void win_title(uint32_t id, const char *s)
     }
 }
 
-/* Open a server panel: raise it when it exists, recreate it after Close. */
 static void desktop_open_panel(uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                                const char *title, void (*fill)(void))
 {
@@ -1163,16 +1271,16 @@ static void desktop_open_panel(uint32_t id, uint32_t x, uint32_t y, uint32_t w, 
     frame_dirty = 1;
 }
 
-static void desktop_open_system(void)
+static void desktop_open_explorer(void)
 {
-    desktop_open_panel(SYSTEM_WIN_ID, SYSTEM_WIN_X, SYSTEM_WIN_Y, SYSTEM_WIN_W, SYSTEM_WIN_H,
-                       "My Computer", system_panel_fill);
+    desktop_open_panel(EXPLORER_WIN_ID, EXPLORER_WIN_X, EXPLORER_WIN_Y, EXPLORER_WIN_W, EXPLORER_WIN_H,
+                       "My Computer", explorer_fill);
 }
 
-static void desktop_open_help(void)
+static void desktop_open_trash(void)
 {
-    desktop_open_panel(HELP_WIN_ID, HELP_WIN_X, HELP_WIN_Y, HELP_WIN_W, HELP_WIN_H,
-                       "Help", help_panel_fill);
+    desktop_open_panel(TRASH_WIN_ID, TRASH_WIN_X, TRASH_WIN_Y, TRASH_WIN_W, TRASH_WIN_H,
+                       "Recycle Bin", trash_fill);
 }
 
 /* Desktop machine-lifecycle request.
@@ -1191,101 +1299,104 @@ static void desktop_power_request(const char *cmd)
     gui_send_key_event(0, (uint32_t)'\n', 0u, 1u);
 }
 
-/* Silver monitor glyph, blue screen, stand, then the caption. */
-static void desktop_icon_paint(uint32_t i)
+/* ---- PCI Bochs display bind (D5) -------------------------------------- *
+ * The kernel only maps three fixed U-mode windows: this function's one
+ * config page (GUI_ECAM_UVA), the VBE register page (GUI_VBE_UVA) and the
+ * LFB window (GUI_LFB_UVA). All PCI policy lives here: verify the bochs ID,
+ * size and validate BAR0 (LFB) and BAR2 (VBE), assign the physical bases the
+ * kernel mapped, enable MEM + bus master, then program 800x600x32 and read
+ * the registers back. Any failure prints one negative marker and returns 0;
+ * gui_main parks, so no desktop marker can claim a display that is not
+ * actually programmed. */
+static int gui_bind_fail(void)
 {
-    uint32_t gx = icon_glyph_x(i), gy = icon_glyph_y(i);
-    uint32_t lx = icon_label_x(i), ly = icon_label_y(i);
-
-    /* XP selects a shortcut by tinting the caption box, not the glyph. */
-    if (icon_selected == (int)i)
-        fb_fill(lx - 3u, ly - 2u, 9u * (uint32_t)FONT_W + 6u, 20u, 0x316AC5u);
-
-    fb_fill(gx, gy, (uint32_t)ICON_GLYPH, 26u, 0xC8C8C8u);
-    fb_fill(gx + 2u, gy + 2u, (uint32_t)ICON_GLYPH - 4u, 18u, 0x1E52B7u);
-    fb_fill(gx + 4u, gy + 4u, (uint32_t)ICON_GLYPH - 8u, 3u, 0x5B8CE6u);
-    fb_fill(gx + 12u, gy + 26u, 8u, 3u, 0x808080u);
-    fb_fill(gx + 6u, gy + 29u, 20u, 2u, 0xC8C8C8u);
-    /* White caption with a 1px drop shadow, the way XP keeps a label
-     * legible on a bright wallpaper. */
-    ink_text(fb, FB_WIDTH, lx + 1u, ly + 1u, "My Computer", 11u, 0x000000u, 0);
-    ink_text(fb, FB_WIDTH, lx, ly, "My Computer", 11u, 0xFFFFFFu, 0);
+    u_puts("GUI: display bind failed\n");
+    return 0;
 }
 
-/* Restore the cell's wallpaper first, so deselecting clears the caption
- * box without touching the console's pixels or any window. */
-static void desktop_icon_redraw(uint32_t i)
+/* 0x + eight lowercase hex digits, for one-line bring-up diagnostics. */
+static void gui_puthex(uint32_t v)
 {
-    desktop_wall_rect(icon_x(i), icon_y(i), (uint32_t)ICON_CELL_W, (uint32_t)ICON_CELL_H);
-    desktop_icon_paint(i);
-    fb_damage(icon_y(i), icon_y(i) + (uint32_t)ICON_CELL_H);
+    static const char hex[16] = {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
+    char b[11];
+    int i;
+    b[0] = '0';
+    b[1] = 'x';
+    for (i = 0; i < 8; i++) /* bound: 8 */
+        b[2 + i] = hex[(v >> (28 - 4 * i)) & 0xFu];
+    b[10] = '\0';
+    u_puts(b);
 }
 
-/* Repaint the desktop for a new skin. The framed console owns its pixels
- * — the console service painted them and has no repaint RPC — so that
- * rectangle is skipped instead of reconstructed; each icon cell is redrawn
- * through desktop_icon_redraw(), which restores wallpaper AND glyph. */
-static void desktop_repaint_wall(void)
-{
-    uint32_t fx = (uint32_t)CONSOLE_PX_X - (uint32_t)CHROME_BORDER;
-    uint32_t fy = (uint32_t)CONSOLE_PX_Y - (uint32_t)CHROME_H;
-    uint32_t fw = (uint32_t)CONSOLE_PX_W + 2u * (uint32_t)CHROME_BORDER;
-    uint32_t fh = (uint32_t)CONSOLE_PX_H + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER;
-    uint32_t r, c, i;
-    int hill = chrome_wall_hill(wall_mode);
-
-    for (r = 0; r < (uint32_t)FB_HEIGHT; r++) /* bound: 600 */
-    {
-        uint32_t *row = &fb[r * FB_WIDTH];
-        for (c = 0; c < (uint32_t)FB_WIDTH; c++) /* bound: 800 */
-        {
-            if (rect_contains(fx, fy, fw, fh, c, r))
-                continue;
-            row[c] = 0xFF000000u | ((hill && r >= (uint32_t)desk_hill[c]) ? wall_hill_px(c, r)
-                                                                         : wall_sky_px(wall_mode, c, r));
-        }
-    }
-    desktop_brand();
-    for (i = 0; i < (uint32_t)ICON_N; i++) /* bound: ICON_N */
-        desktop_icon_redraw(i);
-    fb_damage(0, (uint32_t)FB_HEIGHT);
-    frame_dirty = 1;
-}
-
-/* ---- PCI Bochs display bind ------------------------------------------- *
- * Correct ECAM scan: each PCI function occupies 256 bytes, each device    *
- * 8 functions = 2048 bytes.  The 32-bit ID register is at offset 0.       *
- * Bochs VGA: vendor = 0x1234, device = 0x1111.                            *
- * BAR0 (LFB) is already programmed by the kernel; we just verify.         */
 static int gui_bind_display(void)
 {
-    volatile uint32_t *ecam = (volatile uint32_t *)GUI_ECAM_UVA;
-    for (uint32_t dev = 0; dev < 32; dev++)
-    {
-        for (uint32_t fn = 0; fn < 8; fn++)
-        {
-            /* Byte offset into ECAM, then divide by 4 for dword index */
-            uint32_t dword_off = (dev * 2048u + fn * 256u) / 4u;
-            uint32_t id = ecam[dword_off]; /* vendor | (device << 16) */
-            if (id == 0xFFFFFFFFu)
-                continue;
-            /* vendor=0x1234 at bits[15:0], device=0x1111 at bits[31:16] */
-            if ((id & 0xFFFFu) != 0x1234u)
-                continue;
-            if ((id >> 16) != 0x1111u)
-                continue;
-            u_puts("GUI: Bochs VGA found (dev=");
-            u_putc('0' + (char)dev);
-            u_puts(")\n");
-            return 1;
-        }
-    }
-    /* No Bochs device — framebuffer is still mapped by the kernel at
-     * GUI_LFB_UVA.  The kernel already programmed the BAR.  We return
-     * success so the console still works (the buffer was cleared to black
-     * by the kernel's fbcon_clear()).  Writes to GUI_LFB_UVA are safe. */
-    u_puts("GUI: Bochs VGA not found via ECAM, using pre-mapped LFB\n");
-    return 1; /* non-fatal: LFB leaf is pre-wired by kernel */
+    volatile uint32_t *cfg = (volatile uint32_t *)GUI_ECAM_UVA;
+    volatile uint16_t *vbe = (volatile uint16_t *)(GUI_VBE_UVA + PCI_VBE_BAR_OFFSET);
+    uint32_t id, bar, mask, size, cmd;
+
+    /* Bus 0, device 1, function 0: QEMU virt puts the host bridge in slot 0
+     * and bochs-display in slot 1. The kernel mapped exactly this page. */
+    id = cfg[0]; /* offset 0x00: vendor | (device << 16) */
+    if (id == 0xFFFFFFFFu || (id & 0xFFFFu) != BOCHS_VEN || (id >> 16) != BOCHS_DEV)
+        return gui_bind_fail();
+    u_puts("GUI: Bochs VGA found (bus=0 dev=1 fn=0)\n");
+
+    /* BAR0 (LFB): a 32-bit memory BAR, prefetchable or not, sized by the
+     * standard all-ones probe. Reject I/O BARS, 64-bit BARs and a nonzero
+     * high word: this server assigns a 32-bit address and the kernel's LFB
+     * leaf names that exact base. */
+    bar = cfg[4]; /* offset 0x10 */
+    if ((bar & 0x1u) != 0u || ((bar >> 1) & 0x3u) == 0x2u || cfg[5] != 0u)
+        return gui_bind_fail();
+    cfg[4] = 0xFFFFFFFFu;
+    mask = cfg[4];
+    cfg[4] = bar; /* restore before deciding */
+    size = pci_bar_size(mask);
+    u_puts("GUI: bar0 mask=");
+    gui_puthex(mask);
+    u_puts(" size=");
+    gui_puthex(size);
+    u_puts("\n");
+    if (size < (uint32_t)PCI_FB_MIN || !pci_bar_ok((uint32_t)PCI_LFB_PHYS, size))
+        return gui_bind_fail();
+
+    /* BAR2 (Bochs VBE register file): must be a 32-bit MMIO BAR of at least
+     * one page; the kernel mapped exactly one page at GUI_VBE_PHYS. */
+    bar = cfg[6]; /* offset 0x18 */
+    if ((bar & 0x1u) != 0u || ((bar >> 1) & 0x3u) == 0x2u)
+        return gui_bind_fail();
+    cfg[6] = 0xFFFFFFFFu;
+    mask = cfg[6];
+    cfg[6] = bar;
+    size = pci_bar_size(mask);
+    u_puts("GUI: bar2 mask=");
+    gui_puthex(mask);
+    u_puts(" size=");
+    gui_puthex(size);
+    u_puts("\n");
+    if (size < 0x1000u || !pci_bar_ok((uint32_t)PCI_VBE_PHYS, size))
+        return gui_bind_fail();
+
+    cfg[4] = (uint32_t)PCI_LFB_PHYS;
+    cfg[6] = (uint32_t)PCI_VBE_PHYS;
+    cmd = cfg[1]; /* offset 0x04: command register */
+    cfg[1] = cmd | 0x6u; /* MEM space + bus master */
+    __asm__ volatile("fence iorw,iorw" ::: "memory");
+
+    /* Program the one mode the compositor paints. VBE registers are 16-bit
+     * words at BAR2 + 0x500; disable before changing the mode, then read the
+     * whole set back so a device that ignored a write fails here. */
+    vbe[4] = 0; /* VBE_DISPI_INDEX_ENABLE */
+    vbe[1] = 800;
+    vbe[2] = 600;
+    vbe[3] = 32;
+    vbe[4] = (uint16_t)PCI_VBE_ENABLE_LFB;
+    __asm__ volatile("fence iorw,iorw" ::: "memory");
+    if (!pci_vbe_mode_ok(vbe[0], vbe[1], vbe[2], vbe[3], vbe[4]))
+        return gui_bind_fail();
+
+    u_puts("GUI: bochs 800x600x32\n");
+    return 1;
 }
 
 /* ---- VirtIO input ------------------------------------------------------ */
@@ -1316,84 +1427,55 @@ static void lfb_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rg
             lfb[(cy + r) * FB_WIDTH + (cx + c)] = v;
 }
 
-/* Fill a rect with 1px chamfered corners. The four corner pixels keep the
- * pixel underneath, which is what a 1px radius looks like at this size and
- * costs three runs instead of a mask. The caller must have painted what is
- * below, so the corner reveals the desktop (or the window under it). */
-static void lfb_round_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgb)
+/* Windows 98 relief: a 2px bevel. Raised is white then #DFDFDF on the top
+ * and left, #808080 then black on the bottom and right; sunken swaps the
+ * pairs. That is the whole of 98's 3D vocabulary - no gradients anywhere. */
+static void lfb_bevel(uint32_t x, uint32_t y, uint32_t w, uint32_t h, int raised)
 {
-    if (w < 3u || h < 3u)
-    {
-        lfb_fill(x, y, w, h, rgb);
+    if (w < 2u || h < 2u)
         return;
+    lfb_fill(x, y, w, 1u, raised ? WIN98_HI : WIN98_SHADOW);
+    lfb_fill(x, y, 1u, h, raised ? WIN98_HI : WIN98_SHADOW);
+    lfb_fill(x, y + h - 1u, w, 1u, raised ? WIN98_DARK : WIN98_HI);
+    lfb_fill(x + w - 1u, y, 1u, h, raised ? WIN98_DARK : WIN98_HI);
+    if (w > 3u && h > 3u)
+    {
+        lfb_fill(x + 1u, y + 1u, w - 3u, 1u, raised ? WIN98_LT : WIN98_DARK);
+        lfb_fill(x + 1u, y + 1u, 1u, h - 3u, raised ? WIN98_LT : WIN98_DARK);
+        lfb_fill(x + 1u, y + h - 2u, w - 2u, 1u, raised ? WIN98_SHADOW : WIN98_FACE);
+        lfb_fill(x + w - 2u, y + 1u, 1u, h - 2u, raised ? WIN98_SHADOW : WIN98_FACE);
     }
-    lfb_fill(x + 1u, y, w - 2u, 1u, rgb);
-    lfb_fill(x, y + 1u, w, h - 2u, rgb);
-    lfb_fill(x + 1u, y + h - 1u, w - 2u, 1u, rgb);
 }
 
-/* One control button: rounded shell, gradient face, glyph. XP's caption
- * buttons sit 2px inside the frame; 16px here is the same proportion as
- * 21px in a 25px bar. `which` is the index chrome_btn_hit() returns, so
- * what is painted is what is clickable. */
+/* One caption button: grey face, raised bevel, black glyph. `which` is the
+ * index chrome_btn_hit() returns, so what is painted is what is clickable.
+ * A background window's buttons look identical - in 98 only the caption
+ * band changes colour - so the state argument is not needed. */
 static void lfb_button(uint32_t bx, uint32_t by, int which, int active)
 {
     uint32_t r;
-    uint32_t face = (uint32_t)CHROME_BTN - 2u;
-
-    lfb_round_fill(bx, by, (uint32_t)CHROME_BTN, (uint32_t)CHROME_BTN,
-                   active ? LUNA_BTN_EDGE : LUNA_FRAME_IN);
-    for (r = 0; r < face; r++) /* bound: 16 */
-        lfb_fill(bx + 1u, by + 1u + r, face, 1,
-                 chrome_btn_row(r, face, which == CHROME_BTN_CLOSE, active));
-    /* 1px gel highlight along the top of the face: XP's caption buttons
-     * catch the light on their upper edge, which is what stops them from
-     * reading as flat coloured squares. */
-    lfb_fill(bx + 1u, by + 1u, face, 1u,
-             chrome_mix(chrome_btn_row(0u, face, which == CHROME_BTN_CLOSE, active), 0xFFFFFFu, 128u));
+    (void)active;
+    lfb_fill(bx, by, (uint32_t)CHROME_BTN, (uint32_t)CHROME_BTN, WIN98_FACE);
+    lfb_bevel(bx, by, (uint32_t)CHROME_BTN, (uint32_t)CHROME_BTN, 1);
     if (which == CHROME_BTN_CLOSE)
     {
-        /* XP's X: two 8px diagonals, centred in the face. */
-        for (r = 0; r < 8u; r++) /* bound: 8 */
+        /* Close: two 1px diagonals, eight pixels long, inset 5px. */
+        for (r = 0; r < 7u; r++) /* bound: 7 */
         {
-            lfb_fill(bx + 5u + r, by + 5u + r, 1, 1, 0xFFFFFFu);
-            lfb_fill(bx + 12u - r, by + 5u + r, 1, 1, 0xFFFFFFu);
+            lfb_fill(bx + 5u + r, by + 5u + r, 1u, 1u, WIN98_TEXT);
+            lfb_fill(bx + 11u - r, by + 5u + r, 1u, 1u, WIN98_TEXT);
         }
     }
     else
     {
-        /* Minimize: a short, low underscore sitting on the baseline. */
-        lfb_fill(bx + 5u, by + 11u, 8u, 2u, 0xFFFFFFu);
+        /* Minimize: a short bar sitting on the bottom of the face. */
+        lfb_fill(bx + 5u, by + 11u, 7u, 2u, WIN98_TEXT);
     }
 }
 
-/* XP's 1px outline around a window, drawn after the frame so the rounded
- * top corners keep their reveal. Without it a blue frame on a blue
- * wallpaper has no edge at all. */
-static void lfb_window_outline(uint32_t x, uint32_t y, uint32_t w, uint32_t h, int active)
-{
-    uint32_t c = active ? LUNA_OUTLINE : LUNA_OUTLINE_IN;
-    uint32_t r;
-    if (w < 3u || h < 3u)
-        return;
-    for (r = 0; r < (uint32_t)CHROME_CORNER && r < h; r++) /* bound: 3 */
-    {
-        uint32_t inset = chrome_corner_inset(r) - 1u;
-        lfb_fill(x + inset, y + r, 1u, 1u, c);
-        lfb_fill(x + w - 1u - inset, y + r, 1u, 1u, c);
-    }
-    if (h > (uint32_t)CHROME_CORNER)
-    {
-        lfb_fill(x, y + (uint32_t)CHROME_CORNER, 1u, h - (uint32_t)CHROME_CORNER, c);
-        lfb_fill(x + w - 1u, y + (uint32_t)CHROME_CORNER, 1u, h - (uint32_t)CHROME_CORNER, c);
-    }
-    lfb_fill(x + 1u, y + h - 1u, w - 2u, 1u, c);
-}
-
-/* One window, in XP's paint order: rounded caption, 1px separation line,
- * 3px frame with a light inner bevel, then the client surface. Only the
- * topmost window gets the active (brighter) caption; the others keep the
- * same shape in a muted blue, which is how Luna distinguishes them. */
+/* One window, in 98's paint order: face-grey body, 2px raised relief, a
+ * flat caption between the side borders (navy when focused, grey when not),
+ * the caption buttons, then the client surface inside a 1px sunken line. */
 static void lfb_window(const wm_info_t *wi, int active)
 {
     uint32_t cw = wm_client_w(wi->w);
@@ -1401,37 +1483,29 @@ static void lfb_window(const wm_info_t *wi, int active)
     uint32_t cx = wm_client_x(wi->x);
     uint32_t cy = wm_client_y(wi->y);
     const uint32_t *src = surf_base(wi->id);
-    uint32_t r, c, inset, edge = active ? LUNA_CLIENT_EDGE : LUNA_FRAME_IN;
+    uint32_t r, c;
+    uint32_t tx = wi->x + (uint32_t)CHROME_BORDER;
+    uint32_t tw = wi->w - 2u * (uint32_t)CHROME_BORDER;
 
-    /* Body in the frame colour first; the caption and client overwrite it. */
-    lfb_fill(wi->x, wi->y, wi->w, wi->h, active ? LUNA_FRAME : LUNA_FRAME_IN);
-    for (r = 0; r < (uint32_t)CHROME_H; r++) /* bound: 24 */
-    {
-        inset = chrome_corner_inset(r);
-        lfb_fill(wi->x + inset, wi->y + r, wi->w - 2u * inset, 1,
-                 chrome_title_row(r, (uint32_t)CHROME_H, active));
-    }
-    /* Caption centred in the bar (4px above and below a 16px row), with a
-     * 1px shadow like Luna's: white on white would otherwise float. */
-    ink_text((uint32_t *)lfb, FB_WIDTH, wi->x + (uint32_t)CHROME_TITLE_INSET + 1u,
-             wi->y + chrome_text_y((uint32_t)CHROME_H, (uint32_t)FONT_H) + 1u, wi->title,
-             chrome_title_chars(wi->w), LUNA_TITLE_SEP, 1);
-    ink_text((uint32_t *)lfb, FB_WIDTH, wi->x + (uint32_t)CHROME_TITLE_INSET,
-             wi->y + chrome_text_y((uint32_t)CHROME_H, (uint32_t)FONT_H), wi->title,
-             chrome_title_chars(wi->w), active ? LUNA_TITLE_FG : LUNA_TITLE_FG_IN, 1);
-    /* Close the caption with the darker line XP puts above the client. */
-    lfb_fill(wi->x, wi->y + (uint32_t)CHROME_H - 1u, wi->w, 1u,
-             active ? LUNA_TITLE_SEP : LUNA_FRAME_IN);
+    lfb_fill(wi->x, wi->y, wi->w, wi->h, WIN98_FACE);
+    lfb_bevel(wi->x, wi->y, wi->w, wi->h, 1);
+    /* 98 sets the caption 2px below the top edge rather than centring it,
+     * which is what keeps the look once the bar is taller than 18px. */
+    lfb_fill(tx, wi->y + 1u, tw, (uint32_t)CHROME_H - 1u,
+             active ? WIN98_TITLE : WIN98_TITLE_IN);
+    ink_text((uint32_t *)lfb, FB_WIDTH, tx + (uint32_t)CHROME_TITLE_INSET, wi->y + 3u, wi->title,
+             chrome_title_chars(wi->w), active ? WIN98_TITLE_FG : WIN98_TITLE_FG_IN, 1);
     for (r = 0; r < (uint32_t)CHROME_BTN_COUNT; r++) /* bound: 2 */
         lfb_button(chrome_btn_x(wi->x, wi->w, r), chrome_btn_y(wi->y), (int)r, active);
     for (r = 0; r < ch; r++) /* bound: SURF_MAX_H */
         for (c = 0; c < cw; c++) /* bound: SURF_MAX_W */
             lfb[(cy + r) * FB_WIDTH + (cx + c)] = src[r * SURF_STRIDE + c];
-    /* 1px light bevel inside the frame, around the client surface. */
-    lfb_fill(cx - 1u, cy, 1u, ch, edge);
-    lfb_fill(cx + cw, cy, 1u, ch, edge);
-    lfb_fill(cx, cy + ch, cw, 1u, edge);
-    lfb_window_outline(wi->x, wi->y, wi->w, wi->h, active);
+    /* Client edge: the inverse of the frame's relief, so a page reads as
+     * inset into the window. */
+    lfb_fill(cx - 1u, cy - 1u, cw + 2u, 1u, WIN98_SHADOW);
+    lfb_fill(cx - 1u, cy - 1u, 1u, ch + 2u, WIN98_SHADOW);
+    lfb_fill(cx - 1u, cy + ch, cw + 2u, 1u, WIN98_HI);
+    lfb_fill(cx + cw, cy - 1u, 1u, ch + 2u, WIN98_HI);
 }
 
 static int start_open;
@@ -1444,51 +1518,35 @@ static int menu_hover = -1;
 static int drag_slot = -1;
 static uint32_t drag_dx, drag_dy;
 
-/* Taskbar: gradient strip, Start button, one button per used window slot,
- * and the notification tray. Painted after the windows every frame, so it
- * is always the topmost chrome. */
+/* Taskbar: a flat grey bar under a 1px white edge, the Start button on the
+ * left, one button per window, and the tray. Painted after the windows every
+ * frame, so it is always the topmost chrome. */
 static void lfb_taskbar(void)
 {
     uint32_t ty = (uint32_t)CHROME_WORK_H;
-    uint32_t r, i;
+    uint32_t i;
     int active_slot = wm_active();
 
-    /* XP band: 1px highlight on top, gradient body, 1px shadow under it.
-     * The terminal rows follow the same ramp so the strip reads as one
-     * surface rather than a flat fill with a line drawn on it. */
-    lfb_fill(0, ty, FB_WIDTH, 1u, LUNA_TASKBAR_EDGE);
-    for (r = 1; r + 1u < (uint32_t)CHROME_TASKBAR_H; r++) /* bound: 28 */
-        lfb_fill(0, ty + r, FB_WIDTH, 1,
-                 chrome_taskbar_row(r - 1u, (uint32_t)CHROME_TASKBAR_H - 2u));
-    lfb_fill(0, ty + (uint32_t)CHROME_TASKBAR_H - 1u, FB_WIDTH, 1u, LUNA_TASKBAR_SHADOW);
+    lfb_fill(0, ty, FB_WIDTH, (uint32_t)CHROME_TASKBAR_H, WIN98_FACE);
+    lfb_fill(0, ty, FB_WIDTH, 1u, WIN98_HI);
 
-    /* Start button: rounded green gel, four-colour flag, label. While the
-     * menu is open the button reads pressed: XP keeps it latched. */
+    /* Start button: raised grey, four-colour flag, bold black label. While
+     * the menu is open it reads pressed into the bar, as 98 latches it. */
     {
-        uint32_t sx = 2u, sy = ty + 4u, sh = (uint32_t)CHROME_TASKBAR_H - 8u;
-        int down = start_open;
-        lfb_round_fill(sx, sy, (uint32_t)CHROME_START_W, sh, down ? LUNA_MENU_HOT_EDGE : LUNA_START_EDGE);
-        for (r = 1; r + 1u < sh; r++) /* bound: 22 */
-            lfb_fill(sx + 1u, sy + r, (uint32_t)CHROME_START_W - 2u, 1,
-                     down ? chrome_mix(chrome_start_row(r, sh), 0x000000u, 64u) : chrome_start_row(r, sh));
-        /* 1px gel highlight under the top edge, so the button reads as a
-         * rounded green bar rather than a flat rectangle. */
-        lfb_fill(sx + 2u, sy + 1u, (uint32_t)CHROME_START_W - 4u, 1u,
-                 down ? LUNA_START_EDGE : chrome_mix(LUNA_START_EDGE, 0xFFFFFFu, 128u));
-        lfb_fill(chrome_flag_x(sx), sy + 5u, 6u, 6u, LUNA_FLAG_RED);
-        lfb_fill(chrome_flag_x(sx) + 7u, sy + 5u, 6u, 6u, LUNA_FLAG_GREEN);
-        lfb_fill(chrome_flag_x(sx), sy + 12u, 6u, 6u, LUNA_FLAG_BLUE);
-        lfb_fill(chrome_flag_x(sx) + 7u, sy + 12u, 6u, 6u, LUNA_FLAG_YELLOW);
-        /* XP's label is bold white with a 1px dark-green shadow: on the gel
-         * a plain white run loses its left stem. */
-        ink_text((uint32_t *)lfb, FB_WIDTH, chrome_start_text_x(sx) + 1u,
-                 sy + chrome_text_y(sh, (uint32_t)FONT_H) + 1u, "start", 5u, LUNA_START_SHADOW, 1);
+        uint32_t sx = 2u, sy = ty + 3u, sh = (uint32_t)CHROME_TASKBAR_H - 6u;
+        lfb_fill(sx, sy, (uint32_t)CHROME_START_W, sh, WIN98_FACE);
+        lfb_bevel(sx, sy, (uint32_t)CHROME_START_W, sh, !start_open);
+        lfb_fill(chrome_flag_x(sx), sy + 5u, 6u, 6u, WIN98_FLAG_RED);
+        lfb_fill(chrome_flag_x(sx) + 7u, sy + 5u, 6u, 6u, WIN98_FLAG_GREEN);
+        lfb_fill(chrome_flag_x(sx), sy + 12u, 6u, 6u, WIN98_FLAG_BLUE);
+        lfb_fill(chrome_flag_x(sx) + 7u, sy + 12u, 6u, 6u, WIN98_FLAG_YELLOW);
         ink_text((uint32_t *)lfb, FB_WIDTH, chrome_start_text_x(sx),
-                 sy + chrome_text_y(sh, (uint32_t)FONT_H), "start", 5u, LUNA_TASKBAR_FG, 1);
+                 sy + chrome_text_y(sh, (uint32_t)FONT_H), "Start", 5u, WIN98_TEXT, 1);
     }
 
-    /* One button per used slot; a minimized window keeps its button. The
-     * active window's button is pressed into the bar, exactly like XP. */
+    /* One button per used slot. The active window's button is pressed in; a
+     * minimized window keeps a raised one, because that button is what
+     * brings it back. */
     for (i = 0; i < (uint32_t)WM_N; i++) /* bound: 4 */
     {
         wm_info_t wi;
@@ -1498,43 +1556,21 @@ static void lfb_taskbar(void)
         int down;
         if (wm_get(i, &wi) != 0)
             continue;
-        /* XP presses only the ACTIVE window's button. A minimized window
-         * keeps a raised button - that button is what brings it back, so
-         * painting it pressed would claim a focus it does not have. */
         down = ((int)i == active_slot) && !wm_minimized(i);
-        lfb_round_fill(bx, by, (uint32_t)CHROME_TASKBTN_W, bh,
-                       down ? LUNA_TASKBAR_SHADOW : LUNA_TASKBTN_EDGE);
-        if (down)
-        {
-            /* Pressed: a dark top line reads as inset into the bar, where a
-             * flat fill at the bar's own mid-tone would disappear. */
-            lfb_fill(bx + 1u, by + 1u, (uint32_t)CHROME_TASKBTN_W - 2u, 1u, LUNA_TASKBAR_SHADOW);
-            lfb_fill(bx + 1u, by + 2u, (uint32_t)CHROME_TASKBTN_W - 2u, bh - 3u, LUNA_TASKBTN_ACTIVE);
-            lfb_fill(bx + 1u, by + bh - 1u, (uint32_t)CHROME_TASKBTN_W - 2u, 1u, LUNA_TASKBTN_EDGE);
-        }
-        else
-        {
-            for (r = 1; r + 1u < bh; r++) /* bound: 22 */
-                lfb_fill(bx + 1u, by + r, (uint32_t)CHROME_TASKBTN_W - 2u, 1,
-                         chrome_vgrad(LUNA_TASKBTN_TOP, LUNA_TASKBTN_BOT, r, bh));
-        }
-        ink_text((uint32_t *)lfb, FB_WIDTH, bx + 5u, by + chrome_text_y(bh, (uint32_t)FONT_H), wi.title, 11u,
-                 LUNA_TASKBAR_FG, 0);
+        lfb_fill(bx, by, (uint32_t)CHROME_TASKBTN_W, bh, WIN98_FACE);
+        lfb_bevel(bx, by, (uint32_t)CHROME_TASKBTN_W, bh, !down);
+        ink_text((uint32_t *)lfb, FB_WIDTH, bx + 5u, by + chrome_text_y(bh, (uint32_t)FONT_H), wi.title,
+                 11u, WIN98_TEXT, 0);
     }
 
-    /* Notification area: a 1px divider, then the lighter tray with the
-     * display-mode badge. */
+    /* Notification area: a sunken box on the right with the display mode. */
     {
         uint32_t tx = chrome_tray_x();
-        lfb_fill(tx + 1u, ty + 1u, (uint32_t)CHROME_TRAY_W - 1u, (uint32_t)CHROME_TASKBAR_H - 1u,
-                 LUNA_TRAY_BOT);
-        for (r = 0; r + 1u < (uint32_t)CHROME_TASKBAR_H - 1u; r++) /* bound: 28 */
-            lfb_fill(tx + 2u, ty + 1u + r, (uint32_t)CHROME_TRAY_W - 2u, 1,
-                     chrome_tray_row(r, (uint32_t)CHROME_TASKBAR_H - 2u));
-        lfb_fill(tx, ty + 3u, 1u, (uint32_t)CHROME_TASKBAR_H - 6u, LUNA_TASKBAR_SHADOW);
+        lfb_bevel(tx + 1u, ty + 3u, (uint32_t)CHROME_TRAY_W - 2u,
+                  (uint32_t)CHROME_TASKBAR_H - 6u, 0);
         ink_text((uint32_t *)lfb, FB_WIDTH, tx + 8u,
                  ty + chrome_text_y((uint32_t)CHROME_TASKBAR_H, (uint32_t)FONT_H), "800x600", 7u,
-                 LUNA_TASKBAR_FG, 0);
+                 WIN98_TEXT, 0);
     }
 }
 
@@ -1543,72 +1579,50 @@ static void lfb_taskbar(void)
  * the label column never shifts between rows. */
 static void menu_glyph(uint32_t gx, uint32_t gy, int which)
 {
-    uint32_t g = (uint32_t)CHROME_MENU_GLYPH;
-    if (which == 0)
-    {
-        lfb_fill(gx, gy, g, g - 4u, 0xC8C8C8u);
-        lfb_fill(gx + 2u, gy + 2u, g - 4u, g - 10u, 0x1E52B7u);
-        lfb_fill(gx + 4u, gy + 4u, g - 8u, 2u, 0x5B8CE6u);
-        lfb_fill(gx + 7u, gy + g - 2u, 6u, 2u, 0x808080u);
-        return;
-    }
-    lfb_fill(gx, gy, g, g, 0x0A4FBFu);
-    lfb_fill(gx + 1u, gy + 1u, g - 2u, g - 2u, 0x2A6FE0u);
-    ink_glyph((uint32_t *)lfb, FB_WIDTH, gx + 6u, gy + 2u, '?', 0xFFFFFFu, 0);
+    /* The 16x16 copy of the app's own icon, centred in the 20px row box, so
+     * a menu entry can never show a different picture than the desktop
+     * shortcut it opens. */
+    icon_blit((uint32_t *)lfb, FB_WIDTH, gx + 2u, gy + 2u, which == 0 ? icon_mycomputer : icon_bin, 1);
 }
 
-/* Start menu: XP's shape with this server's own entries. The header is a
- * gradient strip, each row is a full-width band whose hover fill comes
- * from chrome_menu_hit() (the same geometry a click uses), and the footer
- * is the blue strip with the dismissal hint. */
+/* Start menu: a grey panel under a navy title band, one band per row, and a
+ * grey footer with the dismissal hint. The hover fill comes from
+ * chrome_menu_hit() - the same geometry a click uses. */
 static void lfb_start_panel(int hover)
 {
     uint32_t px = 2u, py = chrome_panel_y();
     uint32_t r;
-    static const char *const labels[CHROME_MENU_N] = {"My Computer", "Help and Support", "Restart",
+    static const char *const labels[CHROME_MENU_N] = {"My Computer", "Recycle Bin", "Restart",
                                                       "Turn Off Computer"};
 
-    /* XP separates the shutdown block from the program list with a hairline
-     * above it, and gives those rows no icon box. */
-    lfb_fill(px + 8u, chrome_menu_row_y(2u) - 3u, (uint32_t)CHROME_PANEL_W - 16u, 1u, LUNA_PANEL_RULE);
+    lfb_fill(px, py, (uint32_t)CHROME_PANEL_W, (uint32_t)CHROME_PANEL_H, WIN98_FACE);
+    lfb_fill(px + 1u, py + 1u, (uint32_t)CHROME_PANEL_W - 2u,
+             (uint32_t)CHROME_PANEL_HEAD - 2u, WIN98_TITLE);
+    ink_text((uint32_t *)lfb, FB_WIDTH, px + 6u, py + 3u, "MoonlightOS v2", 14u, WIN98_TITLE_FG, 1);
+    /* 98 puts a hairline above the shutdown block; it has no icon column. */
+    lfb_fill(px + 3u, chrome_menu_row_y(2u) - 3u, (uint32_t)CHROME_PANEL_W - 6u, 1u, WIN98_SHADOW);
 
-    lfb_fill(px, py, (uint32_t)CHROME_PANEL_W, (uint32_t)CHROME_PANEL_H, LUNA_PANEL_BODY);
-    for (r = 0; r < (uint32_t)CHROME_PANEL_HEAD; r++) /* bound: 24 */
-        lfb_fill(px, py + r, (uint32_t)CHROME_PANEL_W, 1,
-                 chrome_vgrad(LUNA_PANEL_TOP, LUNA_PANEL_BOT, r, (uint32_t)CHROME_PANEL_HEAD));
-    ink_text((uint32_t *)lfb, FB_WIDTH, px + 8u, py + chrome_text_y((uint32_t)CHROME_PANEL_HEAD, (uint32_t)FONT_H), "MoonlightOS v2", 14u, LUNA_TITLE_FG, 1);
-    lfb_fill(px + 1u, py + (uint32_t)CHROME_PANEL_HEAD, (uint32_t)CHROME_PANEL_W - 2u, 1u, LUNA_PANEL_RULE);
-
-    for (r = 0; r < (uint32_t)CHROME_MENU_N; r++) /* bound: 2 */
+    for (r = 0; r < (uint32_t)CHROME_MENU_N; r++) /* bound: CHROME_MENU_N */
     {
         uint32_t ry = chrome_menu_row_y(r);
         uint32_t ty = ry + chrome_text_y((uint32_t)CHROME_MENU_ROW_H, (uint32_t)FONT_H);
         int hot = ((int)r == hover);
         if (hot)
-        {
-            lfb_fill(px + 2u, ry, (uint32_t)CHROME_PANEL_W - 4u, (uint32_t)CHROME_MENU_ROW_H, LUNA_MENU_HOT);
-            lfb_fill(px + 2u, ry, (uint32_t)CHROME_PANEL_W - 4u, 1u, LUNA_MENU_HOT_EDGE);
-            lfb_fill(px + 2u, ry + (uint32_t)CHROME_MENU_ROW_H - 1u, (uint32_t)CHROME_PANEL_W - 4u, 1u, LUNA_MENU_HOT_EDGE);
-        }
-        if (chrome_menu_action(r) == CHROME_MENU_ACT_COMPUTER || chrome_menu_action(r) == CHROME_MENU_ACT_HELP)
+            lfb_fill(px + 3u, ry, (uint32_t)CHROME_PANEL_W - 6u, (uint32_t)CHROME_MENU_ROW_H,
+                     WIN98_SELECT);
+        if (chrome_menu_is_app(r))
             menu_glyph(px + (uint32_t)CHROME_MENU_GLYPH_X,
                        ry + ((uint32_t)CHROME_MENU_ROW_H - (uint32_t)CHROME_MENU_GLYPH) / 2u, (int)r);
         ink_text((uint32_t *)lfb, FB_WIDTH, px + (uint32_t)CHROME_MENU_TEXT_X, ty, labels[r], 19u,
-                 hot ? LUNA_TITLE_FG : LUNA_PANEL_TEXT, 0);
+                 hot ? WIN98_SELECT_FG : WIN98_TEXT, 0);
     }
 
-    lfb_fill(px + 8u, chrome_menu_foot_y() - 8u, (uint32_t)CHROME_PANEL_W - 16u, 1u, LUNA_PANEL_RULE);
-    for (r = 0; r < (uint32_t)CHROME_MENU_FOOT_H; r++) /* bound: 22 */
-        lfb_fill(px, chrome_menu_foot_y() + r, (uint32_t)CHROME_PANEL_W, 1,
-                 chrome_vgrad(LUNA_PANEL_TOP, LUNA_PANEL_BOT, r, (uint32_t)CHROME_MENU_FOOT_H));
-    ink_text((uint32_t *)lfb, FB_WIDTH, px + 8u, chrome_menu_foot_y() + chrome_text_y((uint32_t)CHROME_MENU_FOOT_H, (uint32_t)FONT_H), "Click outside to close", 22u, LUNA_TITLE_FG, 0);
-
-    /* 1px blue edge: without it the panel's white body bleeds into a white
-     * window behind it, which XP's menus never do. */
-    lfb_fill(px, py, (uint32_t)CHROME_PANEL_W, 1u, LUNA_MENU_HOT_EDGE);
-    lfb_fill(px, py + (uint32_t)CHROME_PANEL_H - 1u, (uint32_t)CHROME_PANEL_W, 1u, LUNA_MENU_HOT_EDGE);
-    lfb_fill(px, py, 1u, (uint32_t)CHROME_PANEL_H, LUNA_MENU_HOT_EDGE);
-    lfb_fill(px + (uint32_t)CHROME_PANEL_W - 1u, py, 1u, (uint32_t)CHROME_PANEL_H, LUNA_MENU_HOT_EDGE);
+    lfb_fill(px + 3u, chrome_menu_foot_y() - 8u, (uint32_t)CHROME_PANEL_W - 6u, 1u, WIN98_SHADOW);
+    ink_text((uint32_t *)lfb, FB_WIDTH, px + 6u,
+             chrome_menu_foot_y() + chrome_text_y((uint32_t)CHROME_MENU_FOOT_H, (uint32_t)FONT_H),
+             "Click outside to close", 22u, WIN98_TEXT, 0);
+    /* 2px raised edge closes the panel, so it reads as a floating window. */
+    lfb_bevel(px, py, (uint32_t)CHROME_PANEL_W, (uint32_t)CHROME_PANEL_H, 1);
 }
 
 static void cursor_restore(void)
@@ -1646,6 +1660,62 @@ static void cursor_draw(void)
     cursor_render(lfb, x, y);
 }
 
+/* Desktop-layer copy for rows [y0, y1), leaving the rectangles of the windows
+ * that will be painted on top untouched.
+ *
+ * The desktop surface is the bottom layer, so a plain full-frame copy paints
+ * bare desktop over every window first and only then puts the windows back:
+ * for as long as that walk takes, the screen shows the desktop with the
+ * windows missing, which is the flash seen on a click. Skipping their rects
+ * removes it - a window is drawn only by its own opaque painter, and the
+ * pixels under it stay that window's until it moves or closes. */
+static void lfb_blit_desktop(const wm_info_t *win, int n, uint32_t y0, uint32_t y1)
+{
+    uint32_t y;
+    if (y0 > (uint32_t)FB_HEIGHT)
+        y0 = (uint32_t)FB_HEIGHT;
+    if (y1 > (uint32_t)FB_HEIGHT)
+        y1 = (uint32_t)FB_HEIGHT;
+    for (y = y0; y < y1; y++) /* bound: 600 */
+    {
+        uint32_t xs[WM_N], xe[WM_N];
+        uint32_t cur = 0;
+        int m = 0, k;
+        /* Covered spans on this row, sorted by start. At most WM_N of them,
+         * so insertion sort is the whole story. */
+        for (k = 0; k < n; k++) /* bound: WM_N */
+        {
+            uint32_t s, e;
+            int j;
+            if (y < win[k].y || y >= win[k].y + win[k].h)
+                continue;
+            s = win[k].x;
+            e = win[k].x + win[k].w;
+            j = m;
+            while (j > 0 && xs[j - 1] > s) /* bound: WM_N */
+            {
+                xs[j] = xs[j - 1];
+                xe[j] = xe[j - 1];
+                j--;
+            }
+            xs[j] = s;
+            xe[j] = e;
+            m++;
+        }
+        for (k = 0; k < m; k++) /* bound: WM_N */
+        {
+            uint32_t s = xs[k] > (uint32_t)FB_WIDTH ? (uint32_t)FB_WIDTH : xs[k];
+            uint32_t e = xe[k] > (uint32_t)FB_WIDTH ? (uint32_t)FB_WIDTH : xe[k];
+            for (; cur < s; cur++) /* bound: 800 */
+                lfb[y * FB_WIDTH + cur] = fb[y * FB_WIDTH + cur];
+            if (e > cur)
+                cur = e; /* overlapping rects: the later end wins */
+        }
+        for (; cur < (uint32_t)FB_WIDTH; cur++) /* bound: 800 */
+            lfb[y * FB_WIDTH + cur] = fb[y * FB_WIDTH + cur];
+    }
+}
+
 /* Compose the frame: terminal surface, then windows bottom-to-top, then
  * the pointer. Only paint-order matters; the terminal surface keeps the
  * pixels windows cover, so raising/destroying one always recomposes
@@ -1653,66 +1723,46 @@ static void cursor_draw(void)
  *
  * A window operation needs the full frame (chrome and z-order changed).
  * Console paint only changed terminal rows, so present copies those rows
- * and re-blits the windows that intersect them: one glyph run costs 800
- * x 16 pixels instead of the whole 1.9 MB frame. */
-/* Paint window `id` when its outer rect intersects rows [y0, y1). The
- * caller either passes the whole frame or repaints every window, so a
- * window's own rect is never clipped: the chrome is opaque by design. */
-static void lfb_paint_window(uint32_t id, uint32_t y0, uint32_t y1, int active)
-{
-    wm_info_t wi;
-    if (wm_get(id, &wi) != 0)
-        return;
-    if (wi.y >= y1 || wi.y + wi.h <= y0)
-        return;
-    lfb_window(&wi, (int)id == active);
-}
-
+ * around the windows: one glyph run costs 800 x 16 pixels instead of the
+ * whole 1.9 MB frame, and no window is ever painted over by the layer it
+ * sits on. */
 static void gui_present(void)
 {
     uint32_t ids[WM_N];
+    wm_info_t win[WM_N];
     int n = wm_order(ids, WM_N);
+    int m = 0;
     int active = wm_active();
+
+    /* Take the pointer off the frame before repainting it: the save-under
+     * buffer then always holds clean pixels, so restoring it on a later move
+     * cannot leave a stale arrow behind. */
+    cursor_restore();
+
+    /* Paint list in z-order, bottom first. A record that will not read is a
+     * window that is gone, and a window that is gone occupies no pixels. */
+    for (int k = 0; k < n; k++) /* bound: WM_N */
+    {
+        if (wm_get(ids[k], &win[m]) == 0)
+            m++;
+    }
 
     if (frame_dirty)
     {
-        uint32_t i;
-        for (i = 0; i < (uint32_t)FB_PIXELS; i++) /* bound: 480000 */
-            lfb[i] = fb[i];
-        for (int k = 0; k < n; k++) /* bound: WM_N */
-            lfb_paint_window(ids[k], 0u, (uint32_t)FB_HEIGHT, active);
+        lfb_blit_desktop(win, m, 0u, (uint32_t)FB_HEIGHT);
+        for (int k = 0; k < m; k++) /* bound: WM_N */
+            lfb_window(&win[k], (int)win[k].id == active);
     }
     else if (dirty_y0 < dirty_y1)
     {
-        uint32_t y;
-        int overlapped = 0;
-        for (y = dirty_y0; y < dirty_y1; y++) /* bound: 600 */
-        {
-            uint32_t i;
-            for (i = 0; i < (uint32_t)FB_WIDTH; i++) /* bound: 800 */
-                lfb[y * FB_WIDTH + i] = fb[y * FB_WIDTH + i];
-        }
-        /* A window paints its WHOLE rect, so repainting only the ones that
-         * intersect the damaged rows would let a lower window overdraw a
-         * higher one that sits just outside the band. When any window is
-         * touched, repaint them all in z-order: that restores the correct
-         * stacking everywhere, while the frame copy above stays incremental. */
-        for (int k = 0; k < n; k++) /* bound: WM_N */
-        {
-            wm_info_t wi;
-            if (wm_get(ids[k], &wi) != 0)
-                continue;
-            if (wi.y < dirty_y1 && wi.y + wi.h > dirty_y0)
-                overlapped = 1;
-        }
-        if (overlapped)
-            for (int k = 0; k < n; k++) /* bound: WM_N */
-                lfb_paint_window(ids[k], 0u, (uint32_t)FB_HEIGHT, active);
+        /* Only the desktop layer changed, and the pixels under a window
+         * belong to that window: the band is copied around them, so no
+         * window has to be repainted here. */
+        lfb_blit_desktop(win, m, dirty_y0, dirty_y1);
     }
     lfb_taskbar();
     if (start_open)
         lfb_start_panel(menu_hover);
-    cursor_saved = 0;
     cursor_draw();
     frame_dirty = 0;
     dirty_y0 = (uint32_t)FB_HEIGHT;
@@ -1828,10 +1878,10 @@ static void gui_mouse_press(uint32_t px, uint32_t py)
         switch (chrome_menu_action((uint32_t)item))
         {
         case CHROME_MENU_ACT_COMPUTER:
-            desktop_open_system();
+            desktop_open_explorer();
             break;
-        case CHROME_MENU_ACT_HELP:
-            desktop_open_help();
+        case CHROME_MENU_ACT_TRASH:
+            desktop_open_trash();
             break;
         case CHROME_MENU_ACT_RESTART:
             desktop_power_request("reboot");
@@ -1858,7 +1908,10 @@ static void gui_mouse_press(uint32_t px, uint32_t py)
                  * selection when the shortcut opens. */
                 icon_selected = -1;
                 desktop_icon_redraw((uint32_t)ic);
-                desktop_open_system();
+                if (ic == ICON_TRASH)
+                    desktop_open_trash();
+                else
+                    desktop_open_explorer();
             }
             else
             {
@@ -1904,11 +1957,19 @@ static void gui_mouse_press(uint32_t px, uint32_t py)
         return;
     }
     wm_raise((uint32_t)slot);
-    /* The server owns window 2's content, so a press inside its client area
-     * is routed to the panel's own controls (the wallpaper swatches). */
-    if ((uint32_t)slot == SYSTEM_WIN_ID && px >= wm_client_x(wi.x) && py >= wm_client_y(wi.y) &&
+    /* Windows 2 and 3 are server-hosted, so a press inside their client area
+     * belongs to that app's own controls: translate to client-local pixels
+     * (exactly the space their painters use) and hand it over. */
+    if (((uint32_t)slot == EXPLORER_WIN_ID || (uint32_t)slot == TRASH_WIN_ID) &&
+        px >= wm_client_x(wi.x) && py >= wm_client_y(wi.y) &&
         px < wm_client_x(wi.x) + wm_client_w(wi.w) && py < wm_client_y(wi.y) + wm_client_h(wi.h))
-        system_panel_click(px - wm_client_x(wi.x), py - wm_client_y(wi.y));
+    {
+        uint32_t lx = px - wm_client_x(wi.x), ly = py - wm_client_y(wi.y);
+        if ((uint32_t)slot == EXPLORER_WIN_ID)
+            explorer_click(lx, ly);
+        else
+            trash_click(lx, ly);
+    }
     frame_dirty = 1;
 }
 
@@ -2017,11 +2078,15 @@ void gui_main(void)
 {
     u_puts("GUI: thread 10 starting\n");
 
-    /* 1. Bind the Bochs display (fail-soft) */
-    gui_bind_display();
+    /* 1. Bind the Bochs display (fail closed: assign BARs + VBE mode).
+     * Without a programmed display there is no desktop to claim, so park
+     * before painting and before the "desktop ready" marker. */
+    if (!gui_bind_display())
+        u_park();
 
-    /* 2. Paint the desktop: wallpaper, then the console's Luna frame. The
+    /* 2. Paint the desktop: flat background, console frame, shortcuts. The
      * console service fills its own client box when it starts. */
+    ex_init(&ex);
     desktop_paint();
     desktop_console_frame();
     for (uint32_t i = 0; i < (uint32_t)ICON_N; i++) /* bound: ICON_N */

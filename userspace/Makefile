@@ -54,10 +54,11 @@ CFLAGS_DRV = --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64 \
 CFLAGS_V2 = --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64 \
             -O2 -ffreestanding -nostdlib -fno-builtin -mcmodel=medany -mno-relax \
             -Wall -Wextra -Werror -I include -I$(CLANG_INC) \
-            -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast
+            -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast \
+            -MMD -MP
 LDFLAGS_V2 = --target=riscv64-unknown-elf -fuse-ld=lld -nostdlib -T v2_user.ld
 
-all: build/hello.elf build/moonsh.elf build/linux_demo.elf build/ls.elf build/cat.elf build/echo.elf build/mem_server.elf build/console.elf build/tty.elf build/vault.elf build/cryptblk.elf build/gui.elf drivers libc
+all: build/hello.elf build/moonsh.elf build/linux_demo.elf build/ls.elf build/cat.elf build/echo.elf build/mem_server.elf build/console.elf build/tty.elf build/net.elf build/vault.elf build/cryptblk.elf build/gui.elf drivers libc
 
 build/mem_server.elf: mem_server/v2_main.c lib/v2_start.S v2_user.ld
 	@mkdir -p build
@@ -94,9 +95,21 @@ build/cryptblk.elf: cryptblk/v2_main.c cryptblk/cryptblk_start.S v2_user.ld cryp
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ cryptblk/v2_main.c cryptblk/cryptblk_start.S
 	ls -lh $@
 
-build/moonsh.elf: sh/shell_tty.c sh/shell_power.c lib/ipc_helpers.c $(LIB) lib/v2_start.S v2_user.ld
+# The shell is the one ELF that lives against the kernel's 32-page user window
+# (v2_elf_plan: npages > V2_VPN_SLOTS - vpn_start is a hard reject, so an
+# oversized image does not boot at all - spawn prints "ELF overflow"). It is a
+# whole busybox of builtins, so it is compiled for SIZE instead of speed: -Os
+# keeps .text+.rodata well inside the window (the -O2 build ran out of pages
+# once net/disk applets landed). Every other compartment keeps -O2.
+# Header prerequisites are listed as globs: clang's -MMD in a single
+# compile+link invocation records only the LAST input's depfile (it named
+# v2_start.S alone), so a header edit left the old shell binary in place and
+# the boot silently ran stale code. Globs are cheap and cannot go stale.
+SHELL_HDRS := $(wildcard sh/*.h) $(wildcard lib/*.h) $(wildcard include/services/*.h)
+
+build/moonsh.elf: sh/shell_tty.c sh/shell_power.c lib/ipc_helpers.c $(LIB) lib/v2_start.S v2_user.ld $(SHELL_HDRS)
 	@mkdir -p build
-	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ sh/shell_tty.c sh/shell_power.c lib/ipc_helpers.c $(LIB) lib/v2_start.S
+	$(CC) $(CFLAGS_V2) -Os $(LDFLAGS_V2) -Wl,--no-undefined -o $@ sh/shell_tty.c sh/shell_power.c lib/ipc_helpers.c $(LIB) lib/v2_start.S
 	ls -lh $@
 
 build/console.elf: console/main.c console/console.c lib/ipc_helpers.c $(LIB) lib/v2_start.S v2_user.ld
@@ -200,5 +213,12 @@ build/net/%.o: net/%.c
 
 clean:
 	rm -rf build build-host
+
+# Header dependency tracking for every v2 ELF (CFLAGS_V2 carries -MMD -MP, so
+# each link also writes build/<name>.d listing every header it read). Without
+# this, editing a shell/service header left the OLD binary in place: the rule
+# only listed .c files, so `make` said "up to date" while the image on disk no
+# longer matched the source - the booted shell silently predated the change.
+-include $(wildcard build/*.d)
 
 .PHONY: all clean drivers libc stubs host-x86_64

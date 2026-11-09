@@ -484,7 +484,16 @@ int main(void)
         CHECK(frame[34] == 0xC0 && frame[35] == 0x00);
         CHECK(frame[36] == 0x00 && frame[37] == 0x35);
         CHECK(frame[38] == 0x00 && frame[39] == 0x15);
+        /* Off-link peer with no ARP entry of its own: routed via the gateway
+         * MAC (what a real host does), so the frame is addressed to the next
+         * hop rather than refused. */
+        memset(frame, 0, sizeof(frame));
+        CHECK(net_stack_udp_send(0x0A000263u, 53, 49152, hello, sizeof(hello), frame, &flen) == 0);
+        CHECK(memcmp(frame, NET_MAC_GW, ETH_ADDR_LEN) == 0);
+        /* Fail closed only when no next hop is known at all. */
+        net_arp_invalidate(NET_IP_GW);
         CHECK(net_stack_udp_send(0x0A000263u, 53, 49152, hello, sizeof(hello), frame, &flen) == -1);
+        net_arp_init();
         {
             static uint8_t bigpay[1473];
             memset(bigpay, 0x41, sizeof(bigpay));

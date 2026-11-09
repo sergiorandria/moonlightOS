@@ -31,7 +31,7 @@ _Static_assert(GUI_SURF_PHYS % (2UL * 1024UL * 1024UL) == 0,
                "GUI surface must be 2MB aligned for megapage leaves");
 _Static_assert(GUI_SURF_PHYS >= V2_FRAME_PHYS_BASE + (unsigned long)V2_FRAMES_MAX * 4096UL,
                "GUI surface must not overlap the frame pool");
-_Static_assert(GUI_TERM_VA + GUI_FB_MIN <= GUI_WIN_VA,
+_Static_assert(GUI_TERM_VA + GUI_FB_SIZE <= GUI_WIN_VA,
                "terminal surface must not overlap the window arena");
 _Static_assert(GUI_WIN_VA + 4UL * 480000UL <= GUI_SURF_PHYS + (unsigned long)GUI_SURF_PAGES * 4096UL,
                "GUI window surfaces must fit the compositor arena");
@@ -108,30 +108,28 @@ void pagetable_init(void)
      * threshold/claim), mirroring the l1_m[128] UART line. */
     l1_m[96] = pte_leaf(0x0c000000UL, PTE_R | PTE_W | PTE_A | PTE_D);
     l1_m[97] = pte_leaf(0x0c200000UL, PTE_R | PTE_W | PTE_A | PTE_D);
-    /* S4a GUI ECAM S-leaf: 2MB megapage at VPN[1] 384 covering
-     * 0x30000000-0x301FFFFF (buses 0-1). S-only (no U bit): the kernel's
-     * BAR programming below runs in S-mode post-MMU through it; the ELF
-     * never sees this VA (it uses the l0_guiecam U-leaf instead). */
-    l1_m[384] = pte_leaf(GUI_ECAM_PHYS, PTE_R | PTE_W | PTE_A | PTE_D);
-    /* S4a GUI LFB S-leaf: 2MB megapage at VPN[1] 385 covering
-     * 0x40000000-0x401FFFFF (GUI framebuffer). S-only (no U bit): the kernel
-     * can write boot messages here post-MMU; the ELF uses its own l0_guifb U-leaf. */
-    l1_m[385] = pte_leaf(GUI_LFB_PHYS, PTE_R | PTE_W | PTE_A | PTE_D);
-    /* Bochs VBE registers: BAR2 is assigned GUI_VBE_PHYS below and reached
-     * through this S-only alias. */
-    l1_m[386] = pte_leaf(GUI_VBE_PHYS, PTE_R | PTE_W | PTE_A | PTE_D);
+    /* S4a GUI ECAM/LFB/VBE S-leaves are GONE (D6): the kernel maps the
+     * display windows ONLY into tid 10's U-mode tables below, and the
+     * display server (userspace) owns the one config page, BAR assignment
+     * and the VBE mode. There is no S-mode ECAM/LFB/VBE alias, so a kernel
+     * bug cannot touch PCI config or the framebuffer. */
     /* The virtio transport U-leaves (l0_netmmio/blkmmio/rngmmio/kbdmmio/
      * mousemmio) are NOT filled here: their contents depend on which
      * transport each device was found at, and discovery (device_init) runs
      * after this pre-MMU builder. vm_wire_device_leaves() fills one page per
      * owner and wires them once discovery is known. */
-    /* S4a GUI U-leaves (contents fixed pre-MMU; the BAR programming in
-     * kboot() assigns this same GUI_LFB_PHYS, so leaf and BAR agree by
-     * construction). W^X: RW, never X. */
-    for (int k = 0; k < GUI_LFB_PAGES; k++) /* bound: GUI_LFB_PAGES (512) */
+    /* S4a GUI U-leaves: fixed display windows, RW never X (W^X).
+     * - LFB: exactly GUI_LFB_PAGES (469) pages covering the 800x600x32
+     *   frame at GUI_LFB_PHYS; the display server assigns BAR0 to that base.
+     * - ECAM leaf: entry 0 = the display function's one config page
+     *   (bus 0, dev 1, fn 0 -> ECAM offset 0x8000), entry 1 = the VBE
+     *   register page at GUI_VBE_PHYS (BAR2). The server mask-probes and
+     *   assigns both BARs; no other PCI function is reachable. */
+    for (int k = 0; k < GUI_LFB_PAGES; k++) /* bound: GUI_LFB_PAGES (469) */
         l0_guifb[k] = pte_leaf(GUI_LFB_PHYS + (unsigned long)k * 4096UL, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
-    for (int k = 0; k < GUI_ECAM_PAGES; k++) /* bound: GUI_ECAM_PAGES (16) */
-        l0_guiecam[k] = pte_leaf(GUI_ECAM_PHYS + (unsigned long)k * 4096UL, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
+    l0_guiecam[0] =
+        pte_leaf(GUI_ECAM_PHYS + GUI_ECAM_DEVFN_OFFSET, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
+    l0_guiecam[1] = pte_leaf(GUI_VBE_PHYS, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
     /* Per-thread VSpaces: shared kernel/leaf/frame/UART regions are wired
      * through each thread's own l1_t; the per-thread frame window
      * (l0_u_t) stays zero until Task 3 maps frames. The old .udata megapage
@@ -155,8 +153,8 @@ void pagetable_init(void)
         }
         l1_t[t][8] = pte_table(l0_stack[t]);
         l1_t[t][11] = pte_table(l0_frames);
-        /* S4a GUI display leaves (fixed, not virtio): LFB + ECAM exist ONLY
-         * in tid 10's tables (GUI_LFB_UVA 0x80C00000 = VPN[1] 6,
+        /* S4a/S4d GUI display leaves (fixed, not virtio): LFB + config/VBE
+         * exist ONLY in tid 10's tables (GUI_LFB_UVA 0x80C00000 = VPN[1] 6,
          * GUI_ECAM_UVA 0x80E00000 = VPN[1] 7). The virtio transport leaves
          * (VPN[1] 5/6/9/10 for net/blk/rng/kbd/mouse) are wired later by
          * vm_wire_device_leaves() from the DISCOVERED transport indices, so

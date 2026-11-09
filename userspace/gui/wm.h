@@ -74,7 +74,7 @@ static inline uint32_t wm_drag_y(int32_t py, uint32_t grab_dy, uint32_t h)
     return (uint32_t)y;
 }
 
-/* What a press on a taskbar button does, XP style: a minimized window
+/* What a press on a taskbar button does, 98 style: a minimized window
  * restores, the active window minimizes, any other window raises. Kept
  * here as a pure function so the policy is host-testable. */
 #define WM_TASK_RAISE 0

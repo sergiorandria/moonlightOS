@@ -1,5 +1,5 @@
 /* tests/test_gui.c - KATs for the GUI geometry headers:
- * rect.h, pci.h, surf.h, chrome.h (Luna skin), cursor.h, wm.h, display.h. */
+ * rect.h, pci.h, surf.h, chrome.h (Windows 98 skin), cursor.h, wm.h, display.h. */
 #include <stdio.h>
 #include <string.h>
 #include "../userspace/gui/rect.h"
@@ -10,7 +10,9 @@
 #include "../userspace/gui/wm.h"
 #include "../userspace/gui/display.h"
 #include "../userspace/gui/icons.h"
-#include "../userspace/gui/panel.h"
+#include "../userspace/gui/explorer.h"
+#include "../userspace/gui/font_8x16.h"
+#include "../userspace/gui/text.h"
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (0)
 
@@ -37,14 +39,44 @@ int main(void) {
     CHECK(!rect_contains(10, 20, 30, 0, 10, 20));
     CHECK(!rect_contains(0xFFFFFFF0u, 0, 0x20u, 10, 5, 5)); /* wraps low side */
     CHECK(rect_contains(0xFFFFFFF0u, 0, 0x20u, 10, 0xFFFFFFF5u, 5));
-    /* pci_cfg_off: bus0/dev31/fn7 exact offset. */
-    CHECK(pci_cfg_off(0, 31, 7) == (31u * 2048u + 7u * 256u));
-    CHECK(pci_cfg_off(1, 0, 0) == (1u * 1048576u));
+    /* pci_cfg_off: PCIe ECAM is bus<<20 | devfn<<12 (one 4KB page per
+     * function). QEMU virt puts bochs-display at bus 0, dev 1, fn 0. */
+    CHECK(pci_cfg_off(0, 0, 0) == 0u);
+    CHECK(pci_cfg_off(0, 1, 0) == PCI_BOCHS_CFG_OFF);
+    CHECK(PCI_BOCHS_CFG_OFF == 0x8000u);
+    CHECK(pci_cfg_off(0, 31, 7) == 0xFF000u);
+    CHECK(pci_cfg_off(1, 0, 0) == 0x100000u);
+    CHECK(pci_cfg_off(1, 31, 7) == 0x1FF000u);
+    CHECK((pci_cfg_off(0, 17, 5) & 0xFFFu) == 0u); /* function page aligned */
+    CHECK(pci_cfg_off(0, 31, 7) < PCI_BUS_STRIDE);
+    /* Fail closed: off the bus/device/function rectangle. */
+    CHECK(pci_cfg_off(0, 32, 0) == 0xFFFFFFFFu);
+    CHECK(pci_cfg_off(0, 0, 8) == 0xFFFFFFFFu);
+    CHECK(pci_cfg_off(256, 0, 0) == 0xFFFFFFFFu);
+    /* pci_bar_size: all-ones probe decode. Bits [3:0] are the BAR type, not
+     * size, so a prefetchable window decodes by clearing them - QEMU's
+     * bochs-display LFB really does read back 0xff000008. */
+    CHECK(pci_bar_size(0xFF000000u) == 0x1000000u); /* 16M LFB */
+    CHECK(pci_bar_size(0xFF000008u) == 0x1000000u); /* ... prefetchable */
+    CHECK(pci_bar_size(0xFFFFF000u) == 0x1000u);    /* one VBE page */
+    CHECK(pci_bar_size(0xFFFFFFF0u) == 0x10u);      /* minimum memory BAR */
+    CHECK(pci_bar_size(0xFFFFFFFFu) == 0u);         /* I/O BAR probe */
+    CHECK(pci_bar_size(0xFFFFF001u) == 0u);         /* I/O BAR probe */
+    CHECK(pci_bar_size(0xFFFFF7F0u) == 0u);         /* not a power of two */
+    CHECK(pci_bar_size(0xFFFFFFF4u) == 0u);         /* 64-bit BAR */
     /* pci_bar_ok: 16M LFB ok, 0 reject, >64M reject, unaligned reject. */
     CHECK(pci_bar_ok(0x40000000u, 0x1000000u));
     CHECK(!pci_bar_ok(0x40000000u, 0));
     CHECK(!pci_bar_ok(0x40000000u, 0x8000000u));
     CHECK(!pci_bar_ok(0x40000001u, 0x1000u));
+    /* VBE mode read-back gate + the fixed mode constants. */
+    CHECK(PCI_VBE_BAR_OFFSET == 0x500u && PCI_VBE_ID == 0xB0C5u);
+    CHECK(PCI_FB_MIN == 800u * 600u * 4u);
+    CHECK((PCI_FB_MIN + 4095u) / 4096u == 469u);
+    CHECK(pci_vbe_mode_ok(PCI_VBE_ID, 800, 600, 32, PCI_VBE_ENABLE_LFB));
+    CHECK(!pci_vbe_mode_ok(0xB0C0u, 800, 600, 32, PCI_VBE_ENABLE_LFB));
+    CHECK(!pci_vbe_mode_ok(PCI_VBE_ID, 800, 600, 24, PCI_VBE_ENABLE_LFB));
+    CHECK(!pci_vbe_mode_ok(PCI_VBE_ID, 800, 600, 32, 0x01u));
     /* surf: stride is SURF_MAX_W, surfaces are 400x300. */
     CHECK(SURF_N == 4 && SURF_MAX_W == 400 && SURF_MAX_H == 300);
     CHECK(surf_id_ok(0) && surf_id_ok(3) && !surf_id_ok(4));
@@ -67,32 +99,19 @@ int main(void) {
     CHECK(surf_px(0, 3, 2) == (2u * SURF_MAX_W + 3u));
     CHECK(surf_px(1, 0, 0) == (SURF_BYTES / 4u));
 
-    /* ---- Luna chrome metrics ---- */
+    /* ---- Windows 98 chrome metrics ---- */
     CHECK(CHROME_H == 24 && CHROME_BORDER == 3 && CHROME_TASKBAR_H == 30);
     CHECK(CHROME_WORK_H == 570);            /* taskbar band is never window space */
     CHECK(CHROME_BTN == 18 && CHROME_BTN_GAP == 2);
-    /* Rounded caption: rows 0..2 inset by 3, 2 and 1, the rest square. */
-    CHECK(chrome_corner_inset(0) == 3 && chrome_corner_inset(1) == 2);
-    CHECK(chrome_corner_inset(2) == 1 && chrome_corner_inset(3) == 0);
-    CHECK(chrome_corner_inset(CHROME_H - 1) == 0);
-    /* Gradient endpoints are exact: t=0 top, t=256 bottom, t=128 midpoint. */
-    CHECK(chrome_mix(0x000000u, 0xFFFFFFu, 0) == 0x000000u);
-    CHECK(chrome_mix(0x000000u, 0xFFFFFFu, 256) == 0xFFFFFFu);
-    CHECK(chrome_mix(0x000000u, 0xFFFFFFu, 128) == 0x7F7F7Fu);
-    CHECK(chrome_mix(0x102030u, 0x102030u, 77) == 0x102030u);
-    CHECK(chrome_vgrad(0xAABBCCu, 0x112233u, 0, 10) == 0xAABBCCu);
-    CHECK(chrome_vgrad(0xAABBCCu, 0x112233u, 10, 10) == 0x112233u);
-    /* Title ramp: light top edge, glow row, then top -> bottom. */
-    CHECK(chrome_title_row(0, 24, 1) == LUNA_TITLE_EDGE);
-    CHECK(chrome_title_row(1, 24, 1) == LUNA_TITLE_GLOW);
-    CHECK(chrome_title_row(23, 24, 1) == LUNA_TITLE_BOT);
-    CHECK(chrome_title_row(0, 24, 0) == LUNA_TITLE_IN_TOP);
-    CHECK(chrome_title_row(23, 24, 0) == LUNA_TITLE_IN_BOT);
-    /* Button faces drain toward grey when the window is not active. */
-    CHECK(chrome_btn_row(0, 14, 1, 1) == LUNA_BTN_CLOSE_TOP);
-    CHECK(chrome_btn_row(0, 14, 1, 0) ==
-          chrome_mix(LUNA_BTN_CLOSE_TOP, LUNA_BTN_IN_MIX, 96u));
-    CHECK(chrome_btn_row(0, 14, 0, 1) != chrome_btn_row(0, 14, 0, 0));
+    /* Palette: one flat face, the two relief pairs, navy captions, teal desk.
+     * Pinning the values here is what keeps the skin from drifting. */
+    CHECK(WIN98_FACE == 0xC0C0C0u);
+    CHECK(WIN98_HI == 0xFFFFFFu && WIN98_LT == 0xDFDFDFu);
+    CHECK(WIN98_SHADOW == 0x808080u && WIN98_DARK == 0x000000u);
+    CHECK(WIN98_TITLE == 0x000080u && WIN98_TITLE_IN == 0x808080u);
+    CHECK(WIN98_TITLE_FG == 0xFFFFFFu && WIN98_TITLE_FG_IN == 0xC0C0C0u);
+    CHECK(WIN98_CLIENT_BG == 0xFFFFFFu && WIN98_TEXT == 0x000000u);
+    CHECK(WIN98_SELECT == 0x000080u && WIN98_SELECT_FG == 0xFFFFFFu);
     /* Frame split: border on the sides/bottom, title on top. */
     CHECK(chrome_client_x(40) == 43);
     CHECK(chrome_client_y(60) == 84);
@@ -151,39 +170,56 @@ int main(void) {
     /* Row -> action: the painter's labels and the click handler's effects
      * come from one table, so "Restart" can never power the machine off. */
     CHECK(chrome_menu_action(0) == CHROME_MENU_ACT_COMPUTER);
-    CHECK(chrome_menu_action(1) == CHROME_MENU_ACT_HELP);
+    CHECK(chrome_menu_action(1) == CHROME_MENU_ACT_TRASH);
     CHECK(chrome_menu_action(2) == CHROME_MENU_ACT_RESTART);
     CHECK(chrome_menu_action(3) == CHROME_MENU_ACT_OFF);
     CHECK(chrome_menu_action(4) == 0);
-    /* Desktop skins: three modes, exact ramp endpoints, per-skin extras. */
-    CHECK(LUNA_WALL_N == 3);
-    CHECK(chrome_wall_mode(0) == 0 && chrome_wall_mode(2) == 2 && chrome_wall_mode(3) == 0);
-    CHECK(chrome_wall_sky(0, 0, 100) == 0x2E6DB4u);
-    CHECK(chrome_wall_sky(0, 99, 100) == 0xB8D6EEu);
-    CHECK(chrome_wall_sky(1, 0, 100) == 0x143F86u);
-    CHECK(chrome_wall_sky(2, 99, 100) == 0x24375Eu);
-    CHECK(chrome_wall_ground(0, 0, 100) == 0x9AC957u);
-    CHECK(chrome_wall_rim(0) == 0xB6DE79u && chrome_wall_rim(1) == 0xB6DE79u);
-    CHECK(chrome_wall_ground(2, 99, 100) == 0x04070Fu);
-    /* Horizon span: the sky ramp's height, and the swatch's sampling base. */
-    CHECK(chrome_wall_horizon(0) == 420 && chrome_wall_horizon(1) == 600 &&
-          chrome_wall_horizon(2) == 360);
-    CHECK(chrome_wall_hill(0) && !chrome_wall_hill(1) && chrome_wall_hill(2));
-    CHECK(chrome_wall_text(0) == 0xFFFFFFu && chrome_wall_text(1) == 0xFFFFFFu);
-    CHECK(chrome_wall_shadow(0) == 0x1B3F7Au && chrome_wall_shadow(2) == 0x1B3F7Au);
-    /* Panel swatches: tile row starts at the client origin, gaps are dead. */
-    CHECK(panel_swatch_x(0) == 10 && panel_swatch_x(1) == 62 && panel_swatch_x(2) == 114);
-    CHECK(panel_swatch_hit(10, PANEL_SWATCH_Y) == 0);
-    CHECK(panel_swatch_hit(53, PANEL_SWATCH_Y + PANEL_SWATCH_H - 1) == 0);
-    CHECK(panel_swatch_hit(54, PANEL_SWATCH_Y) == -1);  /* gap */
-    CHECK(panel_swatch_hit(62, PANEL_SWATCH_Y + 5) == 1);
-    CHECK(panel_swatch_hit(114, PANEL_SWATCH_Y + 5) == 2);
-    CHECK(panel_swatch_hit(9, PANEL_SWATCH_Y) == -1);
-    CHECK(panel_swatch_hit(157, PANEL_SWATCH_Y) == 2);
-    CHECK(panel_swatch_hit(158, PANEL_SWATCH_Y) == -1);
-    CHECK(panel_swatch_hit(10, PANEL_SWATCH_Y - 1) == -1);
-    CHECK(panel_swatch_hit(10, PANEL_SWATCH_Y + PANEL_SWATCH_H) == -1);
-    CHECK(PANEL_MIN_CLIENT_W == 158 && PANEL_MIN_CLIENT_H == 214);
+    /* The two app rows carry an icon box; the lifecycle rows never do. */
+    CHECK(chrome_menu_is_app(0) && chrome_menu_is_app(1));
+    CHECK(!chrome_menu_is_app(2) && !chrome_menu_is_app(3));
+    /* Desktop: 98's teal, one flat colour - no wallpaper to sample and no
+     * gradient to disagree with a window edge. */
+    CHECK(WIN98_DESK_BG == 0x008080u);
+    CHECK(WIN98_ICON_TEXT == 0xFFFFFFu && WIN98_ICON_SELECT == 0x000080u);
+    /* Icon art: every row is exactly ICON_ART characters and every character
+     * maps to a palette entry, so a typo fails here instead of painting a
+     * misaligned glyph. '.' is the transparent sentinel. */
+    {
+        const char *const *arts[6];
+        int a, y, x;
+        arts[0] = icon_mycomputer;
+        arts[1] = icon_folder;
+        arts[2] = icon_bin;
+        arts[3] = icon_bin_full;
+        arts[4] = icon_file;
+        arts[5] = icon_drive;
+        CHECK(icon_color('.') == ICON_TRANSPARENT);
+        CHECK(icon_color('Y') == 0xFFD15Cu);
+        CHECK(icon_color('~') == ICON_TRANSPARENT);
+        for (a = 0; a < 6; a++)
+        {
+            for (y = 0; y < ICON_ART; y++)
+            {
+                CHECK((int)strlen(arts[a][y]) == ICON_ART);
+                for (x = 0; x < ICON_ART; x++)
+                {
+                    char ch = arts[a][y][x];
+                    if (ch != '.')
+                        CHECK(icon_color(ch) != ICON_TRANSPARENT);
+                }
+            }
+        }
+        /* The art is not blank: each icon paints some opaque pixels. */
+        for (a = 0; a < 6; a++)
+        {
+            int opaque = 0;
+            for (y = 0; y < ICON_ART; y++)
+                for (x = 0; x < ICON_ART; x++)
+                    if (arts[a][y][x] != '.')
+                        opaque++;
+            CHECK(opaque > 60);
+        }
+    }
     /* Absolute pointer: 0..32767 maps onto the screen span (0..799 x
      * 0..599), full scale lands on the last pixel, and an over-range
      * report is clamped instead of wrapping. */
@@ -230,19 +266,44 @@ int main(void) {
     CHECK(GUI_RGB12_EXPAND(GUI_RGB12(15, 0, 0)) == 0x00FF0000u);
     CHECK(GUI_RGB12_EXPAND(GUI_RGB12(0, 15, 15)) == 0x0000FFFFu);
     /* Desktop icon cells: one column clear of the console and the brand. */
-    CHECK(ICON_N == 1 && icon_id_ok(0) && !icon_id_ok(1));
+    CHECK(ICON_N == 2 && icon_id_ok(0) && icon_id_ok(1) && !icon_id_ok(2));
     CHECK(icon_x(0) == 698 && icon_y(0) == 36);
+    CHECK(icon_x(1) == icon_x(0) && icon_y(1) == 36 + ICON_CELL_H + ICON_GAP);
     CHECK(icon_x(0) >= 680u);                 /* console frame ends at 680 */
     CHECK(icon_y(0) >= 28u);                  /* below the brand line */
     CHECK(icon_hit(icon_x(0), icon_y(0)) == 0);
     CHECK(icon_hit(icon_x(0) + ICON_CELL_W - 1, icon_y(0) + ICON_CELL_H - 1) == 0);
+    CHECK(icon_hit(icon_x(1), icon_y(1)) == 1);
     CHECK(icon_hit(icon_x(0) - 1, icon_y(0)) == -1);
     CHECK(icon_hit(icon_x(0), icon_y(0) - 1) == -1);
     CHECK(icon_hit(10, 10) == -1);
-    /* The caption and the glyph have to fit the cell they are centred in. */
-    CHECK(icon_glyph_x(0) + ICON_GLYPH <= icon_x(0) + ICON_CELL_W);
+    /* Each cell owns its art and its caption fits beside it. */
+    CHECK(icon_art(ICON_MYCOMPUTER) == icon_mycomputer);
+    CHECK(icon_art(ICON_TRASH) == icon_bin);
+    CHECK(icon_glyph_x(0) + ICON_ART <= icon_x(0) + ICON_CELL_W);
     CHECK(icon_label_x(0) + 11u * 8u <= icon_x(0) + ICON_CELL_W);
     CHECK(icon_label_y(0) + 16u <= icon_y(0) + ICON_CELL_H);
+    /* Cell 1 must also stay above the taskbar. */
+    CHECK(icon_y(ICON_N - 1) + ICON_CELL_H <= CHROME_WORK_H);
+    /* text.h: proportional advances over the real 8x16 font. The widest
+     * desktop caption must stay narrower than its run of cells (that is the
+     * whole point) without collapsing, and a narrow letter must not be given
+     * a whole cell. */
+    {
+        const char *s = "My Computer";
+        uint32_t w = 0, n;
+        for (n = 0; s[n] != '\0'; n++)
+        {
+            uint32_t a = text_adv(s[n], font_8x16[(unsigned char)s[n] & 0x7Fu]);
+            CHECK(a >= 1u && a <= TEXT_GLYPH_W);
+            w += a;
+        }
+        CHECK(w < n * TEXT_GLYPH_W);
+        CHECK(w > n * TEXT_GLYPH_W * 3u / 4u);
+        CHECK(w <= (uint32_t)ICON_CELL_W);
+        CHECK(text_adv('i', font_8x16['i']) < text_adv('M', font_8x16['M']));
+        CHECK(text_adv(' ', font_8x16[' ']) == TEXT_SPACE_W);
+    }
     CHECK(cursor_clamp_x(-3) == 0);
     CHECK(cursor_clamp_x(900) == 799);
     CHECK(cursor_clamp_y(-3) == 0);

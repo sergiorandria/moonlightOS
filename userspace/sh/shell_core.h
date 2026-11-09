@@ -1097,6 +1097,9 @@ static inline int cmd_cd(int argc, char **argv)
 }
 
 #include "applets/shell_file.h"
+#include "shell_disk.h"
+#include "shell_net.h"
+#include "shell_http.h"
 
 static inline int cmd_grep(int argc, char **argv)
 {
@@ -2481,6 +2484,11 @@ static const builtin_cmd_t shell_builtins[] = {
     {"wc", cmd_wc, "[-l -w -c]  word, line, char count", 1},
     {"grep", cmd_grep, "[-i -n -v] <pattern> [file]  search text", 1},
     {"stat", cmd_stat, "<file>  file status and metadata", 1},
+    {"sync", cmd_sync, "commit the filesystem to the sealed disk", 1},
+    {"mount", cmd_mount, "restore the filesystem from the sealed disk", 1},
+    {"net", cmd_net, "show the network address (ip/gw/dns)", 1},
+    {"ping", cmd_ping, "<a.b.c.d>  one ICMP echo via the net service", 1},
+    {"wget", cmd_wget, "<a.b.c.d> [port] [path]  HTTP GET over a TCP socket", 1},
     {"find", cmd_find, "[path]  find files", 1},
     {"tee", cmd_tee, "[-a] <file>  replicate input to stdout & file", 1},
     {"hex", cmd_hex, SH_HELP_HEX, 1},

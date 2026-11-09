@@ -142,37 +142,10 @@ typedef struct
 #define KBD_MMIO_UVA 0x81200000UL
 #define MOUSE_MMIO_UVA 0x81400000UL
 
-/* S4a GUI geometry + kernel-assigned PCI addresses (leaf + BAR agree). */
-#define GUI_WIDTH 800
-#define GUI_HEIGHT 600
-#define GUI_BPP 32                             /* bits per pixel: 32-bit XRGB */
-#define GUI_STRIDE (GUI_WIDTH * (GUI_BPP / 8)) /* bytes per scanline */
-#define GUI_FB_SIZE (GUI_HEIGHT * GUI_STRIDE)  /* total framebuffer bytes */
-
-/* S4a GUI leaves (Task-2 VAs, kernel maps / ELF scans):
- * - LFB U-leaf l0_guifb: 512 pages (2MB window) at GUI_LFB_PHYS, wired at
- *   l1_t[10][6] = UVA 0x80C00000. Reuses the BLK leaf INDEX in tid-10-only
- *   tables (every thread owns its l1_t, so no alias with l1_t[9][6]).
- *   Covers the GUI_FB_SIZE frame (469 pages) inside the programmed BAR.
- * - ECAM U-leaf l0_guiecam: bus-0 config range (64KB = 16 pages) at
- *   GUI_ECAM_PHYS, wired at l1_t[10][7] = UVA 0x80E00000 (fresh index).
- *   RW: the ELF's BAR mask probe writes all-ones and restores.
- * Both RW, never X (W^X). These are FIXED display leaves (LFB/ECAM), not
- * virtio transports: only the virtio owner leaves are the single-page R1.2
- * windows built by vm_wire_device_leaves() (kernel/dev_leaves.h). */
-#define GUI_LFB_UVA 0x80C00000UL
-#define GUI_ECAM_UVA 0x80E00000UL
-#define GUI_ECAM_PHYS 0x30000000UL /* virt-machine ECAM base (fixed) */
-#define GUI_LFB_PHYS 0x40000000UL  /* kernel-assigned BAR0 (PCI low-MMIO window, 64M-aligned) */
-#define GUI_VBE_PHYS 0x44000000UL  /* kernel-assigned BAR2 (Bochs VBE registers) */
-#define GUI_VBE_VA 0x30400000UL    /* S-mode alias via l1_m[386] */
-#define GUI_VBE_BAR_OFFSET 0x500u
-#define GUI_ECAM_PAGES 16                                   /* bound: bus-0 config range 64KB (32 dev x 2KB) */
-#define GUI_LFB_PAGES 512                                   /* bound: one l0 table (2MB window >= 469-page frame) */
-#define GUI_PCI_VEN 0x1234u                                 /* bochs-display vendor (QEMU include/hw/pci/pci.h) */
-#define GUI_PCI_DEV 0x1111u                                 /* bochs-display device (QEMU hw/display/bochs-display.c) */
-#define GUI_LFB_MAX 0x4000000u                              /* largest BAR the kernel assigns (64M, ELF re-validates) */
-#define GUI_FB_MIN (GUI_WIDTH * GUI_HEIGHT * (GUI_BPP / 8)) /* smallest usable LFB */
+/* GUI display windows (D5/D6): the fixed physical pages, UVAs and leaf sizes
+ * are in platform.h, the single home. The kernel only maps them into tid 10;
+ * binding the device (BAR assignment + VBE mode) is userspace policy in
+ * userspace/gui/gui_hw.c, so the kernel holds no PCI enumeration code. */
 
 /* S4d compositor arena: fixed display RAM, NOT pool frames. The display
  * server owns it exactly like the LFB; the kernel only maps it.

@@ -1024,15 +1024,17 @@ lemma ipc_s4c_mouse_take_clears:
    in (bits, ntfy st2 (1::nat), wk st2 (1::nat)) = ({8}, {}, 0)"
   by eval
 
-(* ---- PCI-scan bounds (S4a GUI: userspace/gui/pci.h + v2_main.c bind) ----
-   The ELF scans bus 0 only (PCI_BUS0_ONLY): dev < 32, fn < 8. pci_cfg_off
-   is the ECAM offset (bus*1MB + dev*2KB + fn*256); the bochs slot binds
-   iff its id pair is (0x1234 = 4660, 0x1111 = 4369), fetched verbatim
-   from QEMU source, never from memory. BAR0 (cfg 0x10) must pass the
-   size gate: nonzero base/size, size <= 64M, base aligned to size
-   (power-of-two + nowrap are C-side conjuncts of pci_bar_ok, pinned by
-   the host KATs in tests/test_gui.c; the HOL gate pins the shape the
-   kernel relies on: GUI_LFB_MAX + alignment of GUI_LFB_PHYS).
+(* ---- PCIe ECAM + BAR bounds (D5/D6 GUI: userspace/gui/pci.h) ----
+   PCIe ECAM is bus<<20 | devfn<<12 (PCIe spec 7.2.2), one 4KB config page
+   per function. The kernel maps exactly the display function's page; QEMU
+   virt places bochs-display at bus 0, device 1, function 0 (the host
+   bridge is slot 0), so its page offset is 1<<15 = 0x8000. The display
+   server binds iff that page's id pair is (0x1234 = 4660, 0x1111 = 4369),
+   fetched verbatim from QEMU source, never from memory. BAR0 (cfg 0x10)
+   must pass the size gate: nonzero base/size, size <= 64M, base aligned to
+   size (power-of-two + nowrap are C-side conjuncts of pci_bar_ok, pinned
+   by the host KATs in tests/test_gui.c; the HOL gate pins the shape the
+   server relies on: PCI_LFB_MAX + alignment of PCI_LFB_PHYS).
    Zero axioms. *)
 
 definition pci_ndev :: nat where
@@ -1045,38 +1047,50 @@ definition pci_slot_ok :: "nat \<Rightarrow> nat \<Rightarrow> bool" where
   "pci_slot_ok d f = (d < pci_ndev \<and> f < pci_nfn)"
 
 definition pci_cfg_off :: "nat \<Rightarrow> nat \<Rightarrow> nat \<Rightarrow> nat" where
-  "pci_cfg_off bus d f = bus * 1048576 + d * 2048 + f * 256"
+  "pci_cfg_off bus d f = bus * 1048576 + (d * 8 + f) * 4096"
 
 definition pci_bus0_window :: nat where
-  "pci_bus0_window = 65536"
+  "pci_bus0_window = 1048576"
 
-(* Bus-0 exactness: no bus-stride term (mirrors pci_cfg_off(0,d,f);
-   KAT: pci_cfg_off(0,31,7) = 31*2048 + 7*256 in tests/test_gui.c). *)
+(* Function exactness inside the bus-0 region (KAT:
+   pci_cfg_off(0,31,7) = 255*4096 = 0xFF000 in tests/test_gui.c). *)
 lemma pci_cfg_exact:
-  "pci_cfg_off 0 d f = d * 2048 + f * 256"
+  "pci_cfg_off 0 d f = (d * 8 + f) * 4096"
   by (simp add: pci_cfg_off_def)
 
-(* The bus-0 scan covers every bindable slot. *)
+(* The display function's one mapped config page: bus 0, dev 1, fn 0. *)
+definition pci_bochs_slot :: nat where
+  "pci_bochs_slot = 1"
+
+lemma pci_display_fn_off:
+  "pci_cfg_off 0 pci_bochs_slot 0 = 32768"
+  by (simp add: pci_cfg_off_def pci_bochs_slot_def)
+
+lemma pci_display_fn_page:
+  "pci_cfg_off 0 pci_bochs_slot 0 mod 4096 = 0"
+  by (simp add: pci_display_fn_off)
+
+(* The protocol rectangle accepts exactly dev < 32, fn < 8. *)
 lemma pci_scan_covers:
   "d < pci_ndev \<Longrightarrow> f < pci_nfn \<Longrightarrow> pci_slot_ok d f"
   by (simp add: pci_slot_ok_def)
 
-(* Reach is exactly the scan rectangle. *)
+(* Reach is exactly the protocol rectangle. *)
 lemma pci_scan_reach_exact:
   "pci_slot_ok d f = (d < 32 \<and> f < 8)"
   by (simp add: pci_slot_ok_def pci_ndev_def pci_nfn_def)
 
-(* Every scanned slot's config lies inside the bus-0 ECAM window
-   (max off = 31*2048 + 7*256 = 65280 < 65536). *)
+(* Every in-range slot's config page lies inside the bus-0 ECAM region
+   (max off = (31*8 + 7)*4096 = 0xFF000 < 0x100000 = 1MB). *)
 lemma pci_bus0_covers:
   "pci_slot_ok d f \<Longrightarrow> pci_cfg_off 0 d f < pci_bus0_window"
   unfolding pci_slot_ok_def pci_cfg_off_def pci_ndev_def pci_nfn_def
             pci_bus0_window_def
   by arith
 
-(* Bus-1 devices are invisible by construction: the scan hardwires bus 0
-   (PCI_BUS0_ONLY), and every bus-1 offset lies above the whole bus-0
-   window (min bus-1 off = 1MB). *)
+(* Bus-1 devices are unreachable by construction: the kernel maps only the
+   display function's page in the bus-0 region, and every bus-1 offset lies
+   at or above the whole bus-0 window (min bus-1 off = 1MB). *)
 lemma pci_bus1_invisible:
   "pci_bus0_window \<le> pci_cfg_off 1 d f"
   unfolding pci_cfg_off_def pci_bus0_window_def by arith

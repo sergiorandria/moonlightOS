@@ -213,6 +213,32 @@ static int test_transport_table(void)
     return 0;
 }
 
+/* D6: the two non-virtio display rows name the exact windows vm.c maps:
+ * LFB = the 800x600x32 frame (469 pages), ECAM leaf = the display function's
+ * config page + the VBE register page (2 pages). */
+static int test_gui_windows(void)
+{
+    int i, lfb = 0, ecam = 0;
+    for (i = 0; i < DEV_LEAVES_MAX; i++)
+    { /* bound: DEV_LEAVES_MAX */
+        const dev_leaf_desc_t *d = &v2_dev_leaves[i];
+        if (d->owner != T_GUI || d->virtio_id != 0)
+            continue;
+        if (d->vpn1 == 6)
+        {
+            lfb++;
+            CHECK(d->pages == GUI_LFB_PAGES);
+        }
+        if (d->vpn1 == 7)
+        {
+            ecam++;
+            CHECK(d->pages == GUI_ECAM_PAGES);
+        }
+    }
+    CHECK(lfb == 1 && ecam == 1);
+    return 0;
+}
+
 static int test_catalog(void)
 {
     int i;
@@ -242,6 +268,8 @@ int main(void)
     if (test_catalog() != 0)
         return 1;
     if (test_live_virtio_one_page() != 0)
+        return 1;
+    if (test_gui_windows() != 0)
         return 1;
     if (test_page_pa() != 0)
         return 1;

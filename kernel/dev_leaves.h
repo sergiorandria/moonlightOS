@@ -122,8 +122,8 @@ static const dev_leaf_desc_t v2_dev_leaves[DEV_LEAVES_MAX] = {
     {T_NET, 5, 1, VIRTIO_DEV_NET},
     {T_CRYPTBLK, 6, 1, VIRTIO_DEV_BLK},
     {T_VAULT, 5, 1, VIRTIO_DEV_RNG},
-    {T_GUI, 6, 512, 0},               /* LFB (PCI BAR0), not virtio */
-    {T_GUI, 7, 16, 0},                /* ECAM */
+    {T_GUI, 6, 469, 0},               /* LFB (PCI BAR0): 800x600x32 = 469 pages */
+    {T_GUI, 7, 2, 0},                 /* display config page + VBE regs page */
     {T_GUI, 3, 1, 0},                 /* UART0 serial input (not virtio) */
     {T_GUI, 9, 1, VIRTIO_DEV_INPUT},  /* keyboard transport */
     {T_GUI, 10, 1, VIRTIO_DEV_INPUT}, /* mouse transport */

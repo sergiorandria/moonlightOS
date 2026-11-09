@@ -235,6 +235,9 @@ run_test test_crypt bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_crypt tests/
 run_test test_fde_seed bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_fde_seed tests/test_fde_seed.c 2>&1 && /tmp/test_fde_seed"
 run_test test_argon2id bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_argon2id tests/test_argon2id.c 2>&1 && /tmp/test_argon2id"
 run_test test_gui bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_gui tests/test_gui.c 2>&1 && /tmp/test_gui"
+# D5/D6: pin the kernel display windows against the userspace BAR/VBE policy.
+run_test test_gui_pci bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_gui_pci tests/test_gui_pci.c 2>&1 && /tmp/test_gui_pci"
+run_test test_explorer bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_explorer tests/test_explorer.c 2>&1 && /tmp/test_explorer"
 run_test test_compositor bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_compositor tests/test_compositor.c 2>&1 && /tmp/test_compositor"
 run_test test_irq bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_irq tests/test_irq.c 2>&1 && /tmp/test_irq"
 run_test test_dev_leaves bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_dev_leaves tests/test_dev_leaves.c 2>&1 && /tmp/test_dev_leaves"
@@ -701,6 +704,38 @@ def cmd(c):
             break
     return out
 cmd("")
+PYEOF
+      # The net compartment's boot probes (DHCP/DNS/ICMP) run concurrently with
+      # the shell, so wait (bounded) for the last one before injecting input:
+      # otherwise a slow probe could still be in flight when the marker
+      # assertions below run. Bounded at 10s; a missing marker is still a FAIL.
+      for _ in $(seq 1 40); do
+        grep -qE '^NET: ping [0-9]' /tmp/v2_qemu.log 2>/dev/null && break
+        sleep 0.25
+      done
+      python3 - "$V2MON" <<'PYEOF' >/dev/null 2>&1 || true
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(sys.argv[1])
+s.settimeout(0.5)
+def cmd(c):
+    s.sendall((c + "\n").encode())
+    out = b""
+    deadline = time.time() + 3
+    while time.time() < deadline:
+        try:
+            chunk = s.recv(65536)
+        except Exception:
+            if out:
+                break
+            continue
+        if not chunk:
+            break
+        out += chunk
+        if out.rstrip().endswith(b"(qemu)"):
+            break
+    return out
+cmd("")
 for k in ("h", "e", "l", "p", "ret"):
     cmd("sendkey %s" % k)
 PYEOF
@@ -819,7 +854,23 @@ PYEOF
     grep -qxF "[spawn] vault ELF ok" <<<"$V2LOG" && echo "v2 smoke: vault spawn" || { echo "v2 smoke: FAIL (no vault spawn)"; QEMU_FAIL=1; }
     grep -qxF "[spawn] cryptblk ELF ok" <<<"$V2LOG" && echo "v2 smoke: cryptblk spawn" || { echo "v2 smoke: FAIL (no cryptblk spawn)"; QEMU_FAIL=1; }
     grep -qxF "[spawn] gui ELF ok" <<<"$V2LOG" && echo "v2 smoke: gui spawn" || { echo "v2 smoke: FAIL (no gui spawn)"; QEMU_FAIL=1; }
-    grep -qxF "Services: mem+console+tty+vault+cryptblk+gui up" <<<"$V2LOG" && echo "v2 smoke: services up" || { echo "v2 smoke: FAIL (no services up)"; QEMU_FAIL=1; }
+    grep -qxF "[spawn] net ELF ok" <<<"$V2LOG" && echo "v2 smoke: net spawn" || { echo "v2 smoke: FAIL (no net spawn)"; QEMU_FAIL=1; }
+    grep -qxF "Services: mem+console+tty+vault+cryptblk+gui+net up" <<<"$V2LOG" && echo "v2 smoke: services up" || { echo "v2 smoke: FAIL (no services up)"; QEMU_FAIL=1; }
+    # Network compartment (tid 6): the whole IP stack runs in U-mode over the
+    # kernel DMA window. The boot probes are real round-trips through QEMU's
+    # user-mode backend, not self-reported state: DHCP needs an OFFER+ACK,
+    # DNS an A-record answer, ping an echo reply, TCP a SYN-ACK. The RPC
+    # client (shell `net`/`ping`) is pinned by the host tests.
+    grep -qxF "NET: up" <<<"$V2LOG" && echo "v2 smoke: net up" || { echo "v2 smoke: FAIL (net service did not start)"; QEMU_FAIL=1; }
+    grep -qxF "NET: link up" <<<"$V2LOG" && echo "v2 smoke: net link up" || { echo "v2 smoke: FAIL (no net link)"; QEMU_FAIL=1; }
+    grep -qxF "NET: tx ok" <<<"$V2LOG" && echo "v2 smoke: net tx" || { echo "v2 smoke: FAIL (no net tx completion)"; QEMU_FAIL=1; }
+    # An IPv4 address or an explicit error, not a bare prefix: the probes print
+    # "NET: dhcp <ip>" / "NET: dns err=<code>", so a lease/resolution is what
+    # the gate asserts. TCP is deliberately not gated at boot (the user-net
+    # backend does not answer host-loopback SYNs); test_tcp pins the machine.
+    grep -qE '^NET: dhcp [0-9]' <<<"$V2LOG" && echo "v2 smoke: net dhcp lease" || { echo "v2 smoke: FAIL (no DHCP lease)"; QEMU_FAIL=1; }
+    grep -qE '^NET: dns [0-9]' <<<"$V2LOG" && echo "v2 smoke: net dns" || { echo "v2 smoke: FAIL (DNS did not resolve)"; QEMU_FAIL=1; }
+    grep -qE '^NET: ping [0-9]' <<<"$V2LOG" && echo "v2 smoke: net ping" || { echo "v2 smoke: FAIL (ICMP echo did not return)"; QEMU_FAIL=1; }
     grep -qxF "MEM-SRV" <<<"$V2LOG" && echo "v2 smoke: MEM-SRV userspace" || { echo "v2 smoke: FAIL (no MEM-SRV)"; QEMU_FAIL=1; }
     grep -qF "DU: vpn0 mirrored" <<<"$V2LOG" && echo "v2 smoke: DU real-frame proof" || { echo "v2 smoke: FAIL (no DU)"; QEMU_FAIL=1; }
     grep -qxF "NP" <<<"$V2LOG" && echo "v2 smoke: NP negative-passed" || { echo "v2 smoke: FAIL (no NP)"; QEMU_FAIL=1; }

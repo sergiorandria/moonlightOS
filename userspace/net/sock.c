@@ -367,7 +367,10 @@ static int tcp_data_build(struct net_tcp_conn *c, const uint8_t *buf, unsigned l
     total = (unsigned long)14 + 20u + (unsigned long)TCP_HDR_MIN + len;
     if (total > 1514UL)
         return -1;
-    if (net_arp_lookup(c->rip, dmac) != 0)
+    /* Next hop: the peer's own ARP entry when it has one, else the gateway -
+     * off-link peers are routed, not refused (same rule as the UDP builder).
+     * Fail closed only when neither is known. */
+    if (net_arp_lookup(c->rip, dmac) != 0 && net_arp_lookup(NET_IP_GW, dmac) != 0)
         return -1;
     for (i = 0; i < 6u; i++) /* bound: 6 */
     {
@@ -446,7 +449,10 @@ static int tcp_fin_build(struct net_tcp_conn *c, uint8_t *out, unsigned long *ou
     total = (unsigned long)14 + 20u + (unsigned long)TCP_HDR_MIN;
     if (total > 1514UL)
         return -1;
-    if (net_arp_lookup(c->rip, dmac) != 0)
+    /* Next hop: the peer's own ARP entry when it has one, else the gateway -
+     * off-link peers are routed, not refused (same rule as the UDP builder).
+     * Fail closed only when neither is known. */
+    if (net_arp_lookup(c->rip, dmac) != 0 && net_arp_lookup(NET_IP_GW, dmac) != 0)
         return -1;
     for (i = 0; i < 6u; i++) /* bound: 6 */
     {
@@ -525,7 +531,10 @@ static int tcp_rst_build(struct net_tcp_conn *c, uint8_t *out, unsigned long *ou
     total = (unsigned long)14 + 20u + (unsigned long)TCP_HDR_MIN;
     if (total > 1514UL)
         return -1;
-    if (net_arp_lookup(c->rip, dmac) != 0)
+    /* Next hop: the peer's own ARP entry when it has one, else the gateway -
+     * off-link peers are routed, not refused (same rule as the UDP builder).
+     * Fail closed only when neither is known. */
+    if (net_arp_lookup(c->rip, dmac) != 0 && net_arp_lookup(NET_IP_GW, dmac) != 0)
         return -1;
     for (i = 0; i < 6u; i++) /* bound: 6 */
     {

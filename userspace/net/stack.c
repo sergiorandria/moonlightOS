@@ -334,8 +334,15 @@ int net_stack_udp_send(uint32_t dst_ip, uint16_t dst_port, uint16_t src_port,
     total = (unsigned long)ETH_HDR_LEN + IP_MIN + (unsigned long)UDP_HDR_LEN + len;
     if (total > (unsigned long)ETH_FRAME_MAX)
         return -2;
+    /* Next-hop resolution: an on-link destination uses its own ARP entry; an
+     * off-link one (DNS server, any routed peer) uses the gateway's MAC.
+     * Fail closed only when neither is known - the caller retries after an
+     * ARP exchange, it never sends a frame to a guessed address. */
     if (net_arp_lookup(dst_ip, dmac) != 0)
-        return -1;
+    {
+        if (net_arp_lookup(NET_IP_GW, dmac) != 0)
+            return -1;
+    }
     for (i = 0; i < ETH_ADDR_LEN; i++)
     {
         frame_out[i] = dmac[i];

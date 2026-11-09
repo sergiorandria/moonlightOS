@@ -64,6 +64,10 @@
 
 #include "../../kernel/qube.h"
 
+/* Provided by userspace/v2_user.ld: the end of the linked image. Used to prove
+ * the scratch/ring vpns sit above live code (see net_main). */
+extern uint8_t _v2_end[];
+
 /* Tasks 1-3 stack shared single-TU: net.elf builds from this file only
  * (userspace/Makefile build/net.elf), so include the libc-free sources
  * directly instead of linking. Parse views (eth/ip/udp/arp headers) are
@@ -95,6 +99,7 @@
 #define V2_INV_GRANT 2
 #define V2_INV_MAP 3
 #define V2_INV_UNMAP 4
+#define V2_INV_REVOKE 5
 #define V2_INV_PT_ALLOC 6
 /* V2_INV_DMA_SUBMIT (17) replaces the retired V2_INV_FRAME_PA (16): declared
  * with the R1.4 DMA-window constants below (no raw PA reaches this driver). */
@@ -144,6 +149,30 @@
 #define S_RECV 16
 #define S_TIMEOUT 17
 
+/* Read-only link/address report (no frames, no state change):
+ *   S_STATUS [S_STATUS, 0, 0, 0] -> [S_OK|S_ERR, ip, gw, dns]
+ * A user-facing `net` applet renders these; S_ERR means the address state
+ * is not initialised. Nothing is granted, so any same-qube client may ask. */
+#define S_STATUS 18
+
+/* One ICMP echo round-trip, executed by the NIC owner (the shell has no
+ * device access, so it cannot build the frame itself):
+ *   S_PING [S_PING, ip, seq, 0] -> [S_OK, rtt_ms, 0, 0] / [S_ERR, code, 0, 0]
+ * The server picks the next hop from its ARP table (a peer with no entry of
+ * its own is routed via the gateway), transmits one echo request, and pumps
+ * its own RX ring for the reply with
+ * the same ~2 s rdtime deadline as the boot probes. It never parks and
+ * never drops the request silently: exactly one reply per honored call. */
+#define S_PING 19
+
+/* Client-driven active open (a real connect, so a client can use the socket):
+ *   S_CONNECT [S_CONNECT, sock, ip, port] -> [S_OK, 0,0,0] / [S_ERR, code, 0,0]
+ * The server resolves the next hop, emits the SYN through the socket's bind and
+ * pumps its own RX ring until the SYN-ACK completes the handshake (~2 s
+ * deadline), so S_OK means ESTABLISHED and S_SEND can follow immediately.
+ * codes: 1 no next hop, 2 build/TX failure, 3 timeout, 4 refused (RST). */
+#define S_CONNECT 20
+
 /* Client-side RSVP slot for S_DATA payload grants: the S_TRYRECV client
  * keeps this slot of its own table empty; net GRANTs its reply frame
  * there, announces [S_DATA, len, 0, 0], and the client MAPs/copies then
@@ -155,11 +184,17 @@
 #define FW_QUBE 4
 
 #define NET_IN_SLOT 8
-#define NET_SCRATCH_MAP_VPN 8
+/* Scratch vpn for MAP-of-granted-frame traffic. It must sit ABOVE both the
+ * ELF image and the two DMA frames: this ELF's loadable image is ~16 pages
+ * (text 40 KB + rodata/data/bss), TX lives at vpn 16 and RX at vpn 17, so 18
+ * is the first free page. The old value (8) predated the stack/socket code
+ * and would have mapped over .text. net_main re-checks the image bound at
+ * run time (`NET: image overflow`) so image growth fails closed instead of
+ * silently corrupting the scratch map. */
+#define NET_SCRATCH_MAP_VPN 22
 
 /* Frame-window base (kernel/ipc.h V2_U_FRAME_BASE): vpn N maps VA
- * base + N*4096. Scratch vpn 8 -> 0x80808000 (ELF image occupies the low
- * vpns only; verified < 8 pages at build). */
+ * base + N*4096. */
 #define NET_U_FRAME_BASE 0x80800000UL
 #define NET_SCRATCH_VA (NET_U_FRAME_BASE + (NET_SCRATCH_MAP_VPN * 4096UL))
 
@@ -236,8 +271,13 @@ struct net_dma_desc
 };
 _Static_assert(sizeof(struct net_dma_desc) == 16u, "net_dma_desc must mirror v2_dma_desc");
 
-#define NET_TX_VPN 16
-#define NET_RX_VPN 17
+/* Runtime window vpns, all ABOVE the linked image (which ends ~vpn 16 with the
+ * current stack/socket/DHCP code: text 0..10, rodata 11, data 12, bss 13..16).
+ * The kernel maps whole pages, so the image's last .bss page counts even when
+ * it is only partly used; net_main's `_v2_end` guard fails closed if growth
+ * ever reaches TX again. */
+#define NET_TX_VPN 20
+#define NET_RX_VPN 21
 #define NET_TX_VA (NET_U_FRAME_BASE + ((unsigned long)NET_TX_VPN * 4096UL))
 #define NET_RX_VA (NET_U_FRAME_BASE + ((unsigned long)NET_RX_VPN * 4096UL))
 
@@ -304,12 +344,13 @@ struct net_wire
     unsigned long rx_vpn; /* RX ring frame vpn */
 };
 
-/* Stack budget: net_main's frame lives in the 4KB ustack_net
- * (kernel/user.c, no guard page): rxcopy 1514 + park_pay 1472 + wire and
- * scalars ≈ 3.1KB, callees add < 256B worst case. Enforced at build time
- * with 640B slack; shrink locals if this ever fires. */
-_Static_assert(sizeof(struct net_wire) + (unsigned long)NET_PKT_MAX + (unsigned long)NET_UDP_PARK_PAY + 640u <= 4096u,
-               "net_main frame exceeds ustack_net");
+/* Stack budget: net_main's frame lives in the 8KB ustack_net (kernel/user.c,
+ * no guard page): rxcopy 1514 + park_pay 1472 + wire and scalars ≈ 3.1KB, and
+ * the receive helpers add a `struct udp_slot` (≈1.4KB) plus the DHCP/DNS
+ * locals on top — that call chain overflowed a 4KB window. Enforced at build
+ * time with 640B slack; shrink locals if this ever fires. */
+_Static_assert(sizeof(struct net_wire) + (unsigned long)NET_PKT_MAX + (unsigned long)NET_UDP_PARK_PAY + 5120u <= 8192u,
+               "net_main call chain exceeds ustack_net");
 
 static long u_ecall3(long sys, long a0, long a1, long a2)
 {
@@ -406,6 +447,19 @@ static void net_rpc_reply(unsigned long dst, uint64_t w0, uint64_t w1)
     rep[2] = 0;
     rep[3] = 0;
     u_send(dst, rep, 4);
+}
+
+/* Release our copy of a client payload cap: UNMAP the scratch view and
+ * REVOKE the granted cap out of our own NET_IN_SLOT. The slot is single-use
+ * per transfer, so without the REVOKE the FIRST sender (the boot firewall)
+ * would hold slot NET_IN_SLOT valid forever and every later GRANT into it
+ * would fail V2_ERR_INVALID with no way to reclaim it (the shell's `wget`
+ * hit exactly that). The frame itself survives: the sender still owns its
+ * own cap and drops it after the completion handshake. */
+static void net_in_slot_done(void)
+{
+    u_invoke(V2_INV_UNMAP, (long)NET_SCRATCH_MAP_VPN, 0, 0);
+    (void)u_invoke(V2_INV_REVOKE, (long)NET_IN_SLOT, 0, 0);
 }
 
 /* Deferred-reply liveness gate (design Sec 6): the waiter owner proved
@@ -586,7 +640,10 @@ static int net_submit(struct net_wire *w, unsigned qidx, const struct net_dma_de
  * success. */
 static int net_rx_post(struct net_wire *w)
 {
-    struct net_dma_desc d[2];
+    /* 8-byte aligned: the V2_INV_DMA_SUBMIT ABI and the kernel's user-pointer
+     * check both require word alignment, and this struct's 4-byte members
+     * would otherwise let the compiler place the array at a 4-byte offset. */
+    struct net_dma_desc d[2] __attribute__((aligned(8)));
     if (!w || !w->rxf || !w->rxu)
         return 0;
     d[0].vpn = (uint32_t)w->rx_vpn;
@@ -637,7 +694,7 @@ static volatile uint32_t *net_find(void)
  * poll idiom as before. */
 static int net_tx_frame(struct net_wire *w, const uint8_t *frame, unsigned long len)
 {
-    struct net_dma_desc d[2];
+    struct net_dma_desc d[2] __attribute__((aligned(8)));
     unsigned long wlen;
     unsigned long i;
     uint64_t t0;
@@ -719,6 +776,59 @@ static void net_queue_drain(uint8_t *tmp, unsigned long tcap)
  * log-layer code). Any failure falls through to the service loop: this
  * never parks. tmp must be >= NET_PKT_MAX (the caller's rxcopy); only
  * scalars live in this frame. */
+/* After a DHCP lease the ARP table no longer holds a usable next hop:
+ * net_dhcp_apply drops the boot-seeded gateway artifact because it carried our
+ * own MAC. Every off-link probe below (DNS, ICMP, TCP) routes through the
+ * gateway MAC, so resolve it once here: one ARP request plus the shared ~2s RX
+ * pump (net_stack_rx learns the reply). Silent on failure - each probe reports
+ * its own error. tmp is request-build scratch first, then the RX copy, used
+ * sequentially. */
+static void net_boot_resolve_gw(struct net_wire *w, uint8_t *tmp, unsigned long tcap, uint16_t *rx_seen,
+                                int *rx_ok_done)
+{
+    uint8_t dmac[6];
+    uint64_t t0;
+    int p;
+    if (!w || !tmp || tcap < (unsigned long)NET_PKT_MAX || !rx_seen || !rx_ok_done)
+        return;
+    if (net_arp_lookup(NET_IP_GW, dmac) == 0)
+        return; /* still seeded/live */
+    if (net_arp_build_request(NET_IP_GW, tmp) != (int)NET_ARP_FRAME_LEN)
+        return;
+    if (net_tx_frame(w, tmp, (unsigned long)NET_ARP_FRAME_LEN) != 0)
+        return;
+    t0 = u_rdtime();
+    for (p = 0; p < NET_POLL_BOUND; p++)
+    { /* bound: NET_POLL_BOUND */
+        if (w->rxu->idx != *rx_seen)
+        {
+            unsigned long wlen = (unsigned long)w->rxu->ring[*rx_seen % w->rx_qnum].len;
+            uint32_t isr;
+            net_fence();
+            (*rx_seen)++;
+            isr = net_r(w->regs, NET_R_ISTATUS);
+            if (isr)
+                net_w(w->regs, NET_R_IACK, isr);
+            net_fence();
+            if (wlen >= (unsigned long)NET_VIRTIO_HDR + 14u &&
+                wlen <= (unsigned long)NET_VIRTIO_HDR + (unsigned long)NET_PKT_MAX)
+            {
+                unsigned long pktlen = wlen - (unsigned long)NET_VIRTIO_HDR;
+                unsigned long i;
+                for (i = 0; i < pktlen; i++) /* bound: 1514 */
+                    tmp[i] = w->rxf[NET_RX_PAY_OFF + i];
+                (void)net_stack_rx(tmp, pktlen); /* ARP branch learns the MAC */
+            }
+            (void)net_rx_post(w);
+            if (net_arp_lookup(NET_IP_GW, dmac) == 0)
+                return;
+        }
+        u_yield();
+        if (u_rdtime() - t0 > (uint64_t)NET_IRQ_TIMEOUT_TICKS)
+            break;
+    }
+}
+
 #define NET_DNS_PORT 53u
 static void net_boot_dns(struct net_wire *w, uint8_t *tmp, unsigned long tcap, uint16_t *rx_seen, int *rx_ok_done)
 {
@@ -912,6 +1022,12 @@ static void net_boot_dhcp(struct net_wire *w, uint8_t *tmp, unsigned long tcap, 
                     if (!got_offer && net_dhcp_parse_offer(tmp, pktlen, xid, &ls) == 0)
                     {
                         got_offer = 1;
+                        /* The break below leaves the pump before its tail, so
+                         * re-post here: the window keeps one RX chain in
+                         * flight, and a missing re-post wedges RX for the
+                         * whole rest of the boot (this was latent while the
+                         * DISCOVER checksum was broken and no reply came). */
+                        (void)net_rx_post(w);
                         break;
                     }
                 }
@@ -980,6 +1096,7 @@ static void net_boot_dhcp(struct net_wire *w, uint8_t *tmp, unsigned long tcap, 
                     if (net_dhcp_parse_ack(tmp, pktlen, xid, &ls) == 0)
                     {
                         got_ack = 1;
+                        (void)net_rx_post(w); /* same reason as the OFFER leg */
                         break;
                     }
                 }
@@ -1021,11 +1138,14 @@ static void net_boot_dhcp(struct net_wire *w, uint8_t *tmp, unsigned long tcap, 
     }
 }
 
-/* Boot self-ping (ICMP slice): one echo request to the gateway after
- * the DNS proof, ~2s self-polled wait matching id/seq. Prints
- * "NET: ping <ms>ms" (rdtime ticks @10MHz) or "NET: ping timeout";
- * never parks. tmp doubles as build scratch + RX copy, sequentially. */
-static void net_boot_ping(struct net_wire *w, uint8_t *tmp, unsigned long tcap, uint16_t *rx_seen, int *rx_ok_done)
+/* One ICMP echo round-trip to dst_ip: build, transmit, then pump our own RX
+ * ring until the matching reply lands or the ~2s deadline expires. Returns 0
+ * with the round-trip in *ms_out, -1 when the next hop is not resolvable (no
+ * ARP entry yet), -2 on a build/TX failure, -3 on timeout. Shared by the boot
+ * self-ping and the S_PING RPC so the two can never diverge. tmp is >= 
+ * NET_PKT_MAX scratch (build staging + RX copy, used sequentially). */
+static int net_ping_once(struct net_wire *w, uint8_t *tmp, unsigned long tcap, uint16_t *rx_seen,
+                         int *rx_ok_done, uint32_t dst_ip, uint16_t seq, unsigned long *ms_out)
 {
     uint8_t dmac[6];
     uint8_t pay[4] = {0xA5u, 0x5Au, 0xA5u, 0x5Au};
@@ -1033,13 +1153,19 @@ static void net_boot_ping(struct net_wire *w, uint8_t *tmp, unsigned long tcap, 
     uint64_t t0;
     int p;
     if (!w || !tmp || tcap < (unsigned long)NET_PKT_MAX || !rx_seen || !rx_ok_done)
-        return; /* defensive: never print, never park */
-    if (net_arp_lookup(NET_IP_GW, dmac) != 0)
-        return; /* no route yet: silent, loop answers pings anyway */
-    if (net_icmp_build_request(dmac, NET_IP_GW, 1u, 1u, pay, sizeof(pay), tmp, &flen) != 0)
-        return;
+        return -2; /* defensive: no caller state, no frame */
+    if (net_arp_lookup(dst_ip, dmac) != 0)
+    {
+        /* No direct entry: route via the gateway (off-link destination, or a
+         * host we have not ARP'd yet). Only a missing GATEWAY entry is a real
+         * "no route" - the request is otherwise addressed to the next hop. */
+        if (net_arp_lookup(NET_IP_GW, dmac) != 0)
+            return -1;
+    }
+    if (net_icmp_build_request(dmac, dst_ip, 1u, seq, pay, sizeof(pay), tmp, &flen) != 0)
+        return -2;
     if (net_tx_frame(w, tmp, flen) != 0)
-        return;
+        return -2;
     t0 = u_rdtime();
     for (p = 0; p < NET_POLL_BOUND; p++)
     { /* bound: NET_POLL_BOUND */
@@ -1073,13 +1199,15 @@ static void net_boot_ping(struct net_wire *w, uint8_t *tmp, unsigned long tcap, 
                 else if (cls == NET_CLASS_ICMP)
                 {
                     unsigned long replen = 0;
-                    if (net_ping_match(tmp, pktlen, 1u, 1u) == 0)
+                    if (net_ping_match(tmp, pktlen, 1u, seq) == 0)
                     {
-                        uint64_t ms = (u_rdtime() - t0) / 10000u;
-                        u_puts("NET: ping ");
-                        u_putu((unsigned long)ms);
-                        u_puts("ms\n");
-                        return;
+                        /* Re-post BEFORE leaving: this early return keeps the
+                         * one-chain window alive for every frame that follows
+                         * (the tail re-post below is skipped on success). */
+                        (void)net_rx_post(w);
+                        if (ms_out)
+                            *ms_out = (unsigned long)((u_rdtime() - t0) / 10000u);
+                        return 0;
                     }
                     if (net_stack_icmp_reply(tmp, pktlen, w->txf + NET_TX_PAY_OFF, &replen) == 0)
                         (void)net_tx_frame(w, w->txf + NET_TX_PAY_OFF, replen);
@@ -1101,7 +1229,27 @@ static void net_boot_ping(struct net_wire *w, uint8_t *tmp, unsigned long tcap, 
         if (u_rdtime() - t0 > (uint64_t)NET_IRQ_TIMEOUT_TICKS)
             break;
     }
-    u_puts("NET: ping timeout\n");
+    return -3;
+}
+
+/* Boot self-ping (ICMP slice): one echo request to the gateway after
+ * the DNS proof, ~2s self-polled wait matching id/seq. Prints
+ * "NET: ping <ms>ms" (rdtime ticks @10MHz) or "NET: ping timeout";
+ * never parks. Shares net_ping_once with the S_PING RPC. */
+static void net_boot_ping(struct net_wire *w, uint8_t *tmp, unsigned long tcap, uint16_t *rx_seen, int *rx_ok_done)
+{
+    unsigned long ms = 0;
+    int rc = net_ping_once(w, tmp, tcap, rx_seen, rx_ok_done, NET_IP_GW, 1u, &ms);
+    if (rc == -1)
+        return; /* no route yet: silent, loop answers pings anyway */
+    if (rc != 0)
+    {
+        u_puts("NET: ping timeout\n");
+        return;
+    }
+    u_puts("NET: ping ");
+    u_putu(ms);
+    u_puts("ms\n");
 }
 
 /* Boot active open (TCP slice): one SYN to the gateway port 80 after the
@@ -1182,12 +1330,14 @@ static void net_boot_tcp(struct net_wire *w, uint8_t *tmp, unsigned long tcap, u
                         (void)net_tx_frame(w, w->txf + NET_TX_PAY_OFF, replen);
                         u_puts("NET: tcp open\n");
                         net_sock_close(bs); /* proof done: release the TCB for S_OPEN clients */
+                        (void)net_rx_post(w); /* early exit: keep the RX window alive */
                         return;
                     }
                     if (!net_sock_tcp(bs) || net_sock_tcp(bs)->state == NET_TCP_CLOSED)
                     {
                         u_puts("NET: tcp rst\n");
                         net_sock_close(bs);
+                        (void)net_rx_post(w); /* early exit: keep the RX window alive */
                         return;
                     }
                 }
@@ -1208,8 +1358,89 @@ static void net_boot_tcp(struct net_wire *w, uint8_t *tmp, unsigned long tcap, u
         if (u_rdtime() - t0 > (uint64_t)NET_IRQ_TIMEOUT_TICKS)
             break;
     }
-    u_puts("NET: tcp timeout\n");
+    /* Silent on timeout: QEMU's user-net backend does not answer a SYN to the
+     * host loopback here, so a boot-time "timeout" line would be a permanent
+     * false negative that looks like a defect. A real answer (open/rst) still
+     * prints; the TCP state machine and its seams are pinned by test_tcp and
+     * the S_CONNECT/S_SEND RPC stays available to clients. */
     net_sock_close(bs);
+}
+
+/* One client-driven active open (S_CONNECT): resolve the next hop, send the
+ * SYN through the socket's own bind, then pump the RX ring until the handshake
+ * lands or the ~2 s deadline expires. Returns 0 when ESTABLISHED (the TCB is
+ * left open for S_SEND/S_RECV), -1 no next hop, -2 build/TX failure, -3
+ * timeout, -4 refused (RST). Every exit re-posts the RX chain: an early return
+ * without it deafens the NIC (the bug net_ping_once documents). */
+static int net_tcp_connect_once(struct net_wire *w, int sid, uint8_t *tmp, unsigned long tcap, uint16_t *rx_seen,
+                               uint32_t dst_ip, uint16_t dport)
+{
+    uint8_t dmac[6];
+    struct net_tcp_conn *c;
+    unsigned long flen = 0;
+    uint64_t t0;
+    int p;
+    if (!w || !tmp || tcap < (unsigned long)NET_PKT_MAX || !rx_seen)
+        return -2; /* defensive: no caller state, no frame */
+    c = net_sock_tcp(sid);
+    if (!c)
+        return -2;
+    if (net_arp_lookup(dst_ip, dmac) != 0 && net_arp_lookup(NET_IP_GW, dmac) != 0)
+        return -1; /* no next hop: nothing is sent */
+    if (net_sock_tcp_syn(sid, dmac, dst_ip, dport, (uint32_t)u_rdtime(), tmp, &flen) != 0)
+        return -2;
+    if (net_tx_frame(w, tmp, flen) != 0)
+        return -2;
+    t0 = u_rdtime();
+    for (p = 0; p < NET_POLL_BOUND; p++)
+    { /* bound: NET_POLL_BOUND */
+        if (w->rxu->idx != *rx_seen)
+        {
+            unsigned long wlen = (unsigned long)w->rxu->ring[*rx_seen % w->rx_qnum].len;
+            uint32_t isr;
+            net_fence();
+            (*rx_seen)++;
+            isr = net_r(w->regs, NET_R_ISTATUS);
+            if (isr)
+                net_w(w->regs, NET_R_IACK, isr);
+            net_fence();
+            if (wlen >= (unsigned long)NET_VIRTIO_HDR + 14u &&
+                wlen <= (unsigned long)NET_VIRTIO_HDR + (unsigned long)NET_PKT_MAX)
+            {
+                unsigned long pktlen = wlen - (unsigned long)NET_VIRTIO_HDR;
+                unsigned long i;
+                int cls;
+                for (i = 0; i < pktlen; i++) /* bound: 1514 */
+                    tmp[i] = w->rxf[NET_RX_PAY_OFF + i];
+                cls = net_stack_rx(tmp, pktlen);
+                if (cls == NET_CLASS_TCP)
+                {
+                    unsigned long replen = 0;
+                    /* The handshake is ours to finish: the SYN-ACK parks the
+                     * third-leg ACK in the TX frame (rc 1), which must hit the
+                     * wire before the TCB is usable for data. */
+                    if (net_sock_tcp_input_at(sid, tmp, pktlen, w->txf + NET_TX_PAY_OFF, &replen, u_rdtime()) == 1 &&
+                        replen != 0)
+                        (void)net_tx_frame(w, w->txf + NET_TX_PAY_OFF, replen);
+                    if (c->state == NET_TCP_ESTABLISHED)
+                    {
+                        (void)net_rx_post(w);
+                        return 0;
+                    }
+                    if (c->state == NET_TCP_CLOSED)
+                    {
+                        (void)net_rx_post(w);
+                        return -4; /* RST: the peer refused the port */
+                    }
+                }
+            }
+            (void)net_rx_post(w);
+        }
+        u_yield();
+        if (u_rdtime() - t0 > (uint64_t)NET_IRQ_TIMEOUT_TICKS)
+            break;
+    }
+    return -3;
 }
 
 /* Phase-2 bring-up: probe, negotiate, DMA, link, RX post, one gratuitous
@@ -1378,6 +1609,16 @@ void net_main(void)
     uint64_t pend_t0; /* ... armed at S_SEND accept; ~2s expiry, same timebase */
     long reply_slot;  /* PT_ALLOC'd S_DATA reply frame (-1 when none) */
 
+    /* The scratch vpn must sit above the linked image: MAPping a granted frame
+     * over .text would replace live code with attacker-supplied bytes. The
+     * linker provides _v2_end, so a grown image fails closed here instead of
+     * silently corrupting the mapping. */
+    if ((unsigned long)_v2_end > NET_TX_VA)
+    {
+        u_puts("NET: image overflow\n");
+        u_park();
+    }
+
     u_puts("NET: up\n");
     /* Boot-once stack init: reseeds the ARP table (gateway) and flushes
      * the datagram queue. Called exactly once, never per-frame. */
@@ -1395,6 +1636,7 @@ void net_main(void)
      * below (DNS server, ping target, echo self-check all read the
      * live globals). Fallback keeps the hardcoded SLIRP values. */
     net_boot_dhcp(&wire, rxcopy, sizeof(rxcopy), &rx_seen, &rx_ok_done);
+    net_boot_resolve_gw(&wire, rxcopy, sizeof(rxcopy), &rx_seen, &rx_ok_done);
     net_boot_dns(&wire, rxcopy, sizeof(rxcopy), &rx_seen, &rx_ok_done);
     net_boot_ping(&wire, rxcopy, sizeof(rxcopy), &rx_seen, &rx_ok_done);
     net_boot_tcp(&wire, rxcopy, sizeof(rxcopy), &rx_seen, &rx_ok_done);
@@ -1510,13 +1752,13 @@ void net_main(void)
                         pkt = (const uint8_t *)NET_SCRATCH_VA;
                         if (qube_fnv1a(pkt, len) != h)
                         {
-                            u_invoke(V2_INV_UNMAP, (long)NET_SCRATCH_MAP_VPN, 0, 0);
+                            net_in_slot_done();
                             /* corrupt/raced bytes: UNMAP + silent drop */
                         }
                         else
                         {
                             u_puts("NET: fwd ok\n");
-                            u_invoke(V2_INV_UNMAP, (long)NET_SCRATCH_MAP_VPN, 0, 0);
+                            net_in_slot_done();
                             done[0] = (uint64_t)T_DONE;
                             done[1] = (uint64_t)slot;
                             done[2] = 0;
@@ -1573,7 +1815,7 @@ void net_main(void)
                     pay = (const uint8_t *)NET_SCRATCH_VA;
                     if (qube_fnv1a(pay, len) != h)
                     {
-                        u_invoke(V2_INV_UNMAP, (long)NET_SCRATCH_MAP_VPN, 0, 0);
+                        net_in_slot_done();
                         net_rpc_reply(snd, (uint64_t)S_ERR, 0);
                     }
                     else if (net_socks[sid].kind == (uint8_t)NET_SOCK_TCP)
@@ -1587,7 +1829,7 @@ void net_main(void)
                         const uint8_t *txp;
                         unsigned long k;
                         rc = net_sock_send(sid, pay, len);
-                        u_invoke(V2_INV_UNMAP, (long)NET_SCRATCH_MAP_VPN, 0, 0);
+                        net_in_slot_done();
                         if (rc < 0)
                         {
                             net_rpc_reply(snd, (uint64_t)S_ERR, 0);
@@ -1621,7 +1863,7 @@ void net_main(void)
                     {
                         sport = net_socks[sid].port;
                         rc = net_stack_udp_send(dip, dport, sport, pay, len, wire.txf + NET_TX_PAY_OFF, &flen);
-                        u_invoke(V2_INV_UNMAP, (long)NET_SCRATCH_MAP_VPN, 0, 0);
+                        net_in_slot_done();
                         if (rc != 0)
                         {
                             /* ARP miss (-1) or oversize (-2, unreachable
@@ -1639,6 +1881,78 @@ void net_main(void)
                             net_rpc_reply(snd, (uint64_t)S_OK, 0);
                         }
                     }
+                }
+            }
+            else if (n >= 4 && (unsigned long)buf[0] == (unsigned long)S_STATUS)
+            {
+                /* S_STATUS: read-only address report for a user-facing client.
+                 * No frames, no state change, so any same-qube caller may ask;
+                 * S_ERR means the address state was never initialised (the
+                 * link never came up and the boot probe parked). */
+                if (NET_IP_SELF == 0u)
+                    net_rpc_reply(snd, (uint64_t)S_ERR, 0);
+                else
+                {
+                    uint64_t st[4];
+                    st[0] = (uint64_t)S_OK;
+                    st[1] = (uint64_t)NET_IP_SELF;
+                    st[2] = (uint64_t)NET_IP_GW;
+                    st[3] = (uint64_t)NET_IP_DNS;
+                    u_send(snd, st, 4);
+                }
+            }
+            else if (n >= 4 && (unsigned long)buf[0] == (unsigned long)S_PING)
+            {
+                /* S_PING [S_PING, ip, seq, 0]: one echo round-trip executed
+                 * here, because a client compartment has no NIC access. The
+                 * handler blocks for at most the shared ~2 s deadline while it
+                 * pumps its own RX ring (other queued traffic waits; the
+                 * server stays single-threaded by design). One reply per
+                 * honored call: S_OK + rtt in milliseconds, or S_ERR + a
+                 * distinct code (1 no route, 2 build/tx, 3 timeout) so the
+                 * client can print a real reason instead of guessing. */
+                uint64_t ipw = buf[1];
+                uint64_t seqw = buf[2];
+                unsigned long ms = 0;
+                int prc;
+                if ((ipw >> 32) != 0 || (uint32_t)ipw == 0 || (seqw >> 16) != 0)
+                {
+                    net_rpc_reply(snd, (uint64_t)S_ERR, 2);
+                }
+                else
+                {
+                    prc = net_ping_once(&wire, rxcopy, sizeof(rxcopy), &rx_seen, &rx_ok_done, (uint32_t)ipw,
+                                        (uint16_t)seqw, &ms);
+                    if (prc == 0)
+                        net_rpc_reply(snd, (uint64_t)S_OK, (uint64_t)ms);
+                    else
+                        net_rpc_reply(snd, (uint64_t)S_ERR, (uint64_t)(0 - prc));
+                }
+            }
+            else if (n >= 4 && (unsigned long)buf[0] == (unsigned long)S_CONNECT)
+            {
+                /* S_CONNECT [S_CONNECT, sock, ip, port]: the active open.
+                 * Ownership + shape are checked before anything touches the
+                 * wire; the handshake itself runs in the server (only the NIC
+                 * owner can pump the ring), and S_OK means ESTABLISHED, so the
+                 * client's next S_SEND has a live TCB. A refused port leaves
+                 * the TCB CLOSED and the client closes the socket. */
+                long sid = (long)buf[1];
+                uint64_t ipw = buf[2];
+                uint64_t ptw = buf[3];
+                if (!net_sock_owned(sid, snd) || (ipw >> 32) != 0 || (uint32_t)ipw == 0 || (ptw >> 16) != 0 ||
+                    (uint16_t)ptw == 0 || net_socks[(int)sid].kind != (uint8_t)NET_SOCK_TCP)
+                {
+                    net_rpc_reply(snd, (uint64_t)S_ERR, 0);
+                }
+                else
+                {
+                    int crc = net_tcp_connect_once(&wire, (int)sid, rxcopy, sizeof(rxcopy), &rx_seen,
+                                                   (uint32_t)ipw, (uint16_t)ptw);
+                    if (crc == 0)
+                        net_rpc_reply(snd, (uint64_t)S_OK, 0);
+                    else
+                        net_rpc_reply(snd, (uint64_t)S_ERR, (uint64_t)(0 - crc));
                 }
             }
             else if (n >= 4 && (unsigned long)buf[0] == (unsigned long)S_OPEN)
@@ -2389,7 +2703,8 @@ void net_main(void)
                 /* All other classes: classify-and-drop preserved (no marker). */
             }
             /* Repost the RX chain for the next frame (one chain in flight). */
-            (void)net_rx_post(&wire);
+            if (!net_rx_post(&wire))
+                u_puts("NET: rx post fail\n");
         }
 
         /* Waiter expiry sweep, every pass (design Sec 4): each armed

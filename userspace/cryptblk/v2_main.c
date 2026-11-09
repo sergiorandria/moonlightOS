@@ -26,23 +26,28 @@
  * Boot demo (self-contained, single-flight, net-phase2 precedent): the
  * ELF brings up its OWN driver + disk, requests the vault RANDOM service
  * (RANDOM_REQ on EP8; four seed words back from vault qube6 on EP9 —
- * rendezvous queues + blocks until the vault serves), derives the KEK,
- * and prints the CRYPT: markers. The vault-mediated T_KEY release path
+ * rendezvous queues + blocks until the vault serves), derives the KEK
+ * from the reboot-stable volume password (see crypt_boot_pass), and
+ * prints the CRYPT: markers. The vault-mediated T_KEY release path
  * below (key_consume) is the production shape — same grant slot, same ack
  * tag, same canary check — reached via AdminVM-attended flows, not at boot.
  * Single-flight is structural: one request in flight (driver), one RECV
  * per service-loop iteration, no state held across iterations except the
  * VMK + mounted superblock.
  *
- * Seed honesty (R3.1): the boot demo derives its KEK from 32 fresh
- * vault-DRBG bytes (four reply words) via pbkdf2_hmac_sha256 with the
- * per-volume header salt at KDF_ITERS_DEFAULT iterations (600K, OWASP
- * 2023; no compiled-in passphrase). The vault reseeds from virtio-rng
- * before generating the words, so the seed — and the KEK — differs
- * boot-to-boot; a reply shorter than four words is rejected fail-closed.
- * Secrecy rests on the vault seed never leaving the two services, not on
- * the public request nonce. Format folds rdtime into the production DRBG
- * (fresh salt/VMK per format).
+ * Persistence / seed honesty (R3.1): the volume is wrapped under a
+ * reboot-stable development passphrase (PBKDF2 over the per-volume header
+ * salt at KDF_ITERS_DEFAULT, 600K, OWASP 2023) precisely so a volume
+ * written by one boot can be unwrapped by the next — a per-boot KEK made
+ * every boot reformat the disk, so nothing could ever persist. The vault
+ * seed (32 fresh DRBG bytes, four reply words) still reseeds the format
+ * DRBG, so salts and VMKs stay fresh per format; a reply shorter than
+ * four words is rejected fail-closed. DEV TRADE-OFF: a compiled-in
+ * passphrase lets an offline holder of the image mount it; production
+ * swaps in a user-entered unlock or a vault-held long-term KEK without
+ * touching the on-disk format. The vault-mediated T_KEY path (a per-boot
+ * VMK grant) remains the attended shape. Format folds rdtime into the
+ * production DRBG (fresh salt/VMK per format).
  *
  * Sector layout (4K sectors; disk 256M = 65536 sectors of 512B LBA):
  *   0..1 header (HEADER_SECTORS; USED bytes 568 all in sector 0)
@@ -94,10 +99,14 @@
 #define CR_FS_CLOSE 4
 #define CR_FS_STAT 5
 #define CR_FS_BLK0 6
+#define CR_FS_DGET 7  /* a = 8-byte word offset in the persistent disk */
+#define CR_FS_DPUT 8  /* a = word offset, b = data word (buffered) */
+#define CR_FS_DSYNC 9 /* flush the buffered disk sector to the volume */
 
-/* Fixed demo files (superblock entries). */
+/* Fixed files (superblock entries). */
 #define CR_FILE_PROBE 1UL
 #define CR_FILE_BLK0 2UL
+#define CR_FILE_DISK 3UL
 
 #define QREXEC_QUBE 2
 #define VAULT_QUBE 6
@@ -163,7 +172,12 @@
 #define CR_ARENA_LEN 56UL
 #define CR_TAG_BASE 32768UL
 #define CR_SUPER_MAGIC 0x3142535450595243UL /* "CRYPTSB1" LE */
-#define CR_SUPER_NFILES 2UL
+#define CR_SUPER_NFILES 3UL
+
+/* Persistent data region: the shell owns it (owner ANY) and stores its
+ * filesystem image here. 12 sectors = 48 KiB, encrypted like any other
+ * sector (AEAD under the VMK), so the on-disk bytes carry no plaintext. */
+#define CR_DISK_LEN 12UL
 
 /* Production: KEK derives from the vault's fresh four-word RANDOM seed +
  * per-volume salt via pbkdf2_hmac_sha256 (no compiled-in vectors, no fixed
@@ -221,11 +235,25 @@ typedef struct {
     vol_header_t hdr;
     int hdr_valid;
     layout_alloc_t arena;
-    crypt_fent_t files[2];
+    crypt_fent_t files[3];
     unsigned long nfiles;
     crypt_fd_t fds[CR_FDS_MAX];
-    uint8_t io[4096];
+    /* One-sector write-back cache for the persistent region: word-granular
+     * DPUT would otherwise re-read and re-seal a whole 4 KiB sector per
+     * 8-byte word. Flushed on sector change, on any non-D* op, and on
+     * CR_FS_DSYNC. cache_sec 0 with cache_valid 0 means empty. */
+    unsigned long cache_sec;
+    int cache_valid;
+    int cache_dirty;
+    /* The 4 KiB AEAD staging buffer is file-scope (cr_io), not a member:
+     * the struct plus a sector-sized member does not fit the 8 KiB user
+     * stack next to the format/unlock frames. The service is single
+     * threaded, so this buffer has exactly one user at a time. */
+    uint8_t *io;
 } crypt_state_t;
+
+#define CR_IO_SZ 4096UL
+static uint8_t cr_io[CR_IO_SZ];
 
 /* Production seed handoff (R3.1): the 32-byte KDF password is the vault's
  * four-word RANDOM reply, never a compiled-in vector or request constant.
@@ -521,22 +549,22 @@ static long sec_write(crypt_state_t *st, unsigned long s, const uint8_t *pt)
     sec_nonce(s, nonce);
     sec_ad(s, ad);
     if (aead_seal(st->vmk, nonce, ad, sizeof(ad), st->io, 4096, st->io, tag) != 0) {
-        crypt_wipe(st->io, sizeof(st->io));
+        crypt_wipe(st->io, CR_IO_SZ);
         crypt_wipe(tag, sizeof(tag));
         return -1;
     }
     if (blk4k_write(st, s, st->io) != 0) {
-        crypt_wipe(st->io, sizeof(st->io));
+        crypt_wipe(st->io, CR_IO_SZ);
         crypt_wipe(tag, sizeof(tag));
         return -1;
     }
     if (sec_tag_loc(st, s, &ts, &slot) != 0) {
-        crypt_wipe(st->io, sizeof(st->io));
+        crypt_wipe(st->io, CR_IO_SZ);
         crypt_wipe(tag, sizeof(tag));
         return -1;
     }
     if (blk4k_read(st, ts, st->io) != 0) {
-        crypt_wipe(st->io, sizeof(st->io));
+        crypt_wipe(st->io, CR_IO_SZ);
         crypt_wipe(tag, sizeof(tag));
         return -1;
     }
@@ -544,10 +572,10 @@ static long sec_write(crypt_state_t *st, unsigned long s, const uint8_t *pt)
         st->io[slot * 16UL + i] = tag[i];
     crypt_wipe(tag, sizeof(tag));
     if (blk4k_write(st, ts, st->io) != 0) {
-        crypt_wipe(st->io, sizeof(st->io));
+        crypt_wipe(st->io, CR_IO_SZ);
         return -1;
     }
-    crypt_wipe(st->io, sizeof(st->io));
+    crypt_wipe(st->io, CR_IO_SZ);
     return 0;
 }
 
@@ -592,7 +620,7 @@ static long sec_read(crypt_state_t *st, unsigned long s, uint8_t *out)
      * (in-place sector use); wiping unconditionally would destroy the
      * just-delivered plaintext. */
     if (out != st->io)
-        crypt_wipe(st->io, sizeof(st->io));
+        crypt_wipe(st->io, CR_IO_SZ);
     return 0;
 }
 
@@ -654,6 +682,29 @@ static void blk_bringup(crypt_state_t *st)
 
 /* ---- Vault-seeded unlock + format (see file header). ---- */
 
+/* Long-term volume password: the KEK that must SURVIVE REBOOTS. The vault
+ * seed is fresh on every boot (R3.1), so a seed-derived KEK can never
+ * unwrap a volume written by a previous boot — which is why the boot demo
+ * used to reformat on every start and no disk could persist. The volume
+ * slot is therefore wrapped under this fixed development passphrase
+ * (PBKDF2, per-volume salt and per-slot iters in the header). The vault
+ * seed still seeds the DRBG so format-time material stays fresh.
+ *
+ * SECURITY NOTE: a compiled-in passphrase means an attacker holding the
+ * disk image can mount it offline. That is the documented dev trade-off
+ * for persistence; production replaces this with a user-entered unlock
+ * (or a vault-held long-term KEK) without changing the on-disk format. */
+#define CRYPT_BOOT_PASS "moonlightOS-dev-volume-key"
+
+static void crypt_boot_pass(uint8_t pw[32])
+{
+    static const char k[] = CRYPT_BOOT_PASS;
+    unsigned long i;
+    unsigned long n = sizeof(k) - 1UL;
+    for (i = 0; i < 32UL; i++) /* bound: 32 (KEK password bytes) */
+        pw[i] = (uint8_t)k[i % n];
+}
+
 static uint8_t probe_byte(unsigned long o)
 {
     return (uint8_t)(0xA5u ^ (o & 0xFFu) ^ ((o >> 8) & 0xFFu));
@@ -664,11 +715,11 @@ static uint8_t canary_byte(unsigned long o)
     return (uint8_t)(0xC0u ^ (o & 0xFFu) ^ ((o >> 8) & 0xFFu));
 }
 
-/* Derive the KEK: PBKDF2(vault seed, header salt, slot-0 iters). The
- * slot work factor is authoritative (format and unlock agree through
- * it). The caller owns the seed (fetched once per boot in
- * cryptblk_main, wiped after the unlock leg); this path never wipes
- * it, but wipes the derived KEK on KDF failure. */
+/* Derive the KEK: PBKDF2(volume password, header salt, slot-0 iters).
+ * The slot work factor is authoritative (format and unlock agree through
+ * it). The password is the boot passphrase above, not the per-boot vault
+ * seed, so the volume stays unlockable across reboots. Wipes the derived
+ * KEK on KDF failure. */
 static int crypt_kek(const vol_header_t *h, const uint8_t *seed,
                      uint8_t kek[32])
 {
@@ -684,10 +735,26 @@ static int crypt_kek(const vol_header_t *h, const uint8_t *seed,
     return 0;
 }
 
+/* KEK under the reboot-stable volume password (see crypt_boot_pass).
+ * Both format and unlock go through this, so the wrap password and the
+ * unwrap password can never diverge. */
+static int crypt_kek_volume(const vol_header_t *h, uint8_t kek[32])
+{
+    uint8_t pw[32];
+    int r;
+    if (!h || !kek)
+        return -1;
+    crypt_boot_pass(pw);
+    r = crypt_kek(h, pw, kek);
+    crypt_wipe(pw, sizeof(pw));
+    return r;
+}
+
 /* Superblock entry stride/codec (entry = dirent[32] || owner u32 ||
  * start u64 || len u64, stride 64). */
 #define CR_SB_ENT0 12UL
 #define CR_SB_ENT1 76UL
+#define CR_SB_ENT2 140UL
 
 static int super_entry_build(uint8_t *b, unsigned long at, const uint8_t *nm,
                              unsigned long nmlen, uint32_t ino, uint32_t owner,
@@ -751,8 +818,10 @@ static int crypt_format(crypt_state_t *st, const uint8_t *seed)
     vol_header_t *h;
     unsigned long i;
     unsigned long start = 0;
+    unsigned long dstart = 0;
     uint8_t nm_probe[5];
     uint8_t nm_blk0[4];
+    uint8_t nm_disk[4];
     if (!st)
         return -1;
     if (!seed)
@@ -792,7 +861,7 @@ static int crypt_format(crypt_state_t *st, const uint8_t *seed)
         crypt_wipe(salt8, sizeof(salt8));
         return -1;
     }
-    if (crypt_kek(h, seed, kek) != 0) {
+    if (crypt_kek_volume(h, kek) != 0) {
         crypt_wipe(st->vmk, sizeof(st->vmk));
         return -1;
     }
@@ -814,7 +883,7 @@ static int crypt_format(crypt_state_t *st, const uint8_t *seed)
     }
     if (blk4k_write(st, 0, st->io) != 0) {
         crypt_wipe(st->vmk, sizeof(st->vmk));
-        crypt_wipe(st->io, sizeof(st->io));
+        crypt_wipe(st->io, CR_IO_SZ);
         return -1;
     }
     for (i = 0; i < 4096; i++) /* bound: 4096 */
@@ -843,6 +912,29 @@ static int crypt_format(crypt_state_t *st, const uint8_t *seed)
         st->vmk_valid = 0;
         return -1;
     }
+    /* Persistent region: next first-fit run in the arena (deterministic). */
+    if (layout_alloc(&st->arena, CR_DISK_LEN, &dstart) != 0 ||
+        dstart != CR_ARENA_BASE + 1UL) {
+        crypt_wipe(st->vmk, sizeof(st->vmk));
+        st->vmk_valid = 0;
+        return -1;
+    }
+    /* Seal the persistent region: a sector that was never written has no
+     * tag, so its first read would fail AEAD. Zero + seal every sector now
+     * and the region is readable (and blank) from the first boot on. st->io
+     * is all zeros here, and it is rebuilt below for the superblock. */
+    for (i = 0; i < 4096; i++) /* bound: 4096 */
+        st->io[i] = 0;
+    {
+        unsigned long s;
+        for (s = 0; s < CR_DISK_LEN; s++) { /* bound: CR_DISK_LEN */
+            if (sec_write(st, dstart + s, st->io) != 0) {
+                crypt_wipe(st->vmk, sizeof(st->vmk));
+                st->vmk_valid = 0;
+                return -1;
+            }
+        }
+    }
     for (i = 0; i < 4096; i++) /* bound: 4096 */
         st->io[i] = 0;
     blk_st64le(st->io, CR_SUPER_MAGIC);
@@ -850,10 +942,14 @@ static int crypt_format(crypt_state_t *st, const uint8_t *seed)
     nm_probe[0] = 112; nm_probe[1] = 114; nm_probe[2] = 111; /* "probe" */
     nm_probe[3] = 98; nm_probe[4] = 101;
     nm_blk0[0] = 98; nm_blk0[1] = 108; nm_blk0[2] = 107; nm_blk0[3] = 48; /* "blk0" */
+    nm_disk[0] = 100; nm_disk[1] = 105; nm_disk[2] = 115; nm_disk[3] = 107; /* "disk" */
     if (super_entry_build(st->io, CR_SB_ENT0, nm_probe, 5, 1,
                           CRYPT_QUBE, (uint64_t)start, 1) != 0 ||
         super_entry_build(st->io, CR_SB_ENT1, nm_blk0, 4, 2,
-                          CR_OWNER_ANY, 0, 0) != 0) {
+                          CR_OWNER_ANY, 0, 0) != 0 ||
+        super_entry_build(st->io, CR_SB_ENT2, nm_disk, 4, 3,
+                          CR_OWNER_ANY, (uint64_t)dstart,
+                          (uint64_t)CR_DISK_LEN) != 0) {
         crypt_wipe(st->vmk, sizeof(st->vmk));
         st->vmk_valid = 0;
         return -1;
@@ -866,14 +962,15 @@ static int crypt_format(crypt_state_t *st, const uint8_t *seed)
     /* Back to locked: the unlock step re-derives through the real
      * KDF+unwrap+canary path on both boot paths. */
     crypt_wipe(st->vmk, sizeof(st->vmk));
-    crypt_wipe(st->io, sizeof(st->io));
+    crypt_wipe(st->io, CR_IO_SZ);
     st->vmk_valid = 0;
     return 0;
 }
 
-/* Unlock: KEK -> unwrap slot 0 (label-pinned to this qube) -> VMK ->
- * canary-verify. Must start locked. The seed is caller-owned (fetched
- * once per boot, wiped after this leg). Returns 0 ok, -1 fail-closed. */
+/* Unlock: volume-password KEK -> unwrap slot 0 (label-pinned to this
+ * qube) -> VMK -> canary-verify. Must start locked. `seed` is only the
+ * caller's wipe-ownership token here (the KEK no longer derives from it).
+ * Returns 0 ok, -1 fail-closed. */
 static int crypt_unlock(crypt_state_t *st, const uint8_t *seed)
 {
     uint8_t kek[32];
@@ -882,7 +979,7 @@ static int crypt_unlock(crypt_state_t *st, const uint8_t *seed)
         return -1;
     if (st->hdr.slots[0].label != (uint32_t)CRYPT_QUBE)
         return -1; /* volume slot is released to the cryptblk label only */
-    if (crypt_kek(&st->hdr, seed, kek) != 0)
+    if (crypt_kek_volume(&st->hdr, kek) != 0)
         return -1;
     if (slot_unwrap(kek, &st->hdr.slots[0], st->vmk) != 0) {
         crypt_wipe(kek, sizeof(kek));
@@ -900,12 +997,12 @@ static int crypt_unlock(crypt_state_t *st, const uint8_t *seed)
     for (i = 0; i < 4096; i++) { /* bound: 4096 */
         if (st->io[i] != canary_byte(i)) {
             crypt_wipe(st->vmk, sizeof(st->vmk));
-            crypt_wipe(st->io, sizeof(st->io));
+            crypt_wipe(st->io, CR_IO_SZ);
             st->vmk_valid = 0;
             return -1;
         }
     }
-    crypt_wipe(st->io, sizeof(st->io));
+    crypt_wipe(st->io, CR_IO_SZ);
     return 0;
 }
 
@@ -929,20 +1026,31 @@ static int super_load(crypt_state_t *st)
     if (super_entry_parse(st->io, CR_SB_ENT1, 2, (uint32_t)CR_OWNER_ANY,
                           &st->files[1]) != 0)
         return -1;
+    if (super_entry_parse(st->io, CR_SB_ENT2, 3, (uint32_t)CR_OWNER_ANY,
+                          &st->files[2]) != 0)
+        return -1;
     if (st->files[0].len != 1 ||
         st->files[0].start < CR_ARENA_BASE ||
         st->files[0].start >= CR_ARENA_BASE + CR_ARENA_LEN)
         return -1;
     if (st->files[1].len != 0 || st->files[1].start != 0)
         return -1;
-    st->nfiles = 2;
+    if (st->files[2].len != CR_DISK_LEN ||
+        st->files[2].start < CR_ARENA_BASE ||
+        st->files[2].start + CR_DISK_LEN > CR_ARENA_BASE + CR_ARENA_LEN)
+        return -1;
+    st->nfiles = 3;
     if (layout_alloc_init(&st->arena, CR_ARENA_BASE, CR_ARENA_LEN) != 0)
         return -1;
     if (layout_alloc(&st->arena, (unsigned long)st->files[0].len, &start) != 0)
         return -1;
     if (start != (unsigned long)st->files[0].start)
         return -1; /* first-fit must reproduce the recorded extent */
-    crypt_wipe(st->io, sizeof(st->io));
+    if (layout_alloc(&st->arena, CR_DISK_LEN, &start) != 0)
+        return -1;
+    if (start != (unsigned long)st->files[2].start)
+        return -1; /* persistent region extent must reproduce too */
+    crypt_wipe(st->io, CR_IO_SZ);
     return 0;
 }
 
@@ -963,6 +1071,8 @@ static int fd_lookup(crypt_state_t *st, unsigned long fd, unsigned long sender)
         return 0;
     if (ino == CR_FILE_BLK0)
         return 1;
+    if (ino == CR_FILE_DISK)
+        return 2;
     return -1;
 }
 
@@ -975,10 +1085,11 @@ static long fs_open(crypt_state_t *st, unsigned long file_id,
         return -1;
     if (!st->vmk_valid)
         return CR_LOCKED; /* no VMK: every FS op fails closed */
-    if (st->nfiles != 2)
+    if (st->nfiles != 3)
         return -1; /* not mounted */
     idx = (file_id == CR_FILE_PROBE) ? 0 :
-          (file_id == CR_FILE_BLK0) ? 1 : -1;
+          (file_id == CR_FILE_BLK0) ? 1 :
+          (file_id == CR_FILE_DISK) ? 2 : -1;
     if (idx < 0)
         return CR_NOTFOUND;
     /* Owner-label check BEFORE any I/O: non-owner => NOTFOUND, and the
@@ -1041,6 +1152,92 @@ static long fs_close(crypt_state_t *st, unsigned long fd, unsigned long sender)
     return 0;
 }
 
+/* ---- Persistent region (CR_FILE_DISK): word-granular, one-sector cache.
+ *
+ * The shell persists its filesystem image here. Words are 8 bytes (the IPC
+ * argument width), so a 4 KiB sector holds 512 of them; without the cache
+ * every word would cost a decrypt + re-seal of the whole sector. The cache
+ * is flushed on sector change, on any op that reuses st->io, and on an
+ * explicit DSYNC, so a run of ascending writes touches each sector once. */
+
+static long disk_flush(crypt_state_t *st)
+{
+    if (!st)
+        return -1;
+    if (!st->cache_dirty)
+        return 0;
+    if (!st->vmk_valid || !st->cache_valid)
+        return CR_LOCKED;
+    if (sec_write(st, st->cache_sec, st->io) != 0)
+        return -1;
+    st->cache_dirty = 0;
+    return 0;
+}
+
+static void disk_drop(crypt_state_t *st)
+{
+    if (!st)
+        return;
+    st->cache_valid = 0;
+    st->cache_dirty = 0;
+    st->cache_sec = 0;
+}
+
+/* Bring the sector holding word `wo` of the persistent region into st->io. */
+static long disk_load(crypt_state_t *st, unsigned long wo)
+{
+    unsigned long s;
+    if (!st || !st->vmk_valid || st->nfiles != 3)
+        return CR_LOCKED;
+    if (wo >= CR_DISK_LEN * 512UL)
+        return CR_NOTFOUND;
+    s = (unsigned long)st->files[2].start + wo / 512UL;
+    if (st->cache_valid && st->cache_sec == s)
+        return 0;
+    if (disk_flush(st) != 0) {
+        disk_drop(st);
+        return -1;
+    }
+    if (sec_read(st, s, st->io) != 0) {
+        disk_drop(st);
+        return -1;
+    }
+    st->cache_sec = s;
+    st->cache_valid = 1;
+    st->cache_dirty = 0;
+    return 0;
+}
+
+static long disk_get(crypt_state_t *st, unsigned long wo, uint64_t *out)
+{
+    unsigned long k, base;
+    uint64_t w = 0;
+    long r;
+    if (!out)
+        return -1;
+    r = disk_load(st, wo);
+    if (r != 0)
+        return r;
+    base = (wo % 512UL) * 8UL;
+    for (k = 0; k < 8UL; k++) /* bound: 8 */
+        w |= (uint64_t)st->io[base + k] << (8u * k);
+    *out = w;
+    return 0;
+}
+
+static long disk_put(crypt_state_t *st, unsigned long wo, uint64_t v)
+{
+    unsigned long k, base;
+    long r = disk_load(st, wo);
+    if (r != 0)
+        return r;
+    base = (wo % 512UL) * 8UL;
+    for (k = 0; k < 8UL; k++) /* bound: 8 */
+        st->io[base + k] = (uint8_t)(v >> (8u * k));
+    st->cache_dirty = 1;
+    return 0;
+}
+
 /* T_KEY consumer: MAP the granted frame at CRYPT_KEY_SLOT, READ the 4 VMK
  * words, canary-verify the key, ack, UNMAP. The vault owns the frame
  * lifecycle (it wipes + REVOKEs after our ack): revoking here would drop
@@ -1077,12 +1274,12 @@ static long key_consume(crypt_state_t *st, unsigned long slot)
     for (i = 0; i < 4096; i++) { /* bound: 4096 */
         if (st->io[i] != canary_byte(i)) {
             crypt_wipe(st->vmk, sizeof(st->vmk));
-            crypt_wipe(st->io, sizeof(st->io));
+            crypt_wipe(st->io, CR_IO_SZ);
             st->vmk_valid = 0;
             return -1;
         }
     }
-    crypt_wipe(st->io, sizeof(st->io));
+    crypt_wipe(st->io, CR_IO_SZ);
     {
         uint64_t ack[4];
         ack[0] = (uint64_t)T_KEY_ACK;
@@ -1149,11 +1346,15 @@ void cryptblk_main(void)
     crypt_wipe(&st.hdr, sizeof(st.hdr));
     st.hdr_valid = 0;
     st.nfiles = 0;
-    for (f = 0; f < 2UL; f++) { /* bound: 2 (file entries) */
+    for (f = 0; f < 3UL; f++) { /* bound: 3 (file entries) */
         st.files[f].owner = 0;
         st.files[f].start = 0;
         st.files[f].len = 0;
     }
+    st.cache_sec = 0;
+    st.cache_valid = 0;
+    st.cache_dirty = 0;
+    st.io = cr_io;
     for (f = 0; f < CR_FDS_MAX; f++) { /* bound: CR_FDS_MAX */
         st.fds[f].valid = 0;
         st.fds[f].ino = 0;
@@ -1184,7 +1385,7 @@ void cryptblk_main(void)
         layout_parse(st.io, (unsigned long)LAYOUT_HEADER_USED,
                      &st.hdr) == 0) {
         st.hdr_valid = 1;
-        crypt_wipe(st.io, sizeof(st.io));
+        crypt_wipe(st.io, CR_IO_SZ);
         reused = 1;
         u_puts("CRYPT: volume ok\n");
     } else {
@@ -1197,7 +1398,7 @@ void cryptblk_main(void)
             goto demo_fail;
         }
         st.hdr_valid = 1;
-        crypt_wipe(st.io, sizeof(st.io));
+        crypt_wipe(st.io, CR_IO_SZ);
         u_puts("CRYPT: formatted\n");
     }
 
@@ -1209,16 +1410,14 @@ void cryptblk_main(void)
     }
     u_puts("CRYPT: locked\n");
 
-    /* Unlock leg: vault-seed KDF -> unwrap slot 0 -> canary check.
+    /* Unlock leg: volume-password KDF -> unwrap slot 0 -> canary check.
      *
-     * The boot demo's KEK is per-boot by design (R3.1: the vault reseeds
-     * from virtio-rng every boot), so a volume left by a PREVIOUS boot can
-     * never be unwrapped with this boot's seed. Rather than parking (which
-     * looks like a panic and fails the smoke gate), re-provision the scratch
-     * demo volume under this boot's seed. Production persistence needs a
-     * vault-held long-term KEK, which this boot demo deliberately does not
-     * have. A freshly formatted volume must still unlock: a failure there is
-     * a real defect and parks fail-closed. */
+     * The KEK derives from the reboot-stable volume passphrase (see
+     * crypt_boot_pass), so a volume left by a PREVIOUS boot unlocks here:
+     * that is what makes the disk persistent. The "reseed" branch below is
+     * now a one-time migration for volumes written by the old per-boot
+     * seed scheme (unlock fails once, the volume is re-provisioned, and
+     * every later boot finds "volume ok" + "unlock ok" with no reformat). */
     r = crypt_unlock(&st, seed);
     if (r != 0 && reused) {
         u_puts("CRYPT: reseed\n");
@@ -1229,20 +1428,38 @@ void cryptblk_main(void)
             goto demo_fail;
         }
         st.hdr_valid = 1;
-        crypt_wipe(st.io, sizeof(st.io));
+        crypt_wipe(st.io, CR_IO_SZ);
         u_puts("CRYPT: formatted\n");
         r = crypt_unlock(&st, seed);
     }
-    crypt_wipe(seed, sizeof(seed));
     if (r != 0) {
+        crypt_wipe(seed, sizeof(seed));
         goto demo_fail;
     }
     u_puts("CRYPT: unlock ok\n");
 
-    /* Mount: superblock parse + first-fit arena rebuild. */
+    /* Mount: superblock parse + first-fit arena rebuild. A volume written
+     * by the older two-entry layout unlocks with the same password but has
+     * no persistent region, so it is rewritten in the current layout once.
+     * (Those volumes were re-formatted on every boot, so they hold no data
+     * that this rewrite could lose.) */
     if (super_load(&st) != 0) {
-        goto demo_fail;
+        u_puts("CRYPT: relayout\n");
+        if (crypt_format(&st, seed) != 0 ||
+            blk4k_read(&st, 0, st.io) != 0 ||
+            layout_parse(st.io, (unsigned long)LAYOUT_HEADER_USED,
+                         &st.hdr) != 0) {
+            crypt_wipe(seed, sizeof(seed));
+            goto demo_fail;
+        }
+        st.hdr_valid = 1;
+        crypt_wipe(st.io, CR_IO_SZ);
+        if (crypt_unlock(&st, seed) != 0 || super_load(&st) != 0) {
+            crypt_wipe(seed, sizeof(seed));
+            goto demo_fail;
+        }
     }
+    crypt_wipe(seed, sizeof(seed));
     pstart = (unsigned long)st.files[0].start;
 
     /* RW leg: write + readback of the probe file, plus the ciphertext
@@ -1280,7 +1497,7 @@ void cryptblk_main(void)
             break;
         }
     }
-    crypt_wipe(st.io, sizeof(st.io));
+    crypt_wipe(st.io, CR_IO_SZ);
     if (!diff) {
         goto demo_fail;
     }
@@ -1318,7 +1535,7 @@ void cryptblk_main(void)
     if (sec_write(&st, CR_SCRATCH_SEC, st.io) != 0) {
         goto demo_fail;
     }
-    crypt_wipe(st.io, sizeof(st.io));
+    crypt_wipe(st.io, CR_IO_SZ);
     u_puts("CRYPT: wrong-key denied\n");
 
     /* Leak leg: a stamped non-owner open gets NOTFOUND with no disk I/O
@@ -1343,7 +1560,7 @@ void cryptblk_main(void)
             goto demo_fail;
         }
         crypt_wipe(&junk, sizeof(junk));
-        crypt_wipe(st.io, sizeof(st.io));
+        crypt_wipe(st.io, CR_IO_SZ);
     }
     u_puts("CRYPT: no volume\n");
     goto svc_loop;
@@ -1369,6 +1586,19 @@ svc_loop:
             continue;
         }
         tag = (unsigned long)buf[0];
+
+        /* The disk cache owns st->io while it holds a sector. Ops that
+         * reuse st->io (FS, BLK0, format, key consume, liveness) run with
+         * the cache flushed and dropped; the D* ops keep it so a run of
+         * writes pays one decrypt/seal per sector instead of per word. */
+        if (!(tag == (unsigned long)T_CALL && n >= 2 &&
+              ((unsigned long)buf[1] == (unsigned long)CR_FS_DGET ||
+               (unsigned long)buf[1] == (unsigned long)CR_FS_DPUT ||
+               (unsigned long)buf[1] == (unsigned long)CR_FS_DSYNC))) {
+            if (disk_flush(&st) != 0)
+                disk_drop(&st);
+            disk_drop(&st);
+        }
 
         if (tag == (unsigned long)MSG_PING) {
             /* Liveness responder: the shell's boot prober pings tid 9 and
@@ -1415,7 +1645,7 @@ svc_loop:
                 w = 0;
                 for (k = 0; k < 8UL; k++) /* bound: 8 */
                     w |= (uint64_t)st.io[b * 8UL + k] << (8u * k);
-                crypt_wipe(st.io, sizeof(st.io));
+                crypt_wipe(st.io, CR_IO_SZ);
                 {
                     uint64_t rp[2];
                     rp[0] = 0;
@@ -1454,7 +1684,7 @@ svc_loop:
                     u_reply(snd, R_INVALID);
                     continue;
                 }
-                crypt_wipe(st.io, sizeof(st.io));
+                crypt_wipe(st.io, CR_IO_SZ);
                 st.fds[a].off = off + 8UL;
                 u_reply(snd, 0);
                 continue;
@@ -1482,6 +1712,41 @@ svc_loop:
                 }
                 continue;
             }
+            if (op == (unsigned long)CR_FS_DGET) {
+                /* a = 8-byte word offset in the persistent region (<
+                 * CR_DISK_LEN*512): reply is the word. Label-independent
+                 * like the FS ops (the region holds no secrets of ours). */
+                uint64_t w = 0;
+                if (disk_get(&st, a, &w) != 0) {
+                    u_reply(snd, R_INVALID);
+                    continue;
+                }
+                {
+                    uint64_t rp[2];
+                    rp[0] = 0;
+                    rp[1] = w;
+                    u_send(snd, rp, 2);
+                }
+                continue;
+            }
+            if (op == (unsigned long)CR_FS_DPUT) {
+                /* a = word offset, b = data word. Buffered: the sector
+                 * reaches the volume on sector change or CR_FS_DSYNC. */
+                if (disk_put(&st, a, (uint64_t)b) != 0) {
+                    u_reply(snd, R_INVALID);
+                    continue;
+                }
+                u_reply(snd, 0);
+                continue;
+            }
+            if (op == (unsigned long)CR_FS_DSYNC) {
+                if (disk_flush(&st) != 0) {
+                    u_reply(snd, R_INVALID);
+                    continue;
+                }
+                u_reply(snd, 0);
+                continue;
+            }
             if (op == (unsigned long)CR_FS_BLK0) {
                 /* a = 4K sector, b = 8-byte word offset (< 512): raw
                  * ciphertext word, any label, no VMK (the
@@ -1499,7 +1764,7 @@ svc_loop:
                 w = 0;
                 for (k = 0; k < 8UL; k++) /* bound: 8 */
                     w |= (uint64_t)st.io[b * 8UL + k] << (8u * k);
-                crypt_wipe(st.io, sizeof(st.io));
+                crypt_wipe(st.io, CR_IO_SZ);
                 {
                     uint64_t rp[2];
                     rp[0] = 0;
@@ -1526,7 +1791,7 @@ svc_loop:
                 layout_parse(st.io, (unsigned long)LAYOUT_HEADER_USED,
                              &st.hdr) == 0) {
                 st.hdr_valid = 1;
-                crypt_wipe(st.io, sizeof(st.io));
+                crypt_wipe(st.io, CR_IO_SZ);
                 continue;
             }
             {
@@ -1552,7 +1817,7 @@ svc_loop:
              * mounts the volume when not yet mounted. */
             if (key_consume(&st, (unsigned long)buf[1]) != 0)
                 continue;
-            if (st.nfiles != 2 && super_load(&st) != 0) {
+            if (st.nfiles != 3 && super_load(&st) != 0) {
                 crypt_wipe(st.vmk, sizeof(st.vmk));
                 st.vmk_valid = 0;
             }

@@ -8,8 +8,9 @@
  *
  * Contents:
  *  - user_a_main (thread 0): compositor client demo. Sends WM_CREATE,
- *    WM_FILL, WM_TITLE, WM_TEXT and COMPOSE to the display server (tid 10)
- *    and parks after the final reply; the server prints the success marker.
+ *    WM_FILL, WM_TITLE, WM_TEXT and COMPOSE to the display server (tid 10),
+ *    then WM_DESTROY for both windows so the desktop starts clean, and parks
+ *    after the final reply; the server prints the success marker.
  *  - user_b_main (thread 1 fallback): the V2_C ping-pong responder, used only
  *    when shell.elf fails to spawn. The shipped image runs the shell, so no
  *    peer sends it a ping.
@@ -301,6 +302,18 @@ __attribute__((section(".utext"), noinline)) void user_a_main(void)
     /* Compose: proves the windows reached the server and paint in order. */
     m[0] = 9; /* GUI_RPC_COMPOSE */
     gui_call(m, 1);
+    /* Both demo windows are scaffolding, not applications: the fake file
+     * browser and the bar chart exist to drive WM_CREATE/FILL/TEXT/COMPOSE
+     * through the real client path once. Leaving them on screen parks two
+     * dead windows over the console for the rest of the session, so the demo
+     * takes them down again - and the two WM_DESTROY calls prove teardown
+     * the same way the paint calls above proved creation. */
+    m[0] = 8; /* GUI_RPC_WM_DESTROY */
+    m[1] = 0;
+    gui_call(m, 2);
+    m[0] = 8;
+    m[1] = 1;
+    gui_call(m, 2);
     upark();
 }
 
@@ -620,7 +633,11 @@ static uint8_t ustack_cap[4096] __attribute__((section(".ustack"), aligned(4096)
 /* S3 packet-plane stacks: firewall holds a 16-rule table plus its service
  * frame; net's frame is small. Both 4KB (mirror ustack_adminvm). */
 static uint8_t ustack_fw[4096] __attribute__((section(".ustack"), aligned(4096)));
-static uint8_t ustack_net[4096] __attribute__((section(".ustack"), aligned(4096)));
+/* 8KB: net_main keeps the RX copy + parked datagram (≈3.0KB) live across the
+ * whole service loop, and the receive helpers add a 1.4KB UDP slot on top;
+ * 4KB overflowed into the unmapped page above the window on the DHCP/DNS
+ * paths (fault tcb=6). Mirrors ustack_crypt. */
+static uint8_t ustack_net[8192] __attribute__((section(".ustack"), aligned(4096)));
 static uint8_t ustack_qrexec[8192] __attribute__((section(".ustack"), aligned(4096)));
 static uint8_t ustack_adminvm[4096] __attribute__((section(".ustack"), aligned(4096)));
 /* FDE stacks (Task 3): vault holds a KEK table + VMK slot + service frame
@@ -642,6 +659,8 @@ _Static_assert(sizeof(ustack_vault) >= 4096, "vault U-stack must be >= 4KB (KEK 
 _Static_assert(sizeof(ustack_crypt) >= 8192, "cryptblk U-stack must be >= 8KB (FS + DMA staging)");
 /* S4a boot assertion: gui service-frame minimum (qrexec 8K precedent). */
 _Static_assert(sizeof(ustack_gui) >= 8192, "gui U-stack must be >= 8KB (FILL service frame)");
+/* Net service: net_main + the UDP slot a receive helper copies through. */
+_Static_assert(sizeof(ustack_net) >= 8192, "net U-stack must be >= 8KB (RX copy + UDP slot)");
 
 /* Register each tid's private window with the kernel model BEFORE
  * pagetable_init() consumes it. kboot.c then reads each top back through

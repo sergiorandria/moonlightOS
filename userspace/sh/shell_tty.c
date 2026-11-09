@@ -368,6 +368,12 @@ void shell_main(void)
      * prompt (and before the shell->TTY open send the gate polls for). */
     shell_probe_services();
 
+    /* Restore the saved filesystem before the banner, so the prompt appears
+     * on the same filesystem the previous boot left. cryptblk answered the
+     * probe above, so the volume is mounted; a blank volume or a dead
+     * service falls back to the stock RAM VFS (see shell_disk.h). */
+    sh_disk_automount();
+
     /* Open TTY 0 */
     msg_app_open_t open_msg = {.msg_type = MSG_APP_OPEN, .tty_id = SHELL_TTY_ID, .flags = 0};
 

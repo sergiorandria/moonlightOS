@@ -102,7 +102,11 @@ static int dhcp_frame(const uint8_t *b, const uint8_t *opts, unsigned olen, uint
         out[42 + DHCP_HDR_LEN + 4u + i] = opts[i];
     for (i = (unsigned)DHCP_HDR_LEN + 4u + olen; i < (unsigned)mlen; i++)
         out[42 + i] = 0u;
-    ck = net_udp_checksum(0u, 0xFFFFFFFFu, out + 42, (unsigned)(8u + mlen));
+    /* The checksum covers the UDP HEADER + payload (offset 34), not the BOOTP
+     * body at 42: the old start skipped sport/dport/len/cksum and ran 8 bytes
+     * past the frame, so every DISCOVER carried an invalid checksum and the
+     * server dropped it (boot DHCP always timed out). */
+    ck = net_udp_checksum(0u, 0xFFFFFFFFu, out + ETH_HDR_LEN + IP_MIN, (unsigned)(8u + mlen));
     out[40] = (uint8_t)(ck >> 8);
     out[41] = (uint8_t)(ck & 0xFFu);
     *outlen = total;

@@ -1,8 +1,10 @@
-/* device.c - virtio device discovery + GUI PCI bind (SRP: device management).
+/* device.c - virtio device discovery (SRP: device management).
  *
  * Split out of kboot.c (SOLID Sprint 1): net/blk/input transport
- * discovery, STUB routes for unowned devices, and the S4a GUI PCI BAR
- * assignment live here. kboot() keeps orchestration only. */
+ * discovery and STUB routes for unowned devices live here. kboot() keeps
+ * orchestration only. Display PCI policy (BAR assignment + VBE mode) is
+ * userspace (userspace/gui/gui_hw.c, D5): the kernel only maps the fixed
+ * LFB/config/VBE pages into tid 10. */
 #include <stdint.h>
 
 #include "blk_hal.h"
@@ -97,7 +99,7 @@ static uint32_t virtio_find(uint32_t dev_id, int skip)
     return VIRTIO_IRQ_NOT_FOUND;
 }
 
-/* device_init: virtio transport discovery + IRQ routing + GUI PCI bind.
+/* device_init: virtio transport discovery + IRQ routing.
  * Runs after MMU-on in kboot(); fail-closed on every discovery miss. */
 void device_init(void)
 {
@@ -204,82 +206,6 @@ kputs("INPUT: serial console bound\n");
             continue;
         irq_bind_or_report(irq, IRQ_KIND_STUB, 0);
     }
-}
-/* S4a GUI PCI bind: QEMU leaves PCI BARs unprogrammed (no firmware
- * enumeration under OpenSBI), so the kernel assigns BAR0 before the
- * ELF's bind probe runs. Mechanics only (raw dword offsets, no PCI
- * structs, no pixel math): scan bus 0 for the bochs-display function,
- * size BAR0 with the standard mask probe (save / write all-ones /
- * read / restore), assign GUI_LFB_PHYS when the size is sane, enable
- * MEM + bus-master in the command register. The l0_guifb U-leaf
- * (wired pre-MMU in pagetable_init) maps this same GUI_LFB_PHYS, so
- * leaf and BAR agree by construction. S-mode ECAM access runs through
- * the l1_m[384] leaf (post-MMU, SUM=0: no U pages touched).
- * Fail-closed: no match / absurd size leaves BAR0 untouched and the
- * ELF parks marker-free (no "GUI: up", smoke gate misses it). */
-{
-    int gui_found = 0;
-    for (int dev = 0; dev < 32 && !gui_found; dev++)
-    { /* bound: 32 (bus-0 devices) */
-        for (int fn = 0; fn < 8 && !gui_found; fn++)
-        { /* bound: 8 (functions) */
-            volatile uint32_t *cfg =
-                (volatile uint32_t *)(GUI_ECAM_PHYS + (unsigned long)dev * 2048UL + (unsigned long)fn * 256UL);
-            uint32_t id = cfg[0]; /* offset 0x00: vendor/device */
-            uint32_t b0, b1, mask, size, cmd;
-            uint32_t b2, mask2, size2;
-            volatile uint16_t *vbe;
-            if (id == 0xFFFFFFFFu)
-                continue; /* empty slot: no device */
-            if ((id & 0xFFFFu) != GUI_PCI_VEN)
-                continue;
-            if ((id >> 16) != GUI_PCI_DEV)
-                continue;
-            b0 = cfg[4]; /* offset 0x10: BAR0 (LFB base) */
-            if ((b0 & 0x1u) != 0u)
-                continue; /* I/O BAR: not an MMIO framebuffer */
-            if (((b0 >> 1) & 0x3u) == 0x2u)
-                continue; /* 64-bit BAR type: outside the uint32 model */
-            b1 = cfg[5];  /* offset 0x14: BAR0 high word */
-            if (b1 != 0u)
-                continue; /* nonzero high word: outside the uint32 model */
-            cfg[4] = 0xFFFFFFFFu;
-            mask = cfg[4];
-            cfg[4] = b0; /* restore before any sizing decision */
-            size = (~(mask & 0xFFFFFFF0u)) + 1u;
-            if (size == 0u || size > GUI_LFB_MAX || size < GUI_FB_MIN)
-                continue; /* absurd/small size: leave BAR0 untouched (must cover 800x600x32) */
-            if ((size & (size - 1u)) != 0u)
-                continue; /* BAR sizes are powers of two */
-            if ((GUI_LFB_PHYS & (size - 1u)) != 0u)
-                continue; /* assigned base must be aligned to size */
-            b2 = cfg[6];  /* offset 0x18: Bochs VBE register BAR */
-            if ((b2 & 0x1u) != 0u || ((b2 >> 1) & 0x3u) == 0x2u)
-                continue; /* only a 32-bit MMIO BAR is supported */
-            cfg[6] = 0xFFFFFFFFu;
-            mask2 = cfg[6];
-            cfg[6] = b2;
-            size2 = (~(mask2 & 0xFFFFFFF0u)) + 1u;
-            if (size2 < 0x1000u || size2 > 0x200000u || (size2 & (size2 - 1u)) != 0u ||
-                (GUI_VBE_PHYS & (size2 - 1u)) != 0u)
-                continue; /* BAR2 must fit its mapped 2MB window */
-            cfg[4] = (uint32_t)GUI_LFB_PHYS;
-            cfg[6] = (uint32_t)GUI_VBE_PHYS;
-            cmd = cfg[1];        /* offset 0x04: command register */
-            cfg[1] = cmd | 0x6u; /* MEM space + bus master */
-            vbe = (volatile uint16_t *)(GUI_VBE_VA + GUI_VBE_BAR_OFFSET);
-            vbe[4] = 0; /* disable before changing mode */
-            vbe[1] = 800;
-            vbe[2] = 600;
-            vbe[3] = 32;
-            vbe[4] = 0x41; /* enabled + linear framebuffer */
-            asm volatile("fence iorw,iorw" ::: "memory");
-            gui_found = 1;
-            kputs("GUI: bochs 800x600x32\n");
-        }
-    }
-    if (!gui_found)
-        kputs("GUI: no bochs; leaves wired, server will park\n");
 }
 }
 

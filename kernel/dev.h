@@ -2,8 +2,8 @@
  *
  * The kernel uses these IDs only to: (1) scan virtio transports at boot,
  * (2) map MMIO leaves into the owning driver thread, (3) bind IRQ routes.
- * Programming rings, PCI BARs (beyond the one-time bochs BAR assign),
- * and protocol all stay in userspace compartments.
+ * Programming rings and PCI BARs, and the VBE mode, all stay in userspace
+ * compartments (D5).
  */
 #ifndef V2_DEV_H
 #define V2_DEV_H

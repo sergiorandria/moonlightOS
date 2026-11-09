@@ -27,7 +27,7 @@ ELF_DIR="userspace/build"
 #   Index 2  → unused (was adminvm)
 #   Index 3  → tid 3 (console service - text rendering)
 #   Index 4  → tid 4 (tty service - line discipline)
-#   Index 5-7: unused (deferred services)
+#   Index 5-7: 6 is the net service; 5 and 7 stay placeholders
 #   Index 8  → tid 8 (vault service - FDE key management)
 #   Index 9  → tid 9 (cryptblk driver - FDE block storage)
 #   Index 10 → tid 10 (gui service - hardware driver)
@@ -38,7 +38,7 @@ ELFS=(
     "console.elf"         # 3 → tid 3 (console service)
     "tty.elf"             # 4 → tid 4 (tty service)
     "UNUSED"              # 5 (placeholder)
-    "UNUSED"              # 6 (placeholder)
+    "net.elf"             # 6 → tid 6 (net service: virtio-net + IP stack)
     "UNUSED"              # 7 (placeholder)
     "vault.elf"           # 8 → tid 8 (vault service)
     "cryptblk.elf"        # 9 → tid 9 (cryptblk driver)

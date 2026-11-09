@@ -47,14 +47,15 @@ The kernel source lives in `kernel/` and builds with stock clang:
    `STIE` + `SIE`, initialises two U-mode threads, enters thread A.
 5. SPAWNs the shipped services from the initrd — mem_server (index 0,
    thread 2, qube 1), shell (thread 1), console (thread 3), tty
-   (thread 4), vault (thread 8), cryptblk (thread 9) and gui (thread
+   (thread 4), net (index 6, thread 6, qube 5 — the NIC owner), vault
+   (thread 8), cryptblk (thread 9) and gui (thread
    10) — printing `[spawn] <name> ELF ok` per service, then the
-   `Services: mem+console+tty+vault+cryptblk+gui up` summary. The
+   `Services: mem+console+tty+vault+cryptblk+gui+net up` summary. The
    device leaves are pinned by `DEVMMIO: owner pages distinct` before
    thread 0 (the compositor demo) runs. `qrexec`, `adminvm`,
-   `firewall`, `net`, `vfs_server` and `sched_server` are staged, not
+   `firewall`, `vfs_server` and `sched_server` are staged, not
    in the image (`userspace/STAGING.md`), so the former S2/S3 boot
-   demos and their `QUB:`/`QREXEC:`/`AUD:`/`FW:`/`NET:` markers are
+   demos and their `QUB:`/`QREXEC:`/`AUD:` markers are
    retired; those subsystems stay pinned by host tests and Isabelle.
 
 ### Scheduling
@@ -109,11 +110,13 @@ the same endpoint semantics stay pinned by the host test and the
 
 ### Live qrexec legs (S2/S3 deferred-A, staged)
 
-The broker/admin/firewall/net ELFs are staged (`userspace/STAGING.md`),
-so the boot image never spawns them and the former thread-A live legs
+The broker/admin/firewall ELFs are staged (`userspace/STAGING.md`),
+so the boot image does not spawn them and the former thread-A live legs
 (and their `QREXEC: admin registered` / `VAULT: live ok` /
 `AUD: deny rpc=2` markers) are retired. Thread 0 now drives the
-display-client demo.
+display-client demo. `net` is the exception: it is a boot service now
+(see the NIC section below), so the `T_FWD` leg below is served by the
+live net compartment rather than by a staged stub.
 
 What remains pinned is the mechanism: the broker's route tables live in
 `userspace/include/services/topology.h` (`ml_svc_of_qube`,
@@ -198,8 +201,8 @@ single-flight pipeline: one RECV per loop iteration, MAP slot 8 at
 scratch vpn 8, `fw_decide` (`userspace/firewall/fw.h`: first-match-wins,
 default-deny, IPv4/TCP-UDP/ports, `len ≤ 1514`) over the bytes — ALLOW
 grants R onward + `SEND T_FWD`, ASK and DENY unmap + reply INVALID +
-`FW: deny` (no prompter path, so Ask resolves as deny). The net stub
-(`userspace/net/v2_main.c` → `build/net.elf`, explicit target; staged) honors only
+`FW: deny` (no prompter path, so Ask resolves as deny). The net service
+(`userspace/net/v2_main.c` → `build/net.elf`, boot index 6) honors only
 `T_FWD` stamped `sender_qube == FW_QUBE` (4) with `slot == NET_IN_SLOT`
 (8): it MAPs, recomputes `qube_fnv1a` (C FNV-1a; Qubes_C models it as the pkt_hash byte-sum stand-in) over `len` bytes, and compares to
 the announced hash — mismatch is a silent drop (spoof-class, no oracle),
@@ -225,10 +228,30 @@ The `scause=9`
 handler claims both PLIC contexts, and when the source is the recorded
 NIC IRQ it raises `NOTIFY` badge `NET_IRQ_BIT` on tid 6, waking only
 genuine WAIT waiters; anything else logs `IRQ: unexpected` and wakes
-nobody. The link/tx self-test lives in the staged `net` ELF (not in the
-boot image): link-status bit → `NET: link up`, one 60B gratuitous ARP
-with used-ring completion + IRQ wait → `NET: tx ok`; no external fetch
-is asserted and RX-from-wire stays manual-only. QEMU runs the single
+nobody.
+
+The `net` ELF is a boot service (initrd index 6 → tid 6) and the sole NIC
+owner: it brings up the queue pair through the kernel DMA window, then runs
+a live stack (`userspace/net/*.h`: Ethernet/ARP/IPv4/ICMP/UDP/TCP codecs,
+`stack.c` classification, `arp_cache.c` table, `dhcp.c`, `dns.c`,
+`sock.c` socket table) and boots one self-test per layer, each a real
+round-trip with a ~2s `rdtime` deadline: link-status bit → `NET: link up`,
+60B gratuitous ARP → `NET: tx ok`, DHCP DISCOVER/OFFER/REQUEST/ACK →
+`NET: dhcp <ip>`, an `example.com` A query → `NET: dns <ip>`, one ICMP echo
+to the gateway → `NET: ping <ms>ms`, and an active open to the gateway's
+port 80 → `NET: tcp open` (silent timeout on backends that refuse it). The
+RX window keeps exactly one chain in flight, so every probe re-posts the
+chain on the way out — including its success path; a probe that returned
+early without re-posting would silently deafen the NIC (that bug is what
+the `NET: rx post failed` guard now reports).
+
+Clients reach the stack over the service's RPC on EP6, never by touching a
+queue: `S_STATUS` (`net`) answers from the live address state, `S_PING`
+runs an echo in the server and returns the round-trip in ms, and
+`S_OPEN`/`S_SEND`/`S_RECV`/`S_CLOSE` are the UDP/TCP socket calls (owner =
+kernel-stamped sender). Next-hop resolution is real routing: an on-link peer
+uses its own ARP entry, anything else is addressed to the gateway MAC, and
+only a missing gateway entry is reported as "no route". QEMU runs the single
 cmdline with `-device virtio-net-device,netdev=n0 -netdev user,id=n0`
 plus `-global virtio-mmio.force-legacy=off` (modern transports; the
 `-global` also flips blk to modern mode, which the block driver already
@@ -272,6 +295,19 @@ the stamped caller (non-owner ⇒ NOTFOUND, no disk I/O). Tag mismatch
 `no_ambient_decrypt`, `c_slot_release_eq` in `Qubes_D.thy` (crypto
 strength via host KAT-correspondence, hash reasoning over the
  `pkt_hash` stand-in).
+
+#### Persistent filesystem (built)
+
+The shell's in-memory VFS is backed by the sealed volume, so files survive a
+reboot. `sync` serialises the node table into 64-bit words and commits them
+through cryptblk (`SH_DISK_PUT`/`SH_DISK_SYNC`), which seals every sector
+before the commit completes — an interrupted `sync` leaves the previous
+filesystem intact, never a half-written one. Boot runs the reverse path: the
+cryptblk service formats/unseals the volume, the shell re-reads the table and
+prints `mount: filesystem restored from disk`, so a fresh boot already has the
+old tree (`ls`, `cat /keep`). `mount` re-runs that restore on demand. Because
+the region is AEAD-sealed, the restored bytes are authenticated: a tampered or
+foreign sector fails the tag check and is rejected rather than parsed.
 
 The boot demo is a smoke path, not a prerequisite for the service: any block
 request error prints `CRYPT: demo fail`, clears the volume key, and falls
@@ -379,13 +415,17 @@ the chrome or a neighbouring surface. Window bounds are 14..406 ×
 area, i.e. stop at `CHROME_WORK_H` 570 so no window can be placed under
 the 30 px taskbar.
 
-`present()` is the only LFB writer: it copies the terminal surface to
-the LFB, blits the used windows bottom-to-top (frame, title, client
-surface), paints the taskbar (and the Start panel when it is open), then
-draws the mouse pointer over a 16×16 save-under buffer. Console pixels
-under a window stay intact, so destroying or raising a window repaints
-correctly from the stored terminal surface; mouse-only motion restores
-the save-under and redraws just the pointer.
+`present()` is the only LFB writer: it lifts the pointer off the frame
+first (restoring its 16×16 save-under), copies the terminal surface to the
+LFB in the damage band and *around* the windows, and then, only when the
+frame is dirty, blits the used windows bottom-to-top (frame, title, client
+surface), paints the taskbar (and the Start panel when it is open), and
+draws the pointer again. A window is never painted over by the layer
+beneath it, so a click or a console line cannot make the windows blink out
+of the frame; console pixels under a window stay intact, so destroying or
+raising a window repaints correctly from the stored terminal surface, and a
+console-only paint costs one band instead of a window repaint. Mouse-only
+motion restores the save-under and redraws just the pointer.
 
 A left-click is routed by region, server-side: the taskbar band first
 (Start toggles the panel, a task button raises, restores or minimizes its
@@ -398,65 +438,65 @@ moves the outer rect via `wm_drag_x`/`wm_drag_y` (grab offset kept, rect
 pinned inside the work area). Windows move but never resize: each window
 client is a fixed 400×300 arena surface, so there is no maximize — a
 work-area-sized window would have no backing surface to paint from.
-`gui/chrome.h` is the single home for the Luna palette, the gradients,
-the button/taskbar rectangles and the work area, so the code that PAINTS
-a control and the code that HIT-TESTS it read the same numbers; the
-wallpaper (Bliss-style single-crest horizon) and the framed console are
-painted into the terminal surface or the LFB by the server and are
-unreachable from the client protocol. A client names a title through
-`WM_TITLE`, but the server owns the title band's placement and chrome.
+`gui/chrome.h` is the single home for the Windows 98 palette, the
+button/taskbar rectangles and the work area, so the code that PAINTS a
+control and the code that HIT-TESTS it read the same numbers. The skin is
+one flat face grey (`WIN98_FACE`) plus a hard 2px bevel: white over
+#DFDFDF on the top and left for anything raised, #808080 over black for
+anything sunken, and the inverse for the same shape pressed in. There are
+no gradients: a title band, the taskbar, the tray and the Start button are
+each a single fill, and the caption is flat navy (`WIN98_TITLE`) when the
+window has focus, flat grey when it does not. The teal desktop and the
+framed console are painted into the terminal surface or the LFB by the
+server and are unreachable from the client protocol. A client names a
+title through `WM_TITLE`, but the server owns the title band's placement
+and chrome.
 
 `gui/icons.h` lays out the desktop icon column (one cell, right of the
 console frame) with the same paint/hit-test sharing. An icon's first
 click selects it (painted caption box), a click on the selected icon
 activates it — no timer, so "double-click" needs no clock. Activating
-"My Computer" opens the server-owned System panel: the demo client
-creates only ids 0 and 1, so id 2 is the server's own surface and it
-paints facts it owns (display mode, surface geometry, input, live window
-count) with the normal WM chrome, task button, Close and drag. Closing
-the panel destroys the window; the icon recreates it on the next
-activation.
+"My Computer" opens the explorer (window id 2) and "Recycle Bin" opens
+the bin (id 3). The demo client creates only ids 0 and 1, so both are the
+server's own surfaces: it owns their pixels and paints the normal WM
+chrome, task button, Close and drag for them. Closing destroys the
+window; the icon recreates it on the next activation.
 
 The Start button opens a real menu, not a status card: `chrome.h` owns
 the row bands (`chrome_menu_row_y`/`chrome_menu_hit`), so the blue
 highlight the painter draws is exactly the band a press activates. Four
-rows exist: "My Computer" opens the System panel, "Help and Support"
-opens a second server-owned panel (window id 3) whose page lists only
-interactions this desktop implements — title-bar drag, Close/minimize,
-this menu, the taskbar button policy, icon activation, the moonsh prompt
-and the wallpaper swatches — and "Restart" / "Turn Off Computer" type
-the matching shell command (`desktop_power_request`). Moving the pointer
+rows exist: "My Computer" and "Recycle Bin" open those two windows, and
+"Restart" / "Turn Off Computer" type the matching shell command
+(`desktop_power_request`) — the display server is unprivileged and never
+issues `V2_POWER` itself, so the shell remains the only thread that can
+halt or reset the machine. Moving the pointer
 over a row repaints the panel with that row hot; the Start button reads pressed
-while the menu is open, as XP latches it. A press inside the header or
+while the menu is open, as 98 latches it. A press inside the header or
 footer dismisses the menu without activating anything, and the menu is
 modal for one click, so the press never also reaches a window.
 
-Taskbar buttons follow XP's policy (`wm_taskbtn_action`, host-tested):
+Taskbar buttons follow 98's policy (`wm_taskbtn_action`, host-tested):
 the active window's button minimizes it, a minimized window's button
-restores it, and any other window's button raises it.
+restores it, and any other window's button raises it. A pressed button is
+the same rectangle with its bevel inverted.
 
-My Computer is also where the skin lives. Its page ends in a Display
-section: one swatch per wallpaper (`chrome_wall_sky`/`chrome_wall_ground`,
-drawn from the same ramps the desktop uses) with the selected skin named
-under the row. A press inside window 2's client area is routed to
-`system_panel_click` — the server owns that surface, so it can be its own
-client — and `panel_swatch_hit` is the same geometry the swatches are
-painted at. Applying a skin calls `desktop_repaint_wall`, which repaints
-the whole frame EXCEPT the framed console rectangle (`rect_contains`):
-the console service painted those pixels and has no repaint RPC, so the
-wallpaper is drawn around it and the shell's scrollback survives a skin
-change. Icon cells are then redrawn through `desktop_icon_redraw`, which
-restores the new wallpaper behind the glyph. Three skins exist: the
-Bliss-style horizon, XP's flat blue, and a dark night sky; the brand text
-colour follows the skin so it stays legible. Screenshots of the running
-shell: [`screenshots/luna-desktop.png`](screenshots/luna-desktop.png) and
-[`screenshots/luna-start-menu.png`](screenshots/luna-start-menu.png).
+The desktop is one flat colour (`WIN98_DESK_BG`, 98's teal) with no
+wallpaper: a photograph imitated at 800x600 reads as a smear, and a flat
+field keeps every window edge and icon outline crisp. The two server-owned
+windows are the explorer (`gui/explorer.h`, window id 2) and the Recycle
+Bin (window id 3); both paint through `surf_bevel`/`surf_button`, so their
+toolbars, headers, list selection (`WIN98_SELECT`) and status bars use the
+same relief as the frame around them. Icon cells are redrawn through
+`desktop_icon_redraw` when a selection changes.
 
 The boot demo (`kernel/user.c`, immediates only, no literals, no globals)
-creates two overlapping windows, fills and labels both client areas, then
-calls `COMPOSE`; thread 0 is started runnable for the demo and parks after
-the last reply. Every leg is SEND EP10 expect 0 + RECV EP0 expect
-`[R_OK=0]`, and any deviation parks marker-free. `gui/compositor.c`
+creates two overlapping windows, fills and labels both client areas, calls
+`COMPOSE`, then destroys both windows again; thread 0 is started runnable for
+the demo and parks after the last reply. The windows are scaffolding for the
+client ABI, not applications, so they are taken down rather than left parked
+over the console - the desktop starts with the terminal, the icons and an
+empty taskbar. Every leg is SEND EP10 expect 0 + RECV EP0 expect `[R_OK=0]`,
+and any deviation parks marker-free. `gui/compositor.c`
 holds the z-order/occlusion/hit-test bookkeeping and touches no pixels;
 `wm_compose()` reports how many windows still contribute visible pixels
 (the union of higher windows is computed exactly by inclusion–exclusion
@@ -529,11 +569,10 @@ validates the ABI headers).
     over `userspace/gui/rect.h`, `pci.h`, `surf.h`, `chrome.h`, `wm.h`,
     `display.h`: rect origin/last-pixel/edge/wrap/stride-overflow,
     bus0/dev31/fn7 exactness, 16M BAR ok + 0/oversize/unaligned
-    rejects, surface/client-bound and 12-bit colour checks, Luna ramp
-    endpoints, control-button paint/hit agreement, taskbar/Start/tray
-    geometry, Start-menu row bands, taskbar-button policy, drag clamping,
-    `rect_contains` exclusion cases, per-skin wallpaper ramp endpoints and
-    the panel swatch layout against the panel's client size) and the
+    rejects, surface/client-bound and 12-bit colour checks, the Windows 98
+    palette, control-button paint/hit agreement, taskbar/Start/tray
+    geometry, Start-menu row bands, taskbar-button policy, drag clamping and
+    the `rect_contains` exclusion cases) and the
     compositor (`test_compositor` over `compositor.c`: z-order,
     occlusion, `wm_hit`/`wm_raise`/`wm_get`/`wm_order`).
 2. **Production gates**: linker layout (no PROGBITS in `[_bss,_bss_end)`),

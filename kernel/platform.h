@@ -74,17 +74,29 @@
 #define GPU_IRQ_BIT_RESERVED 0x40UL
 #define SOUND_IRQ_BIT_RESERVED 0x80UL
 
-/* ---- bochs-display (GUI) ---- */
+/* ---- bochs-display (GUI) ----
+ * Fixed hardware windows mapped only into the display server's tables. The
+ * kernel does no PCI enumeration and no VBE programming: the server owns the
+ * one config page, assigns BAR0/BAR2, enables MEM + bus master and programs
+ * 800x600x32 (D5). These constants say only where the kernel put the pages. */
 #define GUI_WIDTH 800
 #define GUI_HEIGHT 600
-#define GUI_BPP 32                                          /* XRGB */
-#define GUI_FB_MIN (GUI_WIDTH * GUI_HEIGHT * (GUI_BPP / 8)) /* smallest usable LFB */
-#define GUI_ECAM_PHYS 0x30000000UL                          /* virt-machine ECAM base (fixed) */
-#define GUI_LFB_PHYS 0x40000000UL                           /* kernel-assigned BAR0 (64M-aligned PCI low window) */
-#define GUI_ECAM_PAGES 16                                   /* bus-0 config range: 64KB */
-#define GUI_LFB_PAGES 512                                   /* one l0 table: 2MB window >= 469-page frame */
-#define GUI_PCI_VEN 0x1234u
-#define GUI_PCI_DEV 0x1111u
-#define GUI_LFB_MAX 0x4000000u /* largest BAR the kernel assigns (64M) */
+#define GUI_BPP 32 /* XRGB */
+#define GUI_STRIDE (GUI_WIDTH * (GUI_BPP / 8))
+#define GUI_FB_SIZE (GUI_HEIGHT * GUI_STRIDE)
+#define GUI_LFB_PHYS 0x40000000UL  /* BAR0 value the display server assigns */
+#define GUI_VBE_PHYS 0x44000000UL  /* BAR2 value the display server assigns */
+#define GUI_ECAM_PHYS 0x30000000UL /* virt-machine ECAM base (fixed) */
+/* PCIe ECAM: bus<<20 | devfn<<12 (PCIe spec 7.2.2). QEMU virt places
+ * bochs-display at bus 0, device 1, function 0; its config page starts at
+ * 0x8000. */
+#define GUI_ECAM_DEVFN_OFFSET 0x8000UL
+#define GUI_LFB_PAGES 469 /* exact 800x600x32 frame: 1,920,000 B / 4 KiB */
+#define GUI_ECAM_PAGES 2  /* [0] display config page, [1] VBE register page */
+#define GUI_LFB_UVA 0x80C00000UL  /* l1_t[10][6] */
+#define GUI_ECAM_UVA 0x80E00000UL /* l1_t[10][7], entry 0 */
+#define GUI_VBE_UVA 0x80E01000UL  /* l1_t[10][7], entry 1 */
+
+_Static_assert(GUI_LFB_PAGES == (GUI_FB_SIZE + 4095UL) / 4096UL, "LFB leaf must cover the frame exactly");
 
 #endif /* V2_PLATFORM_H */

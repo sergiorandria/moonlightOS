@@ -79,6 +79,13 @@ int moonlight_yield(void);
 int moonlight_retype(uint32_t untyped_cptr, uint32_t type, size_t size, uint32_t dest_cptr);
 int moonlight_cnode_copy(uint32_t dst, uint32_t src, uint32_t rights);
 
+/* Capability escape hatch: V2_INVOKE(op, a1, a2, a3) with all four registers
+ * live. Used for the frame-moving ops whose arguments are words:
+ * GRANT(src, dst_tid, dst_slot), MAP(slot, vpn), UNMAP(vpn), REVOKE(slot),
+ * PT_ALLOC. Returns the kernel code (PT_ALLOC returns the new slot on success,
+ * negative on failure). The host build returns -1 (no kernel). */
+long moonlight_invoke(uint32_t op, long a1, long a2, long a3);
+
 /* Machine lifecycle (V2_POWER). do_reset: 0 = poweroff, 1 = reboot (see
  * MOONLIGHT_POWER_*). On success the machine halts and this never returns;
  * a negative return means the kernel refused (bad action, or not V2_T_INIT). */
