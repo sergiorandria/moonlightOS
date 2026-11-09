@@ -236,7 +236,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 ### Phase 5 — Process hardening
 - **R5.1** Isabelle model constants MUST be bridged to the C headers in CI, or the "refined C implementation" claim retracted. (V5) — **Satisfied 2026-11-06:** `tools/verify.sh` `[2a/4]` checks eleven model constants against their `#define`s.
 - **R5.2** CI MUST run sanitizers/static analysis on host tests and the kernel. — **Satisfied 2026-10-27:** §1h runs ASan/UBSan host pins for the hardening suites and §1i runs `clang --analyze` over every `SRC_C` TU.
-- **R5.3** A `CONTRIBUTING`-style quality bar MUST codify the global constraints.
+- **R5.3** A `CONTRIBUTING`-style quality bar MUST codify the global constraints. — **Satisfied 2026-11-09:** `CONTRIBUTING.md` states the gate/definition-of-done and deliberate-fault rule, commit discipline, kernel flags and TU budgets, capacity review, user-pointer checks, test requirements, initrd regeneration, the Isabelle constant bridge, and the docs-truth rule.
 - **R5.4** CI MUST build the shipped userspace ELFs on a reproducible (pinned) toolchain so §1e2's initrd-staleness check is meaningful across hosts; it currently assumes byte-identical ELFs from a deterministic local clang+lld.
 
 ---
