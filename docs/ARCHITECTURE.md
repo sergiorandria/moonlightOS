@@ -44,21 +44,17 @@ The kernel source lives in `kernel/` and builds with stock clang:
      keyboard ring (see §9 of `USAGE.md`).
 4. Switches on `satp = (8<<60)|PPN(root_pt)`, arms SBI timer, enables
    `STIE` + `SIE`, initialises two U-mode threads, enters thread A.
-5. SPAWNs the initrd servers in order — mem_server (index 0, thread 2,
-   qube 1), qrexec (index 1, thread 3, qube 2), adminvm (index 2,
-   thread 4, qube 3), firewall (index 3, thread 5, qube 4), net
-   (index 4, thread 6, qube 5) — printing `[spawn] <name> ELF ok` per
-   server (`QUB: qube0 qube1 up` base-qube marker once labels land;
-   brokers/qubes 2-5 covered by the `[spawn]` lines plus `NETQ: labels
-   ok`), then runs the S2 demo (`QUB: xread denied`, `QREXEC: ask` /
-   `QREXEC: allow` / `QREXEC: deny`, `AUD: 3 entries`), the S3 Phase-1
-   model demo (`FW: allow` / `FW: deny`, `LEAK: denied`,
-   `SPOOF: ignored`, `AUD:`), and the MMIO-leaf gate print
-   (`DEVMMIO: owner pages distinct`) before entering thread 0. The firewall/net
-   ELFs print `FW: up` / `NET: up` from U-mode, and the net ELF runs
-   the deterministic link/tx/irq self-test (`NET: link up`,
-   `NET: tx ok`; the kernel prints `NET: irq ok` on the PLIC→notify
-   path).
+5. SPAWNs the shipped services from the initrd — mem_server (index 0,
+   thread 2, qube 1), shell (thread 1), console (thread 3), tty
+   (thread 4), vault (thread 8), cryptblk (thread 9) and gui (thread
+   10) — printing `[spawn] <name> ELF ok` per service, then the
+   `Services: mem+console+tty+vault+cryptblk+gui up` summary. The
+   device leaves are pinned by `DEVMMIO: owner pages distinct` before
+   thread 0 (the compositor demo) runs. `qrexec`, `adminvm`,
+   `firewall`, `net`, `vfs_server` and `sched_server` are staged, not
+   in the image (`userspace/STAGING.md`), so the former S2/S3 boot
+   demos and their `QUB:`/`QREXEC:`/`AUD:`/`FW:`/`NET:` markers are
+   retired; those subsystems stay pinned by host tests and Isabelle.
 
 ### Scheduling
 
@@ -71,7 +67,7 @@ and a three-thread rotation trace are pinned in `kernel/isabelle/V2_A.thy`.
 
 ### IPC (Stage 2, addressed per-thread 2026-09-24)
 
-One endpoint per thread (`V2_NEP 10`, `kernel/ipc.h`; `static v2_ep_t
+One endpoint per thread (`V2_NEP 11`, `kernel/ipc.h`; `static v2_ep_t
 eps[V2_NEP]` in `kernel/kboot.c`, `_Static_assert`ed against
 `V2_CAP_THREADS`): EP i is owned by tid i (A0 B1 mem2 qrexec3 admin4
 fw5 net6, scratch7 unused, vault8 cryptblk9). Blocking rendezvous with
@@ -105,31 +101,28 @@ only, no room premises) + `no_cross_deliver` (RECV returns
 only own-EP bytes) in `kernel/isabelle/V2_C.thy` (0 sorry, 0 axioms,
 snoop/foreign mutants + eval pins); host-tested by the extended
 `tests/test_v2ipc.c` (gate + cross-EP invisibility + per-EP waiter
-pairing + per-EP queue-full isolation, `verify.sh [1f]`); smoke-pinned
-byte-identical ping-pong (`B00pn`/`A10pg`/`W1` unchanged).
+pairing + per-EP queue-full isolation, `verify.sh [1f]`). The boot no
+longer prints the in-kernel ping-pong transcript (`B00pn`/`A10pg`/`W1`);
+the same endpoint semantics stay pinned by the host test and the
+`V2_C.thy` demos.
 
-### Live qrexec legs (S2/S3 deferred-A, built 2026-09-24)
+### Live qrexec legs (S2/S3 deferred-A, staged)
 
-Thread A drives two real call/response legs through the broker
-(`kernel/user.c`, immediates only, marker-free park on deviation):
-after `W1` it WAITs for the admin handshake (bit 2), then
-SEND+RECVs `T_CALL(keys.sign)` → `[1] = R_PENDING` (ask enqueued) and
-`T_CALL(clipboard)` → `[-1] = R_DENY` (deny arm sends no forward).
-Handshake (`userspace/adminvm/v2_main.c`): HELLO→EP3, RECV EP4 for the
-broker's `[R_OK]` reply (without this RECV the broker's reply SEND
-would wedge it against admin's WAIT), then `NOTIFY(tid 0, bit 2)` and
-the WAIT loop. Broker routing (`userspace/qrexec_server/v2_main.c`):
-`svc_of_qube[8] = {0,2,3,4,5,6,8,9}` + as-built `rpc_svc[10] =
-{0,6,6,5,0,4,0,6,6,7}` with collapsed-dst `QREXEC_QUBE` retired;
-approved keys.sign delivers to `svc_of_qube[6] = 8` (vault EP8), where
-the rpc-switch (`userspace/vault/v2_main.c`: rpc 1 → `VAULT: live ok`
-with no state change, rpc 7 → existing handoff) prints the end-to-end
-marker — honest because boot unlock uses rpc 7. Grants
-(`kernel/kboot.c`, fail-closed): thread-A T_CALL reuses the FDE tid-3
-slot-9 line; one grant added, qube0→admin (tid 4 slot 9). Smoke
-markers (`verify.sh [4/4]`): `QREXEC: admin registered` (genuinely
-live — R_OK consumed + NOTIFY observed via the downstream chain) +
-`VAULT: live ok` + `AUD: deny rpc=2`.
+The broker/admin/firewall/net ELFs are staged (`userspace/STAGING.md`),
+so the boot image never spawns them and the former thread-A live legs
+(and their `QREXEC: admin registered` / `VAULT: live ok` /
+`AUD: deny rpc=2` markers) are retired. Thread 0 now drives the S4d
+compositor demo.
+
+What remains pinned is the mechanism: the broker's route tables live in
+`userspace/include/services/topology.h` (`ml_svc_of_qube`,
+`ml_rpc_qube`), written in catalog names and checked against
+`kernel/services.h` by `tests/test_topology.c`. Rows without a boot
+route stay fail-closed (`NET_FWD`/`NET_DONE` are broker/firewall-to-net
+traffic that no client may initiate). The T_CALL / T_DECIDE /
+T_DELIVER protocol and the EP separation that carried the legs remain
+proved in `V2_C.thy`; the old collapsed-destination table
+(`QREXEC_QUBE`) is gone.
 
 ### Audit cap (fail-closed allow, built)
 
@@ -144,10 +137,11 @@ approve-deliver dequeues-as-deny best-effort when the ring is full.
 Rule: no ALLOW without an audit record; denials proceed with or
 without one. Non-allow-arm `qube_audit` returns are therefore
 intentionally unchecked — best-effort by design, never a wedge (a
-full ring just drops the record). An in-kernel self-test leg models
-the cap on a local policy (64 appends ok, 65th OVERFLOW intact,
-helper refuses/appends) and prints `AUD: full ok` (`kernel/kboot.c`,
-gated in `verify.sh [4/4]`). The model caps at `max_audit = 64`
+full ring just drops the record). The cap is host-tested by
+`tests/test_qube_policy.c` (64 appends ok, 65th OVERFLOW with entries
+intact, helper refuses at cap and appends below it; gated in
+`verify.sh [1f]`); the former in-kernel self-test leg and its
+`AUD: full ok` boot marker were retired with the qube demo. The model caps at `max_audit = 64`
 (`Qubes_A.thy`: `audit_full_blocks_allow`, `deny_appends_or_drops`,
 `decide_always_dequeues`, `audit_preserved_capped`; C-mirrors
 `c_full_blocks_allow`, `c_q_decide` in `Qubes_B.thy`). Destroy takes
@@ -169,20 +163,27 @@ unchanged.
 
 ### Qubes labels + raw gate (S1, built)
 
-Every thread carries a qube label (`qube_of[]` in `kboot.c`, 10 threads:
-0–1 demo, 2 mem_server qube 1, 3 qrexec qube 2, 4 AdminVM qube 3,
-5 firewall qube 4, 6 net qube 5, 7 CAP scratch, 8 vault qube 6,
-9 cryptblk qube 7; `qube_next` ends at 8 == `V2_QUBES_MAX`).
+Every thread carries a qube label (`qube_of[]` in `kboot.c`, 11
+entries). Boot placement is the `V2_BOOT_ISOLATED` list in
+`kernel/services.h`: only vault (tid 8) is moved to qube 6 and
+cryptblk (tid 9) to qube 7; every other tid — including the reserved
+qrexec/AdminVM/firewall/net tids and gui — stays in qube 0. Because
+boot consumes no fresh label, `qube_next` stays 1, so QCREATE labels
+never collide with the boot-claimed 6/7.
 Cross-qube SEND/RECV fails closed with `V2_ERR_INVALID` plus
-`QUB: xread denied` unless the sender holds `V2_RIGHT_QX` (see
+`QUB: xread denied` unless the sender holds `V2_RIGHT_QX`; boot
+grants QX to the shell prober (tid 1) and to vault/cryptblk (tids
+8/9) for the seed handoff (see
 `qube_raw_ok` in `kernel/qube.h`, host-tested by `tests/test_qlabels.c`).
 Both delivery sites stamp the RECV registers
 `(a0=nw, a1=sender_tid, a2=sender_qube, a3=ovf)`.
 
 `V2_INV_QCREATE` (14) loads an initrd ELF into a fresh thread under a new
-label (`QUB: qube<N> up`); `V2_INV_QDESTROY` (15) parks every member
-thread, drains their in-flight IPC, revokes their caps and clears their
-mappings (`QUB: qube<N> dead`). Reserved args must be zero. Refined by
+label and prints `QUB: qube<N> up`; `V2_INV_QDESTROY` (15) parks every
+member thread, drains their in-flight IPC, revokes their caps and clears
+their mappings and prints `QUB: qube<N> dead`. Reserved args must be
+zero. No boot thread invokes either op now, so those markers are
+conditional rather than boot demo output. Refined by
 `c_q_call_refines` / `c_q_destroy_refines` in `Qubes_B.thy`.
 
 ### Packet plane (S3, built as staged ELFs — not shipped)
@@ -222,9 +223,9 @@ must be pairwise distinct, boot marker `DEVMMIO: owner pages distinct`).
 The `scause=9`
 handler claims both PLIC contexts, and when the source is the recorded
 NIC IRQ it raises `NOTIFY` badge `NET_IRQ_BIT` on tid 6, waking only
-genuine WAIT waiters (`NET: irq ok`); anything else logs
-`IRQ: unexpected` and wakes nobody. The link/tx/irq self-test is
-deterministic: link-status bit → `NET: link up`, one 60B gratuitous ARP
+genuine WAIT waiters; anything else logs `IRQ: unexpected` and wakes
+nobody. The link/tx self-test lives in the staged `net` ELF (not in the
+boot image): link-status bit → `NET: link up`, one 60B gratuitous ARP
 with used-ring completion + IRQ wait → `NET: tx ok`; no external fetch
 is asserted and RX-from-wire stays manual-only. QEMU runs the single
 cmdline with `-device virtio-net-device,netdev=n0 -netdev user,id=n0`
@@ -297,7 +298,7 @@ gets `R_DENY`), reseeding its DRBG per service.
 | Layer | Owner | Hardware touch | IPC |
 |---|---|---|---|
 | L0 address mechanics | kernel (`kernel/kinternal.h`/`kernel/vm.c`) | maps LFB + ECAM + compositor-arena leaves ONLY into tid-10 tables, no display code | none |
-| L1 display server | gui ELF tid 10 / qube 8 (`userspace/gui/gui_hw.c` → `userspace/build/gui.elf`, initrd 10) | binds bochs-display via bus-0 PCI scan, owns the LFB leaf and the RAM compositor arena | console render tags (fire-and-forget) + client WM RPCs on EP10, replies R_OK/R_DENY |
+| L1 display server | gui ELF tid 10 / qube 0 (`userspace/gui/gui_hw.c` → `userspace/build/gui.elf`, initrd 10) | binds bochs-display via bus-0 PCI scan, owns the LFB leaf and the RAM compositor arena | console render tags (fire-and-forget) + client WM RPCs on EP10, replies R_OK/R_DENY |
 | L2 client demo | thread A qube 0 (`kernel/user.c`) | NONE — pixels only via server | WM_CREATE/WM_FILL/WM_TEXT/COMPOSE on EP10, reply on EP0 |
 
 The display server has three fixed windows, all tid-10-only: the LFB
@@ -411,7 +412,7 @@ continue`).
 ## Capability model (Stage 3, built)
 
 The host-tested model lives in `kernel/caps.h` (tests/test_v2caps.c). Frame
-pool (`V2_FRAMES_MAX=16`), per-thread cap slots (`V2_CAP_SLOTS=32`), and a
+pool (`V2_FRAMES_MAX=128`), per-thread cap slots (`V2_CAP_SLOTS=64`), and a
 linear mapping table (`V2_VPN_SLOTS=32`). Operations: `v2_mint` (attenuate
 own cap, root bit cleared on copy), `v2_grant` (cross-thread copy), `v2_map`
 (cap right + VPN → mapping; W+X together rejected, W^X enforced), `v2_unmap`,

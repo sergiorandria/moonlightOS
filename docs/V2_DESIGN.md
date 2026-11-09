@@ -214,9 +214,10 @@ per-function where not).
     `ep_separation_send` / `ep_separation_recv` + `no_cross_deliver`
     in `V2_C.thy`), SUM-windowed `u_copy_in`/`u_copy_out`
     (validate-then-copy; SEND needs R, RECV needs W), UABI
-    yield/putc/park/send/recv/notify/wait. Demo transcript: `B00pn`
-    (ping from stamped sender 0, no trunc), `A10pg`, `W1` (notify bits),
-    clean park. Gated in `verify.sh [1d/1e]` + v2 smoke + CI `isabelle` job.
+    yield/putc/park/send/recv/notify/wait. The former boot transcript
+    (`B00pn`/`A10pg`/`W1`) is retired with the staged qube demo; the
+    endpoint semantics stay host-pinned by `tests/test_v2ipc.c` and the
+    `V2_C.thy` eval demos (CI `isabelle` job).
     REFINEMENTS vs this doc: (a) `Call`/`ReplyRecv` stay userspace-composed
     from SEND+RECV until Stage 3 reply caps exist (no syscall yet);
     (b) "separate VSpaces" is logical separation under one `satp`
@@ -264,8 +265,9 @@ per-function where not).
     QCREATE/QDESTROY Invoke ops, RECV stamp
     `(a0=nw,a1=sender,a2=qube,a3=ovf)`). Host-tested by
     `tests/test_qlabels.c` + `tests/test_qube_policy.c` (gated in
-    `verify.sh [1f]`); QEMU smoke asserts `QUB: qube0 qube1 up` and
-    `QUB: xread denied`. Confinement proved in `Qubes_B.thy`
+    `verify.sh [1f]`). The former boot markers (`QUB: qube0 qube1 up`,
+    `QUB: xread denied`) were retired with the staged qube demo; the
+    gate logic stays host/Isabelle-pinned. Confinement proved in `Qubes_B.thy`
     (`raw_ok_same/cross`, `c_q_call_refines` with allow/deny/ask_suspend/
     ask_full pins, `c_q_destroy_refines`, preservation + mutants).
 - **Qubes S2 — qrexec + AdminVM.**
@@ -274,10 +276,10 @@ per-function where not).
     boot policy work→vault `keys.sign` ask / `clipboard` deny,
     `QREXEC:`/`AUD:` transcript) + `userspace/adminvm/v2_main.c`
     (HELLO-register, T_ASK prompt, T_DECIDE verdict), both packed as
-    initrd indexes 1–2 and SPAWNed at boot (`[spawn] qrexec/adminvm ELF
-    ok`). QEMU smoke asserts `QREXEC: ask`, `QREXEC: allow`,
-    `QREXEC: deny`, `AUD: 3 entries`; policy semantics pinned by
-    `c_decide_eq` in `Qubes_B.thy`.
+    initrd indexes 1–2 and SPAWNed at boot before staging (S9/R4.4;
+    `userspace/STAGING.md`). The former boot markers (`QREXEC:
+    ask/allow/deny`, `AUD: 3 entries`) are retired; policy semantics
+    stay pinned by `c_decide_eq` in `Qubes_B.thy`.
   - REFINEMENTS vs `QUBES_ISOLATION_PLAN.md`: (a) NTHREADS 4→6 (qrexec,
     adminvm, scratch threads); (b) RECV stamp widened to a2=qube/a3=ovf
     (UABI bump consumed verbatim by both ELFs); (c) qrexec lives in its
@@ -303,17 +305,16 @@ per-function where not).
     silent drop; Phase-2 virtio-net: confirm the one discovered transport
     (single-page R1.2 leaf), negotiate, 2 DMA
     frames, link check, one gratuitous ARP, IRQ wait) built as
-    `userspace/build/firewall.elf` + `userspace/build/net.elf`, packed as
-    initrd indexes 3–4 (`tools/mkinitrd.sh` order 0–4: mem_server, qrexec,
-    adminvm, firewall, net) and SPAWNed at boot (`[spawn] firewall/net ELF
-    ok`, threads 5–6, qubes 4–5). Host-tested by `tests/test_qargs.c`
-    (`v2_qask_t` arg0/arg1 carry) + `tests/test_netfw.c` (ruleset matrix,
-    oversize/zero-len, hash-mismatch, grant-without-announcement, spoof,
-    pending-full, reload atomicity), gated in `verify.sh [1f]`. Smoke
-    markers `NETQ: labels ok`, `FW: allow` / `FW: deny` / `FW: up`,
+    `userspace/build/firewall.elf` + `userspace/build/net.elf`, built
+    by explicit targets and staged (S9/R4.4; `userspace/STAGING.md`),
+    not in the boot image (threads 5–6, qubes 4–5 reserved). The
+    former boot markers (`NETQ: labels ok`, `FW: allow/deny/up`,
     `NET: up`, `LEAK: denied`, `SPOOF: ignored`, `AUD:`,
-    `DEVMMIO: owner pages distinct`, `NET: link up` / `NET: tx ok` / `NET: irq ok`,
-    all gated in `verify.sh [4/4]`. Proved in
+    `NET: link up/tx ok/irq ok`) are retired. Host-tested by
+    `tests/test_qargs.c` (`v2_qask_t` arg0/arg1 carry) +
+    `tests/test_netfw.c` (ruleset matrix, oversize/zero-len,
+    hash-mismatch, grant-without-announcement, spoof, pending-full,
+    reload atomicity), gated in `verify.sh [1f]`. Proved in
     `kernel/isabelle/Qubes_C.thy` (69 lemmas: `packet_integrity`,
     `deliver_allow_pins`, `net_trust_deliver` / `net_stamp_deliver`,
     `fw_default_deny_nomatch` / `fw_malformed_deny` / `fw_empty_deny`,
@@ -348,8 +349,9 @@ per-function where not).
     `test_qargs` round-trip). Arg-less RPCs (`keys.sign`) forward zeros,
     unaffected.
   - KNOWN DEFERRED (not built): live end-to-end AppVM→firewall→net traffic
-    over addressed EPs (the smoke drives the model demo + NIC self-test; `NET: fwd
-    ok` is specified but ungated — no phantom assert); USB HCI + `usb`
+    over addressed EPs (both services are staged, so the boot smoke no
+    longer drives the model demo or the NIC self-test; `NET: fwd ok`
+    is specified but ungated — no phantom assert); USB HCI + `usb`
     qube; RX-from-wire CI assertions; firewall-compromise containment
     (S6).
 - **FDE — encrypted storage ("everything is an encrypted file").**
@@ -373,11 +375,13 @@ per-function where not).
     (RFC 8439 + RFC 6070 KATs, round-trip/tamper properties) +
     `tests/test_crypt.c` (header parse, tag-region math, slot
     wrap/unwrap/wipe, extents, dirents), gated in `verify.sh [1f]`.
-    Smoke markers `VAULT: up`, `VAULTQ: labels ok`, `CRYPTQ: labels ok`,
-    `CRYPT: up` / `locked` / `unlock ok` / `rw ok`,
-    `CRYPT: wrong-key denied` / `leak denied` / `no volume`,
-    `DEVMMIO: owner pages distinct`, plus the idempotence pair
-    `CRYPT: formatted|volume ok`, all gated in `verify.sh [4/4]`.
+    Smoke output includes `VAULT: up`, `CRYPT: up` / `locked` /
+    `unlock ok` / `rw ok`, `CRYPT: wrong-key denied` / `leak denied` /
+    `no volume`, `DEVMMIO: owner pages distinct`, and the idempotence
+    pair `CRYPT: formatted|volume ok`; the gate pins the functional
+    `CRYPT: seed 4w` + `CRYPT: rw ok` (and fails on `CRYPT: demo
+    fail`) in `verify.sh [4/4]`. The former `VAULTQ: labels ok` /
+    `CRYPTQ: labels ok` markers are retired with the staged qube demo.
     Proved in `kernel/isabelle/Qubes_D.thy` (62 lemmas:
     `slot_release_only_to_label`, `ciphertext_view_independent`,
     `no_ambient_decrypt`, `c_slot_release_eq`, `q_slot_deliver` audit
@@ -433,14 +437,14 @@ per-function where not).
     unused, vault8 cryptblk9). Host-pinned by the extended
     `tests/test_v2ipc.c` (gate + cross-EP invisibility + per-EP waiter
     pairing + per-EP queue-full isolation, `verify.sh [1f]`,
-    `test_v2ipc: ALL PASS`); smoke-pinned byte-identical
-    (`B00pn`/`A10pg`/`W1` unchanged). Broker routing:
-    `svc_of_qube[8] = {0,2,3,4,5,6,8,9}` +
-    as-built `rpc_svc[10] = {0,6,6,5,0,4,0,6,6,7}` (keys.sign→vault 6,
-    clipboard→vault 6 + DENY, net.send→net 5, filter.reload→fw 4,
-    unwrap/rewrap→vault 6, format→cryptblk 7; rpc 4/6 INVALID with no
-    row), all in `userspace/qrexec_server/v2_main.c`, with the S2-era
-    collapsed-dst (`QREXEC_QUBE = 1` = mem's qube) retired and deleted.
+    `test_v2ipc: ALL PASS`). The boot no longer prints that transcript
+    (staged services, S9). Broker routing now lives in
+    `userspace/include/services/topology.h` (`ml_svc_of_qube`,
+    `ml_rpc_qube`: keys.sign→vault, clipboard→vault, net.send→net,
+    filter.reload→fw, unwrap/rewrap→vault, format→cryptblk; rpc 4/6
+    INVALID with no row), checked against `kernel/services.h` by
+    `tests/test_topology.c`; the S2-era collapsed-dst (`QREXEC_QUBE =
+    1` = mem's qube) is retired and deleted.
     Proven in `kernel/isabelle/V2_C.thy` (replayed endpoint-indexed,
     0 sorry, 0 axioms): `ep_separation_send` / `ep_separation_recv`
     (ops on EP i leave every EP j≠i bit-identical) + `no_cross_deliver`
@@ -454,7 +458,8 @@ per-function where not).
     fail-closed `[demo] FAIL` on failure); handshake — admin
     HELLO→EP3, RECV EP4 for the broker's `[R_OK]` reply, then
     `NOTIFY(tid 0, bit 2)` and the WAIT loop (`userspace/adminvm/
-    v2_main.c`, `ADMIN_LIVE_BIT 2`); legs — thread A WAITs post-`W1`
+    v2_main.c`, `ADMIN_LIVE_BIT 2`); legs (retired with the demo) —
+    thread A WAITs post-`W1`
     for bit 2, then two SEND+RECV call/response pairs over EP3
     (`kernel/user.c`, immediates only, marker-free park on deviation:
     SEND must return `V2_OK`, replies `[1] = R_PENDING` after keys.sign
@@ -468,10 +473,10 @@ per-function where not).
     NOTIFY wake-delivery (`kernel/kboot.c`: `threads[t].regs[10] =
     threads[t].notify`, pending preserved — a woken WAIT now returns
     fresh bits per the UABI instead of the stale blocked-with value;
-    level-triggered parties observe zero change). Gated markers in
-    `verify.sh [4/4]`: `QREXEC: admin registered` (genuinely live —
-    R_OK consumed + NOTIFY observed via the downstream chain) +
-    `VAULT: live ok` + `AUD: deny rpc=2`.
+    level-triggered parties observe zero change). The former boot
+    markers (`QREXEC: admin registered`, `VAULT: live ok`,
+    `AUD: deny rpc=2`) are retired with the staged services; the
+    protocol stays host/Isabelle-pinned.
   - CLOSED HOLES (latent, now unstatable by construction): (a) EP0
     misdelivery — every SEND paired with the oldest waiter regardless
     of destination (the S3/FDE `T_KEY`/`T_ASK` SENDs carried the same
@@ -505,9 +510,8 @@ per-function where not).
     deny arms untouched. Host-pinned by the extended
     `tests/test_qube_policy.c` (fill-to-64, 65th OVERFLOW with entries
     intact, helper refuses at cap and appends below cap, gated in
-    `verify.sh [1f]`); smoke-pinned by the in-kernel self-test leg
-    (`kernel/kboot.c`, local struct, `/* bound: V2_AUDIT_MAX */`)
-    printing `AUD: full ok` (gated in `verify.sh [4/4]`). Proved in
+    `verify.sh [1f]`). The former in-kernel self-test leg and its
+    `AUD: full ok` boot marker were retired with the qube demo. Proved in
     `kernel/isabelle/Qubes_A.thy` (`max_audit = 64`, `audit_room`,
     `a_bounded`; `audit_full_blocks_allow` — full audit + Allow
     decision ⇒ `q_call` returns the state unchanged, so there is no
@@ -536,9 +540,9 @@ per-function where not).
     reuse scans simplified to `state == T_DEAD` alone
     (`/* deferred-C: T_DEAD is distinct; state alone frees the slot */`
     — a rendezvous-blocked thread is `T_BLOCKED 2 ≠ 3` and can no
-    longer match). Gated by the byte-identical transcript: zero
-    `verify.sh` change, the existing suite (incl. `AUD: full ok`)
-    passes unchanged.
+    longer match). Gated by the existing host suite: zero
+    `verify.sh` change; the retired boot demo no longer prints
+    `AUD: full ok`.
   - D (9 deferred minors, addressed 2026-09-25): (1) `/* bound:
     V2_IPC_Q */` on the 4 loops (`tests/test_v2ipc.c` ×3 +
     `kernel/ipc.h:102`); (2) QDESTROY sweep re-indent, whitespace-only
@@ -593,11 +597,15 @@ per-function where not).
     band, RPC tags) + `compositor.c` (z-order, occlusion, hit/raise) +
     `userspace/gui/gui_hw.c` (L1 display server: bus-0 ECAM scan,
     bochs bind, LFB + 4 MB RAM compositor arena, terminal FILL and
-    window RPCs on EP10, `GUI_TID 10`/`GUI_QUBE 8`/`GUI_EP 10`,
+    window RPCs on EP10, `GUI_TID 10`, EP == tid by convention,
     `R_OK 0`/`R_DENY -1`) + `userspace/gui/gui_start.S`
     (vault-start clone) built as `userspace/build/gui.elf`, packed as
     initrd index 10 (`tools/mkinitrd.sh` order 0–10) and SPAWNed at
-    boot into tid 10 / qube 8 (`kernel/kboot.c`, `[spawn] gui ELF ok`).
+    boot into tid 10 (`kernel/kboot.c`, `[spawn] gui ELF ok`). Boot
+    placement leaves gui in qube 0: `V2_BOOT_ISOLATED` contains only
+    vault and cryptblk, so the `QUBE_GUI` label is reserved, has no
+    `topology.h` owner row, and no QX grant is needed for the
+    thread-0 client (both sit in qube 0).
   - S4d boot demo (`kernel/user.c`, thread 0): WM_CREATE two
     overlapping 300×200 windows, WM_FILL + WM_TEXT each client area,
     then COMPOSE. Every call is SEND EP10 + reply RECV EP0 expecting
@@ -617,30 +625,34 @@ per-function where not).
     bound replay (`Qubes_B.thy` `c_max_qubes = 9`,
     `Qubes_D.thy` `FDE_C_MAX_THREADS = 11`); svc/rpc tables unchanged.
   - Layers (binding): L0 address mechanics (kernel maps leaves only,
-    no display code) / L1 display server (gui ELF tid 10 qube 8: binds
-    PCI, owns LFB + 4 MB RAM compositor arena, paints the terminal
-    surface, chrome and window composites) / L2 client demo (thread 0
-    qube 0: no hardware touch — pixels only through WM RPCs, replies
-    on EP0). Invariants: (a) exactly one hardware path (LFB + ECAM +
-    arena windows ONLY in tid-10 tables via `vm_wire_device_leaves`;
-    kernel holds no display code — no PCI structs, no pixel math —
-    mechanics only); (b) all cross-layer traffic is addressed IPC with
-    kernel-stamped senders (client→server call on EP10 via one
-    qube0→gui QX grant, server→client reply to stamped snd on EP0);
-    (c) least privilege per layer (a client names pixels only through
-    rectangles validated against its own surface; it cannot reach the
-    LFB, the chrome, another window's surface, or the terminal
-    surface). The arena adds no threads, endpoints, qubes, caps or
-    frames.
-  - Bump set 11/11/9/40 (all-or-nothing): `V2_CAP_THREADS`/`NTHREADS`
+    no display code) / L1 display server (gui ELF tid 10, qube 0:
+    binds PCI, owns LFB + 4 MB RAM compositor arena, paints the
+    terminal surface, chrome and window composites) / L2 client demo
+    (thread 0 qube 0: no hardware touch — pixels only through WM
+    RPCs, replies on EP0). Invariants: (a) exactly one hardware path
+    (LFB + ECAM + arena windows ONLY in tid-10 tables via
+    `vm_wire_device_leaves`; kernel holds no display code — no PCI
+    structs, no pixel math — mechanics only); (b) all cross-layer
+    traffic is addressed IPC with kernel-stamped senders (client→server
+    call on EP10, server→client reply to the stamped sender on EP0;
+    both parties are in qube 0, so the raw gate's same-qube rule
+    admits them without a QX grant); (c) least privilege per layer (a
+    client names pixels only through rectangles validated against its
+    own client area; it cannot reach the LFB, the chrome, another
+    window's surface, or the terminal surface). The arena adds no
+    threads, endpoints, qubes, caps or frames.
+  - Bump set 11/11/9 (all-or-nothing): `V2_CAP_THREADS`/`NTHREADS`
     10→11, `V2_NEP`/`max_eps` 10→11 (EP10 must exist for the server's
-    RECV; `_Static_assert` 11<=11 holds; `V2_MSG_MAX 4`/`V2_IPC_Q 16`/
-    `V2_AUDIT_MAX 64` unchanged), `V2_QUBES_MAX` 8→9 (`qube_next`
-    ends at 9), `V2_FRAMES_MAX` 32→40 (gui image ~2 pages measured;
-    the LFB is MMIO-leaf range, never pool frames); next growth forces
-    WCET re-analysis + proof replay. One QX grant qube0→gui (tid 10
-    slot 9; covers server replies, A's FILLs ride tid-0's in-place QX
-    root — S3 shape).
+    RECV; `_Static_assert` 11<=11 holds), `V2_QUBES_MAX` 8→9 (the
+    label catalog grows; boot placement consumes no new label, so
+    `qube_next` stays 1). `V2_MSG_MAX 4`, `V2_IPC_Q 32`,
+    `V2_FRAMES_MAX 128`, `V2_CAP_SLOTS 64` and `V2_AUDIT_MAX 64` are
+    unchanged; the gui ELF maps eight 4 KiB pages (vpns 0–7), and
+    the LFB/ECAM/arena are MMIO or fixed display RAM, never pool
+    frames. Next growth forces WCET re-analysis + proof replay. No QX
+    grant is added: the display server and its thread-0 client both
+    live in qube 0, and the server replies to the kernel-stamped
+    sender on EP0.
   - REFINEMENTS vs the S4a spec: (a) bochs-display via minimal bus-0
     PCI scan (QEMU offers bochs/ramfb/virtio-gpu; bochs chosen for the
     PCI-bar precedent matching the virtio scan; bus-0-only — QEMU
@@ -678,7 +690,7 @@ per-function where not).
     actions; Stage 4 time/console, USB HCI + `usb` qube, RX-from-wire,
     live AppVM→firewall→net traffic, §7 non-goals unchanged.
 - **S4c — VirtIO keyboard/mouse input + single-qube console.**
-  - BUILT 2026-10-04: gui ELF (tid 10, qube 8) binds virtio-input over
+  - BUILT 2026-10-04: gui ELF (tid 10, qube 0) binds virtio-input over
     tid-10-only U-leaves (`l1_t[10][9]` kbd / `l1_t[10][10]` mouse, each
     one page via `vm_wire_device_leaves`, `DEVMMIO: owner pages distinct`;
     `KBD_IRQ_BIT 0x4` /
@@ -696,8 +708,8 @@ per-function where not).
     attach on the QEMU cmdline (`verify.sh`, conditional in
     `run_qemu.sh`); proved by the `ipc_s4c_*` / `input_*` pins in
     `V2_C.thy` (0 sorry, 0 axioms; `max_eps = 11` unchanged). No bump:
-    `gui.elf` stays 9 mapped pages (max vpn 8, slot-9 QX grant; font
-    trimmed to 128 glyphs with a `ch & 0x7F` render mask).
+    `gui.elf` maps eight 4 KiB pages (vpns 0–7; font trimmed to 128
+    glyphs with a `ch & 0x7F` render mask).
   - SCOPE-OUT (model gap, deliberate): the pins cover notify/wait
     integrity + transport ownership; the kboot post-halt wake path
     (`halt_ctx`, SIE re-enable, wake-delivery, schedule-from-handler)

@@ -88,11 +88,11 @@ minted at creation by AdminVM; the label travels on every IPC (like
 |---|---|---|
 | Xen VM boundary | H-ext two-stage `satp` + per-qube VSpace + PMP + CHERI bounds per thread | [TODO] S1-deferred (VSpace+cap isolation shipped instead; see S1 BUILT note in §11) |
 | dom0 | AdminVM (U-mode server, no ambient caps) | [HAVE] S2: `userspace/adminvm/v2_main.c` |
-| qrexec + policy | `qrexec_server`: typed RPC over Endpoints, policy table, confirm path | [HAVE] S2: `userspace/qrexec_server/v2_main.c`; live T_CALL legs BUILT 2026-09-24 (markers `QREXEC: admin registered` + `VAULT: live ok` + `AUD: deny rpc=2`, see §11 S2 note) |
+| qrexec + policy | `qrexec_server`: typed RPC over Endpoints, policy table, confirm path | [HAVE] S2: `userspace/qrexec_server/v2_main.c`; staged, not booted (S9/R4.4). Live T_CALL legs BUILT 2026-09-24 are historical; their boot markers (`QREXEC: admin registered` + `VAULT: live ok` + `AUD: deny rpc=2`) are retired. Routing lives in `userspace/include/services/topology.h`, host-pinned by `tests/test_topology.c` + `tests/test_v2ipc.c` |
 | NetVM/FirewallVM split | `net` qube (`userspace/net/v2_main.c` → `userspace/build/net.elf`, initrd 4, thread 6, qube 5) + `firewall` filter server (`userspace/firewall/fw.h` + `userspace/firewall/v2_main.c` → `userspace/build/firewall.elf`, initrd 3, thread 5, qube 4); host tests `tests/test_netfw.c` + `tests/test_qargs.c`; proofs `kernel/isabelle/Qubes_C.thy` | [HAVE] S3 (USB HCI still TODO) |
 | Encrypted storage | `cryptblk` qube (blk MMIO+IRQ, sector AEAD, `/dev/blk0` ciphertext + `/` plaintext views: `userspace/cryptblk/v2_main.c` → `userspace/build/cryptblk.elf`, initrd 9, thread 9, qube 7) + `vault` qube (KEKs/VMK, per-label slot release: `userspace/vault/v2_main.c` → `userspace/build/vault.elf`, initrd 8, thread 8, qube 6); crypto `userspace/crypt/`; host tests `tests/test_aead.c` + `tests/test_crypt.c`; proofs `kernel/isabelle/Qubes_D.thy` | [HAVE] FDE (templates/overlays/disposables/updates/backup stay TODO) |
 | USBVM | `usb` qube + new USB HCI driver (bulk-only first, no isochronous) | [TODO] S3 |
-| GUI domain | `gui` server (`userspace/gui/gui_hw.c` → `userspace/build/gui.elf`, initrd 10, thread 10, qube 8; terminal FILL 6 + WM tags 7/8/9/10/11/12, R_OK 0/R_DENY -1; host tests `tests/test_gui.c` + `tests/test_compositor.c`; proofs `max_eps = 11` + `pci_scan_covers`-family in `kernel/isabelle/V2_C.thy`) | [HAVE] S4a–S4d display stack: bochs bind + terminal/window surfaces; S4d BUILT 2026-11-08 (4 MB tid-10-only arena: 800×600 terminal + 4×400×300 client surfaces, server-painted chrome, z-ordered damage-tracked present; markers `GUI: desktop ready` / `GUI: composed ok`); input markers `INPUT: kbd found` / `INPUT: mouse found` + `GUI: keyboard ready` / `GUI: mouse ready` / `GUI: serial input ready`; focus/clipboard stay [TODO] |
+| GUI domain | `gui` server (`userspace/gui/gui_hw.c` → `userspace/build/gui.elf`, initrd 10, thread 10, qube 0; terminal FILL 6 + WM tags 7/8/9/10/11/12, R_OK 0/R_DENY -1; host tests `tests/test_gui.c` + `tests/test_compositor.c`; proofs `max_eps = 11` + `pci_scan_covers`-family in `kernel/isabelle/V2_C.thy`) | [HAVE] S4a–S4d display stack: bochs bind + terminal/window surfaces; S4d BUILT 2026-11-08 (4 MB tid-10-only arena: 800×600 terminal + 4×400×300 client surfaces, server-painted chrome, z-ordered damage-tracked present; markers `GUI: desktop ready` / `GUI: composed ok`); input markers `INPUT: kbd found` / `INPUT: mouse found` + `GUI: keyboard ready` / `GUI: mouse ready` / `GUI: serial input ready`; qube 0 by boot placement (`QUBE_GUI` reserved, no owner row, no QX grant); per-qube clients/focus/clipboard stay [TODO] |
 | TemplateVM + overlays | `vfs_server` extensions: ro root caps + per-qube rw overlay, COW | [TODO] S5 |
 | DisposableVMs | `mem_server` overlay-from-template + destroy-on-close | [TODO] S5 |
 | Updates | atomic template swap + hash pin + rollback slot | [TODO] S5 |
@@ -225,8 +225,9 @@ usb         AdminVM     device.attach ask   "attach USB device?"
     with `QUB: xread denied`, QCREATE/QDESTROY, RECV stamp
     `(a0=nw,a1=sender,a2=qube,a3=ovf)`); NTHREADS 4→6.
     Host tests `tests/test_qlabels.c` + `tests/test_qube_policy.c`
-    (`verify.sh [1f]`); smoke markers `QUB: qube0 qube1 up`,
-    `QUB: xread denied`. Proofs: `Qubes_B.thy` (`raw_ok_same/cross`,
+    (`verify.sh [1f]`). The former boot markers (`QUB: qube0 qube1
+    up`, `QUB: xread denied`) are retired with the staged qube demo;
+    the gate logic stays host/Isabelle-pinned. Proofs: `Qubes_B.thy` (`raw_ok_same/cross`,
     `c_q_call_refines`, `c_q_destroy_refines`, preservation + mutants,
     C(8)-vs-spec(16) strictness pin (`mutant_b_c9_bad` +
     `mutant_b_c9_spec_ok`).
@@ -236,28 +237,27 @@ usb         AdminVM     device.attach ask   "attach USB device?"
   - BUILT 2026-09-19: `userspace/qrexec_server/v2_main.c` (boot policy
     work→vault `keys.sign` ask / `clipboard` deny, T_CALL/T_DECIDE broker
     path, `QREXEC:`/`AUD:` transcript) + `userspace/adminvm/v2_main.c`
-    (HELLO-register, T_ASK prompt display, T_DECIDE verdict; auto-approve
-    — no GETC in the UABI, so the Ask leg is display-only), initrd
-    indexes 1–2 (`tools/mkinitrd.sh`: mem_server 0, qrexec 1, adminvm 2),
-    SPAWNed at boot (`[spawn] qrexec/adminvm ELF ok`;
-    `v2_user.ld` `ALIGN(4096)` fix for the second LOAD). Smoke markers
-    `QREXEC: ask` / `QREXEC: allow` / `QREXEC: deny` + `AUD: 3 entries`; semantics pinned by
+    (HELLO-register, T_ASK prompt display, T_DECIDE verdict; deny by
+    default — no GETC in the UABI, so T_DECIDE carries byte 0), packed
+    as initrd indexes 1–2 before staging (S9/R4.4;
+    `userspace/STAGING.md`; `v2_user.ld` `ALIGN(4096)` fix for the
+    second LOAD). The former boot markers (`QREXEC: ask/allow/deny`,
+    `AUD: 3 entries`) are retired; semantics stay pinned by
     `c_decide_eq` (`Qubes_B.thy`). Demo RPCs are arg-less (T_DECIDE
     forwards zeros).
-  - Live T_CALL→ASK→DECIDE→DELIVER BUILT 2026-09-24 (deferred-A):
+  - Live T_CALL→ASK→DECIDE→DELIVER BUILT 2026-09-24 (deferred-A;
+    historical now that the services are staged, S9/R4.4):
     per-thread EPs (`V2_NEP 10`, `eps[]`, RECV-own-EP rule,
     `kernel/kboot.c`; host tests `tests/test_v2ipc.c`; proofs
     `ep_separation_send` / `ep_separation_recv` + `no_cross_deliver`
-    in `V2_C.thy`); broker `svc_of_qube` + as-built `rpc_svc` routing
-    with collapsed-dst `QREXEC_QUBE` retired
-    (`userspace/qrexec_server/v2_main.c`); grants (tid-3 FDE line
-    reused + qube0→admin tid 4 slot 9); admin HELLO→EP3 / RECV EP4 /
-    `NOTIFY(0,2)` / WAIT (`userspace/adminvm/v2_main.c`); thread-A
-    SEND+RECV legs (`kernel/user.c`); vault rpc-switch
-    (`userspace/vault/v2_main.c`); smoke markers `QREXEC: admin
-    registered` + `VAULT: live ok` + `AUD: deny rpc=2` (`verify.sh
-    [4/4]`). Refinements + closed holes (EP0 misdelivery, dead admin
-    registration, collapsed-dst misrouting) + B/C/D remainder in
+    in `V2_C.thy`); broker routing now lives in
+    `userspace/include/services/topology.h` (`ml_svc_of_qube` /
+    `ml_rpc_qube`, checked by `tests/test_topology.c`) with the
+    collapsed-dst `QREXEC_QUBE` retired; the thread-A SEND+RECV legs,
+    their grants, and the `QREXEC: admin registered` / `VAULT: live
+    ok` / `AUD: deny rpc=2` smoke markers were removed with the boot
+    demo. Refinements + closed holes (EP0 misdelivery, dead admin
+    registration, collapsed-dst misrouting) + B/C/D remainder stay in
     `V2_DESIGN.md` §9 deferred-A entry.
 - **S3 — Net/firewall/USB split.** `net` qube (existing driver), `firewall`
   filter server, USB HCI driver + `usb` qube. *Demo:* AppVM web fetch
@@ -266,12 +266,15 @@ usb         AdminVM     device.attach ask   "attach USB device?"
     `userspace/firewall/fw.h` + `userspace/firewall/v2_main.c` →
     `userspace/build/firewall.elf` (initrd 3, thread 5, qube 4) and
     `userspace/net/v2_main.c` → `userspace/build/net.elf` (initrd 4,
-    thread 6, qube 5); NTHREADS 6→8 at the `V2_CAP_THREADS` cap bound.
+    thread 6, qube 5) are explicit build targets, staged and not in
+    the boot image (S9/R4.4; `userspace/STAGING.md`); NTHREADS 6→8 at
+    the `V2_CAP_THREADS` cap bound.
     Host tests `tests/test_qargs.c` + `tests/test_netfw.c` (`verify.sh
-    [1f]`); smoke markers `NETQ: labels ok`, `FW: allow` / `FW: deny` /
-    `FW: up`, `NET: up`, `LEAK: denied`, `SPOOF: ignored`, `AUD:`,
-    `DEVMMIO: owner pages distinct`, `NET: link up` / `NET: tx ok` / `NET: irq ok`
-    (`verify.sh [4/4]`); proofs `kernel/isabelle/Qubes_C.thy` (69 lemmas:
+    [1f]`); the former smoke markers (`NETQ: labels ok`, `FW:
+    allow/deny/up`, `NET: up`, `LEAK: denied`, `SPOOF: ignored`,
+    `AUD:`, `NET: link up/tx ok/irq ok`) are retired with the staged
+    services. The kernel device-probe marker `DEVMMIO: owner pages
+    distinct` still prints at boot. Proofs `kernel/isabelle/Qubes_C.thy` (69 lemmas:
     `packet_integrity`, `deliver_allow_pins`, `net_trust_deliver`,
     `fw_default_deny_nomatch`, `mmio_tid6_only`, `irq_of_index_valid`,
     `c_decide_args_eq`; hash reasoning over the `pkt_hash` byte-sum
@@ -290,8 +293,9 @@ usb         AdminVM     device.attach ask   "attach USB device?"
     `userspace/gui/gui_hw.c` (L1 server: bus-0 ECAM scan, bochs bind,
     LFB-leaf paint, FILL loop on EP10) + thread-A 4 FILL legs
     (`kernel/user.c`, retired by the S4d demo) + boot wiring
-    (`kernel/kboot.c`: tid 10/qube 8/EP10, `l1_t[10][6]`/`[7]`
-    leaves, qube0→gui QX grant; bump set 11/11/9/40).
+    (`kernel/kboot.c`: tid 10 / qube 0 / EP10, `l1_t[10][6]`/`[7]`
+    leaves, no QX grant — the thread-0 client shares qube 0; bump set
+    11/11/9).
     Host test `tests/test_gui.c` (`verify.sh [1f]`); the S4a
     `GUI: up` / `GUI: fill ok` markers were retired by S4d, which
     gates `GUI: desktop ready` / `GUI: composed ok` (`verify.sh
@@ -361,8 +365,9 @@ usb         AdminVM     device.attach ask   "attach USB device?"
   fail-closed allow via `qube_audit_room`/`qube_audit_allow`
   (`kernel/qube.h`) + the two broker allow arms
   (`userspace/qrexec_server/v2_main.c`); host test extended
-  (`tests/test_qube_policy.c`, `verify.sh [1f]`); self-test marker
-  `AUD: full ok` (`kernel/kboot.c`, `verify.sh [4/4]`); model
+  (`tests/test_qube_policy.c`, `verify.sh [1f]`); the former in-kernel
+  self-test leg and its `AUD: full ok` boot marker were retired with
+  the qube demo; model
   `max_audit = 64` + `audit_full_blocks_allow` / deny-still-proceeds
   (`decide_always_dequeues`, `deny_appends_or_drops`) + preservation
   (`audit_preserved_capped`) in `kernel/isabelle/Qubes_A.thy` with
@@ -372,7 +377,8 @@ usb         AdminVM     device.attach ask   "attach USB device?"
   qube-lifecycle aliases — `T_DEAD 3` distinct from `T_BLOCKED 2`
   (`kernel/kboot.c`), all state sites audited, the 3 SPAWN/FORK/
   QCREATE scans simplified to `state == T_DEAD` alone, gated by the
-  byte-identical transcript (zero `verify.sh` change). (D)
+  host suite with zero `verify.sh` change at the time (the boot demo
+  that printed the qube transcript has since been retired). (D)
   demo-convention brittleness — still open (minor; harness owner:
   `verify.sh`/`run_qemu.sh` hardening); the other 8 deferred minors
   are addressed (one rejected with reviewer sign-off — empty-take
