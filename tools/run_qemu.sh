@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
 # MoonlightOS QEMU runner - v2 S-mode kernel under OpenSBI
-# Usage: tools/run_qemu.sh [elf] [--nographic|--gdb|--trace-int]
+# Usage: tools/run_qemu.sh [elf] [--nographic|--gdb|--trace-int|--no-reboot]
 # The flag may also be passed as $1 (elf defaults to kernel/build/moonlight.elf).
 if [[ "${1:-}" == --* ]]; then
   ELF="kernel/build/moonlight.elf"
@@ -76,15 +76,25 @@ if [ "$DISP" != "-nographic" ]; then
     VGA_ARGS="-device virtio-gpu-device"
   fi
 
-  # Keyboard + mouse: virtio-input over MMIO (riscv-virt has no PS/2).
+  # Keyboard + pointer: virtio-input over MMIO (riscv-virt has no PS/2).
   # The graphical window feeds these devices; kbd.c merges kbd with the
   # UART. Absent headless: the driver logs UART-only fallback and the
-  # shell stays on serial. S4c input needs both dev-18 transports for
-  # kernel discovery (first=mouse, second=kbd).
+  # shell stays on serial.
+  #
+  # The POINTER IS A TABLET when the build has one: virtio-tablet-device is
+  # an absolute device, so the guest cursor follows the host cursor 1:1 and
+  # needs no pointer grab - which is why a relative virtio-mouse appears
+  # dead in a GTK window until it is clicked, and inside VNC at all. The
+  # guest handles both (EV_ABS and EV_REL), so a mouse-only QEMU still
+  # works; only ONE pointer device may be attached, because the kernel
+  # discovery tells them apart by attach order (last listed = first found
+  # = the pointer slot, the other dev-18 is the keyboard).
   if $QEMU -device help 2>&1 | grep -q "virtio-keyboard-device"; then
     KBD_ARGS="-device virtio-keyboard-device"
   fi
-  if $QEMU -device help 2>&1 | grep -q "virtio-mouse-device"; then
+  if $QEMU -device help 2>&1 | grep -q "virtio-tablet-device"; then
+    MOUSE_ARGS="-device virtio-tablet-device"
+  elif $QEMU -device help 2>&1 | grep -q "virtio-mouse-device"; then
     MOUSE_ARGS="-device virtio-mouse-device"
   fi
 fi
@@ -158,14 +168,25 @@ if [[ "$*" == *"--trace-int"* ]]; then
   LOG_ARGS="-d guest_errors,int,cpu_reset"
 fi
 
+# Machine lifecycle: the guest owns reset/shutdown through SBI SRST, which the
+# shell reaches with `reboot`/`poweroff` (V2_POWER, init thread only). QEMU has
+# to HONOUR a guest reset for `reboot` to mean anything, so -no-reboot is NOT
+# passed by default: the guest resets, re-enters OpenSBI and boots again in the
+# same window. Scripts that drive one boot pass --no-reboot, where a guest
+# reset would turn into a boot loop.
+REBOOT_ARGS=""
+if [[ "$*" == *"--no-reboot"* ]]; then
+  REBOOT_ARGS="-no-reboot"
+fi
+
 # GDB support
 if [[ "$*" == *"--gdb"* ]]; then
   echo "GDB on :1234 - connect with: riscv64-unknown-elf-gdb $ELF -ex 'target remote :1234'"
   # shellcheck disable=SC2086
-  exec $QEMU $CHERI_ARGS -m 256M $BIOS_ARGS -kernel "$ELF" $NET_ARGS $RNG_ARGS $VIRTIO_MODERN $VGA_ARGS $KBD_ARGS $MOUSE_ARGS $DISK_ARGS -S -s -serial mon:stdio $LOG_ARGS -no-reboot
+  exec $QEMU $CHERI_ARGS -m 256M $BIOS_ARGS -kernel "$ELF" $NET_ARGS $RNG_ARGS $VIRTIO_MODERN $VGA_ARGS $KBD_ARGS $MOUSE_ARGS $DISK_ARGS -S -s -serial mon:stdio $LOG_ARGS $REBOOT_ARGS
 fi
 
-echo "QEMU: $QEMU $CHERI_ARGS $DISP $VGA_ARGS $KBD_ARGS $MOUSE_ARGS $DISK_ARGS $NET_ARGS $VIRTIO_MODERN $BIOS_ARGS -kernel $ELF -no-reboot $LOG_ARGS"
+echo "QEMU: $QEMU $CHERI_ARGS $DISP $VGA_ARGS $KBD_ARGS $MOUSE_ARGS $DISK_ARGS $NET_ARGS $VIRTIO_MODERN $BIOS_ARGS -kernel $ELF $REBOOT_ARGS $LOG_ARGS"
 if [ -n "$DISK_ARGS" ]; then
   echo "(virtio-blk disk: $DISK 256M raw, owned by the userspace block compartment; --no-disk boots diskless)"
 else
@@ -177,5 +198,6 @@ else
   echo "(shell in the QEMU window; serial keeps the boot log)"
 fi
 echo "(use --trace-int to re-enable -d int logging)"
+echo "(reboot/poweroff at the moonsh prompt work; --no-reboot turns a guest reset into an exit)"
 # shellcheck disable=SC2086
-exec $QEMU $CHERI_ARGS -m 256M $BIOS_ARGS -kernel "$ELF" $NET_ARGS $RNG_ARGS $VIRTIO_MODERN $DISP $VGA_ARGS $KBD_ARGS $MOUSE_ARGS $DISK_ARGS -serial mon:stdio $LOG_ARGS -no-reboot
+exec $QEMU $CHERI_ARGS -m 256M $BIOS_ARGS -kernel "$ELF" $NET_ARGS $RNG_ARGS $VIRTIO_MODERN $DISP $VGA_ARGS $KBD_ARGS $MOUSE_ARGS $DISK_ARGS -serial mon:stdio $LOG_ARGS $REBOOT_ARGS

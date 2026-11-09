@@ -109,7 +109,7 @@ build/tty.elf: tty/main.c tty/tty.c lib/ipc_helpers.c $(LIB) lib/v2_start.S v2_u
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ tty/main.c tty/tty.c lib/ipc_helpers.c $(LIB) lib/v2_start.S
 	ls -lh $@
 
-build/gui.elf: gui/gui_hw.c gui/compositor.c gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c lib/moonlight.c v2_user.ld gui/rect.h gui/pci.h gui/virtio_input.h gui/input.h gui/surf.h gui/wm.h gui/compositor.h gui/chrome.h gui/display.h gui/cursor.h
+build/gui.elf: gui/gui_hw.c gui/compositor.c gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c lib/moonlight.c v2_user.ld gui/rect.h gui/pci.h gui/virtio_input.h gui/input.h gui/surf.h gui/wm.h gui/compositor.h gui/chrome.h gui/display.h gui/cursor.h gui/icons.h
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) -I gui $(LDFLAGS_V2) -Wl,--no-undefined -o $@ gui/gui_hw.c gui/compositor.c gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c lib/moonlight.c
 	ls -lh $@

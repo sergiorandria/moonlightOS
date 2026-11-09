@@ -22,21 +22,21 @@ static void reset(void)
 int main(void)
 {
     wm_info_t wi;
-    wm_info_t order[WM_N];
+    uint32_t order[WM_N];
 
     printf("=== test_compositor ===\n");
 
     CHECK(wm_compose() == 0, "empty");
-    CHECK(wm_create(0, 0, 20, 40, 40) == 0, "create 0");
+    CHECK(wm_create(0, 0, 20, 40, 48) == 0, "create 0");
     CHECK(wm_compose() == 1, "one visible");
-    CHECK(wm_compose_stub() == wm_compose(), "legacy alias");
+    CHECK(wm_active() == 0, "only window is active");
 
     /* Identical rect on top fully hides the older window. */
-    CHECK(wm_create(1, 0, 20, 40, 40) == 0, "create 1");
+    CHECK(wm_create(1, 0, 20, 40, 48) == 0, "create 1");
     CHECK(wm_compose() == 1, "exact overlap hides lower");
 
     /* A small window above leaves the middle window partly visible. */
-    CHECK(wm_create(2, 10, 20, 20, 40) == 0, "create 2");
+    CHECK(wm_create(2, 10, 20, 20, 48) == 0, "create 2");
     CHECK(wm_compose() == 2, "partial occlusion keeps both");
 
     /* Removing the full cover exposes the bottom window again. */
@@ -44,29 +44,29 @@ int main(void)
     CHECK(wm_compose() == 2, "destroy exposes lower");
 
     /* A new full-frame window covers everything below it. */
-    CHECK(wm_create(3, 0, 20, 40, 40) == 0, "create 3");
+    CHECK(wm_create(3, 0, 20, 40, 48) == 0, "create 3");
     CHECK(wm_compose() == 1, "top window covers all");
 
     /* Destroy and recreate: z-order is fresh, slot is reusable. */
     CHECK(wm_destroy(3) == 0, "destroy 3");
     CHECK(wm_compose() == 2, "uncovered again");
-    CHECK(wm_create(3, 0, 20, 40, 40) == 0, "recreate 3");
+    CHECK(wm_create(3, 0, 20, 40, 48) == 0, "recreate 3");
     CHECK(wm_compose() == 1, "recreated on top");
 
     /* Union coverage: two adjacent windows together hide a lower one,
      * though neither hides it alone. */
     reset();
-    CHECK(wm_create(0, 0, 20, 40, 40) == 0, "union base");
-    CHECK(wm_create(1, 0, 20, 20, 40) == 0, "union left");
-    CHECK(wm_create(2, 20, 20, 20, 40) == 0, "union right");
+    CHECK(wm_create(0, 0, 20, 40, 48) == 0, "union base");
+    CHECK(wm_create(1, 0, 20, 20, 48) == 0, "union left");
+    CHECK(wm_create(2, 20, 20, 20, 48) == 0, "union right");
     CHECK(wm_compose() == 2, "union hides base");
 
     /* Validation fails closed. */
-    CHECK(wm_create(0, 0, 20, 40, 40) == -1, "duplicate id");
-    CHECK(wm_create(3, 0, 0, 40, 40) == -1, "chrome row rejected");
-    CHECK(wm_create(3, 0, 20, 0, 40) == -1, "zero width rejected");
-    CHECK(wm_create(3, 790, 20, 40, 40) == -1, "off-frame rejected");
-    CHECK(wm_create(4, 0, 20, 40, 40) == -1, "id out of range");
+    CHECK(wm_create(0, 0, 20, 40, 48) == -1, "duplicate id");
+    CHECK(wm_create(3, 0, 560, 40, 48) == -1, "taskbar band rejected");
+    CHECK(wm_create(3, 0, 20, 0, 48) == -1, "zero width rejected");
+    CHECK(wm_create(3, 790, 20, 40, 48) == -1, "off-frame rejected");
+    CHECK(wm_create(4, 0, 20, 40, 48) == -1, "id out of range");
     CHECK(wm_destroy(3) == -1, "destroy unused");
     CHECK(wm_destroy(9) == -1, "destroy bad id");
 
@@ -94,9 +94,57 @@ int main(void)
 
     /* wm_order: bottom first, last entry is the top window. */
     CHECK(wm_order(order, WM_N) == 2, "order count");
-    CHECK(order[0].id == 3 && order[1].id == 2, "order after raise");
+    CHECK(order[0] == 3 && order[1] == 2, "order after raise");
     CHECK(wm_order(order, 1) == 1, "order cap");
     CHECK(wm_order(NULL, WM_N) == 0, "order null");
+
+    /* Title-bar drag: wm_move keeps the size and z, re-checks placement. */
+    reset();
+    CHECK(wm_create(1, 100, 50, 300, 200) == 0, "move create");
+    CHECK(wm_move(1, 200, 100) == 0, "move ok");
+    CHECK(wm_get(1, &wi) == 0 && wi.x == 200 && wi.y == 100 && wi.w == 300 && wi.h == 200,
+          "move applied");
+    CHECK(wm_move(1, 501, 100) == -1, "move off the right edge");
+    CHECK(wm_move(1, 100, 373) == -1, "move onto the taskbar");
+    CHECK(wm_get(1, &wi) == 0 && wi.x == 200 && wi.y == 100, "rejected moves leave the rect");
+    CHECK(wm_move(1, 0, 0) == 0, "move to the origin");
+    CHECK(wm_hit(150, 10) == 1, "hit follows the move");
+    CHECK(wm_move(9, 0, 0) == -1, "move bad id");
+    CHECK(wm_move(0, 0, 0) == -1, "move unused");
+
+    /* Titles: "Window N" until the owner names the window, four bytes at a
+     * time, and a short final chunk truncates instead of leaving the old
+     * tail behind. */
+    reset();
+    CHECK(wm_create(1, 10, 10, 100, 100) == 0, "title create");
+    CHECK(wm_get(1, &wi) == 0 && wi.title[0] == 'W' && wi.title[6] == ' ' && wi.title[7] == '1',
+          "default title");
+    CHECK(wm_set_title(1, 0, 0x006C6946u) == 0, "title chunk 1"); /* "Fil" */
+    CHECK(wm_set_title(1, 3, 0x00007365u) == 0, "title chunk 2"); /* "es" */
+    CHECK(wm_get(1, &wi) == 0 && wi.title[0] == 'F' && wi.title[4] == 's' && wi.title[5] == '\0',
+          "title assembled");
+    CHECK(wm_set_title(1, 0, 0x006E6F4Du) == 0, "title shorter"); /* "Mon" */
+    CHECK(wm_get(1, &wi) == 0 && wi.title[2] == 'n' && wi.title[3] == '\0', "short chunk truncates");
+    CHECK(wm_set_title(9, 0, 'x') == -1, "title bad id");
+    CHECK(wm_set_title(1, WM_TITLE_MAX - 1, 'x') == -1, "title offset out of range");
+
+    /* Minimize hides the window from hit-testing, painting and the active
+     * set, but keeps the record so the taskbar can restore it. */
+    reset();
+    CHECK(wm_create(0, 0, 20, 40, 48) == 0, "min create 0");
+    CHECK(wm_create(1, 10, 30, 40, 48) == 0, "min create 1");
+    CHECK(wm_active() == 1, "top window active");
+    CHECK(wm_minimize(1) == 0, "minimize 1");
+    CHECK(wm_minimized(1) == 1, "minimized flag");
+    CHECK(wm_hit(20, 40) == 0, "minimized window not hit");
+    CHECK(wm_order(order, WM_N) == 1 && order[0] == 0, "minimized not painted");
+    CHECK(wm_compose() == 1, "minimized not composed");
+    CHECK(wm_active() == 0, "active falls to the next window");
+    CHECK(wm_restore(1) == 0, "restore 1");
+    CHECK(wm_minimized(1) == 0, "restored flag");
+    CHECK(wm_active() == 1, "restored window is active");
+    CHECK(wm_minimize(9) == -1, "minimize bad id");
+    CHECK(wm_restore(9) == -1, "restore bad id");
 
     if (failures == 0)
         printf("PASS: compositor\n");

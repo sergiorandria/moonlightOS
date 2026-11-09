@@ -647,7 +647,7 @@ per-function where not).
     label catalog grows; boot placement consumes no new label, so
     `qube_next` stays 1). `V2_MSG_MAX 4`, `V2_IPC_Q 32`,
     `V2_FRAMES_MAX 128`, `V2_CAP_SLOTS 64` and `V2_AUDIT_MAX 64` are
-    unchanged; the gui ELF maps eight 4 KiB pages (vpns 0–7), and
+    unchanged; the gui ELF maps 16 4 KiB pages (vpns 0–15), and
     the LFB/ECAM/arena are MMIO or fixed display RAM, never pool
     frames. Next growth forces WCET re-analysis + proof replay. No QX
     grant is added: the display server and its thread-0 client both
@@ -708,7 +708,7 @@ per-function where not).
     attach on the QEMU cmdline (`verify.sh`, conditional in
     `run_qemu.sh`); proved by the `ipc_s4c_*` / `input_*` pins in
     `V2_C.thy` (0 sorry, 0 axioms; `max_eps = 11` unchanged). No bump:
-    `gui.elf` maps eight 4 KiB pages (vpns 0–7; font trimmed to 128
+    `gui.elf` maps 16 4 KiB pages (vpns 0–15; font trimmed to 128
     glyphs with a `ch & 0x7F` render mask).
   - SCOPE-OUT (model gap, deliberate): the pins cover notify/wait
     integrity + transport ownership; the kboot post-halt wake path

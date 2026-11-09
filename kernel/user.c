@@ -161,36 +161,130 @@ __attribute__((section(".utext"), noinline)) void user_a_main(void)
 {
     uint64_t m[4];
 
-    /* Window 0: outer (40,60) 300x200. */
+    /* Window 0 "Files": outer (330,150) 360x220, over the console's right
+     * half like a real desktop window. */
     m[0] = 7; /* GUI_RPC_WM_CREATE */
     m[1] = 0;
-    m[2] = (40UL << 16) | 60UL;
-    m[3] = (300UL << 16) | 200UL;
+    m[2] = (330UL << 16) | 150UL;
+    m[3] = (360UL << 16) | 220UL;
     gui_call(m, 4);
-    /* Window 1: outer (260,240) 300x200, overlapping window 0. */
+    /* Title, four bytes at a time: "File" then "s". */
+    m[0] = 13; /* GUI_RPC_WM_TITLE */
+    m[1] = 0;
+    m[2] = 0;
+    m[3] = (uint64_t)'F' | ((uint64_t)'i' << 8) | ((uint64_t)'l' << 16) | ((uint64_t)'e' << 24);
+    gui_call(m, 4);
+    m[2] = 4;
+    m[3] = (uint64_t)'s';
+    gui_call(m, 4);
+    /* Window 1 "Monitor": outer (390,250) 340x200, cascaded over 0. */
+    m[0] = 7;
     m[1] = 1;
-    m[2] = (260UL << 16) | 240UL;
-    m[3] = (300UL << 16) | 200UL;
+    m[2] = (390UL << 16) | 250UL;
+    m[3] = (340UL << 16) | 200UL;
     gui_call(m, 4);
-    /* Client area of window 0: (10,10) 100x50, 12-bit red. */
+    m[0] = 13;
+    m[1] = 1;
+    m[2] = 0;
+    m[3] = (uint64_t)'M' | ((uint64_t)'o' << 8) | ((uint64_t)'n' << 16) | ((uint64_t)'i' << 24);
+    gui_call(m, 4);
+    m[2] = 4;
+    m[3] = (uint64_t)'t' | ((uint64_t)'o' << 8) | ((uint64_t)'r' << 16);
+    gui_call(m, 4);
+    /* Client area of window 0 (354x193): a file browser, painted entirely
+     * by the client. The server never writes here - it only blits the
+     * surface - so this is the same hierarchy a real app would use, just
+     * exercised from the in-kernel demo. m[3] packs (12-bit rgb, w, h) in
+     * 10-bit fields, so every rect below stays under 1024 pixels wide. */
     m[0] = 10; /* GUI_RPC_WM_FILL */
     m[1] = 0;
-    m[2] = (10UL << 16) | 10UL;
-    m[3] = (0xF00UL << 20) | (100UL << 10) | 50UL;
+    m[2] = 0;                       /* white page */
+    m[3] = (0xFFFUL << 20) | (354UL << 10) | 193UL;
     gui_call(m, 4);
-    /* Client area of window 1: (10,10) 100x50, 12-bit blue. */
+    m[2] = 0;                       /* menu strip, XP's light chrome grey */
+    m[3] = (0xAAAUL << 20) | (354UL << 10) | 21UL;
+    gui_call(m, 4);
+    m[2] = (0UL << 16) | 21UL;      /* 1px rule under the menu strip */
+    m[3] = (0x888UL << 20) | (354UL << 10) | 1UL;
+    gui_call(m, 4);
+    m[2] = (0UL << 16) | 22UL;      /* task pane: XP's blue sidebar */
+    m[3] = (0x7ADUL << 20) | (116UL << 10) | 171UL;
+    gui_call(m, 4);
+    m[2] = (116UL << 16) | 22UL;    /* divider beside the sidebar */
+    m[3] = (0x48AUL << 20) | (1UL << 10) | 171UL;
+    gui_call(m, 4);
+    /* Sidebar rows, then the file rows in the list pane. */
+    m[2] = (8UL << 16) | 36UL;
+    m[3] = (0xDEFUL << 20) | (100UL << 10) | 1UL;
+    gui_call(m, 4);
+    m[2] = (8UL << 16) | 60UL;
+    gui_call(m, 4);
+    m[2] = (8UL << 16) | 84UL;
+    gui_call(m, 4);
+    m[2] = (128UL << 16) | 40UL;
+    m[3] = (0xEDCUL << 20) | (210UL << 10) | 1UL;
+    gui_call(m, 4);
+    m[2] = (128UL << 16) | 66UL;
+    gui_call(m, 4);
+    m[2] = (128UL << 16) | 92UL;
+    gui_call(m, 4);
+    m[2] = (128UL << 16) | 118UL;
+    gui_call(m, 4);
+    m[2] = (128UL << 16) | 144UL;
+    gui_call(m, 4);
+    /* Client area of window 1 (334x173): a dark instrument panel with a
+     * five-bar chart. Same rule: every pixel is the client's own. */
     m[1] = 1;
-    m[3] = (0x00FUL << 20) | (100UL << 10) | 50UL;
+    m[2] = 0;
+    m[3] = (0x013UL << 20) | (334UL << 10) | 173UL;
     gui_call(m, 4);
-    /* "Win0" in window 0 at client (8,8): VGA white on blue. */
+    m[2] = (10UL << 16) | 20UL;     /* plot frame: top, left, base */
+    m[3] = (0x666UL << 20) | (300UL << 10) | 1UL;
+    gui_call(m, 4);
+    m[2] = (10UL << 16) | 20UL;
+    m[3] = (0x666UL << 20) | (1UL << 10) | 131UL;
+    gui_call(m, 4);
+    m[2] = (10UL << 16) | 150UL;
+    m[3] = (0x666UL << 20) | (300UL << 10) | 1UL;
+    gui_call(m, 4);
+    /* Five green bars, 30px wide on a 55px pitch, growing from the base. */
+    m[3] = (0x4C6UL << 20) | (30UL << 10) | 40UL;
+    m[2] = (30UL << 16) | 110UL;
+    gui_call(m, 4);
+    m[3] = (0x4C6UL << 20) | (30UL << 10) | 70UL;
+    m[2] = (85UL << 16) | 80UL;
+    gui_call(m, 4);
+    m[3] = (0x4C6UL << 20) | (30UL << 10) | 55UL;
+    m[2] = (140UL << 16) | 95UL;
+    gui_call(m, 4);
+    m[3] = (0x4C6UL << 20) | (30UL << 10) | 95UL;
+    m[2] = (195UL << 16) | 55UL;
+    gui_call(m, 4);
+    m[3] = (0x4C6UL << 20) | (30UL << 10) | 60UL;
+    m[2] = (250UL << 16) | 90UL;
+    gui_call(m, 4);
+    /* Window 0's menu row: "File" "Edit" "View" in white on the blue band
+     * at client y=3. The window's NAME belongs to the server's caption - a
+     * client that paints its own title again would put two captions on one
+     * window - so the client's top band is a menu bar, exactly as an XP app
+     * uses that row. Each label is one 4-cell run at its own x. The band is
+     * the palette's light grey (VGA 7) so the text background matches the
+     * fill exactly: a glyph cell must never show a different shade. */
     m[0] = 11; /* GUI_RPC_WM_TEXT */
-    m[1] = (0UL << 30) | (8UL << 20) | (8UL << 10);
-    m[2] = (4UL << 16) | (4UL << 8) | 15UL;
-    m[3] = (uint64_t)'W' | ((uint64_t)'i' << 8) | ((uint64_t)'n' << 16) | ((uint64_t)'0' << 24);
+    m[2] = (4UL << 16) | (7UL << 8) | 0UL; /* len, bg VGA 7 (== 0xAAA band), fg 0 */
+    m[1] = (0UL << 30) | (8UL << 20) | (3UL << 10);
+    m[3] = (uint64_t)'F' | ((uint64_t)'i' << 8) | ((uint64_t)'l' << 16) | ((uint64_t)'e' << 24);
     gui_call(m, 4);
-    /* "Win1" in window 1 at client (8,8). */
-    m[1] = (1UL << 30) | (8UL << 20) | (8UL << 10);
-    m[3] = (uint64_t)'W' | ((uint64_t)'i' << 8) | ((uint64_t)'n' << 16) | ((uint64_t)'1' << 24);
+    m[1] = (0UL << 30) | (56UL << 20) | (3UL << 10);
+    m[3] = (uint64_t)'E' | ((uint64_t)'d' << 8) | ((uint64_t)'i' << 16) | ((uint64_t)'t' << 24);
+    gui_call(m, 4);
+    m[1] = (0UL << 30) | (104UL << 20) | (3UL << 10);
+    m[3] = (uint64_t)'V' | ((uint64_t)'i' << 8) | ((uint64_t)'e' << 16) | ((uint64_t)'w' << 24);
+    gui_call(m, 4);
+    /* "MON" in window 1 at client (10,4), light green on the dark panel. */
+    m[1] = (1UL << 30) | (10UL << 20) | (4UL << 10);
+    m[2] = (4UL << 16) | (0UL << 8) | 10UL;
+    m[3] = (uint64_t)'M' | ((uint64_t)'O' << 8) | ((uint64_t)'N' << 16);
     gui_call(m, 4);
     /* Compose: proves the windows reached the server and paint in order. */
     m[0] = 9; /* GUI_RPC_COMPOSE */

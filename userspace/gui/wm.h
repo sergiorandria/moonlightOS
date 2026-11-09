@@ -1,12 +1,14 @@
-/* userspace/gui/wm.h - Window placement math (S4d). Pure C.
+/* userspace/gui/wm.h - Window placement math (S4e).
  *
  * A window rectangle is the OUTER frame, chrome included. The compositor
  * paints that rectangle opaquely, so occlusion is computed on it. The
- * client area is (x+1, y+CHROME_H, w-2, h-CHROME_H-1); surf.h stores it in
- * a SURF_MAX_W-stride surface (narrow windows use only their prefix).
+ * client area is chrome_client_*() from chrome.h: border + title + client.
+ * surf.h stores the client in a SURF_MAX_W-stride surface, so a window is
+ * capped at SURF_MAX + frame — the arena has no room for larger surfaces.
  *
  * No LFB touch here: the gui ELF (tid 10) is the only compositor that may
- * paint; compositor.c owns z-order/hit-testing. */
+ * paint; compositor.c owns z-order/hit-testing.
+ */
 #ifndef GUI_WM_H
 #define GUI_WM_H
 
@@ -17,31 +19,75 @@
 
 #define WM_N 4
 #define WM_TITLE_H CHROME_H
-#define WM_MIN_W (8u + 8u)                              /* border + one title cell (title clips) */
-#define WM_MIN_H ((uint32_t)CHROME_H + 1u + 16u)        /* 16px client row */
-#define WM_MAX_W (SURF_MAX_W + 2u)                      /* frame + border */
-#define WM_MAX_H (SURF_MAX_H + CHROME_H + 1u)
+#define WM_TITLE_MAX 16 /* bytes, NUL-terminated */
+#define WM_MIN_W (2u * CHROME_BORDER + 8u)               /* border + one title cell */
+#define WM_MIN_H ((uint32_t)CHROME_H + (uint32_t)CHROME_BORDER + 16u) /* one client row */
+#define WM_MAX_W (SURF_MAX_W + 2u * CHROME_BORDER)       /* the surface is the cap */
+#define WM_MAX_H (SURF_MAX_H + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER)
 
 _Static_assert(WM_N <= SURF_N, "window count must fit the surface arena");
+_Static_assert(WM_MAX_H <= CHROME_WORK_H, "a capped window must fit the work area");
 
 static inline int wm_id_ok(uint32_t id)
 {
     return id < (uint32_t)WM_N;
 }
 
-/* Outer rect: fits the screen, keeps a usable client area, and starts below
- * the server-only chrome band. */
+/* Outer rect: fits the frame and the work area (the taskbar is chrome a
+ * window may never cover) and keeps a usable client area. */
 static inline int wm_place_ok(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 {
     if (w < WM_MIN_W || w > WM_MAX_W)
         return 0;
     if (h < WM_MIN_H || h > WM_MAX_H)
         return 0;
-    if (y < (uint32_t)WM_TITLE_H)
-        return 0; /* chrome is server-only */
     if (!rect_fill_ok(x, y, w, h))
         return 0;
+    if (y + h > (uint32_t)CHROME_WORK_H)
+        return 0;
     return 1;
+}
+
+/* Window origin during a title-bar drag: the pointer keeps the offset it
+ * grabbed (`grab_dx`/`grab_dy`), and the whole outer rect stays inside the
+ * frame and above the taskbar. A drag that runs past an edge pins the
+ * window there instead of rejecting the move. */
+static inline uint32_t wm_drag_x(int32_t px, uint32_t grab_dx, uint32_t w)
+{
+    int32_t x = px - (int32_t)grab_dx;
+    int32_t max = (int32_t)GUI_W - (int32_t)w;
+    if (x < 0)
+        x = 0;
+    if (x > max)
+        x = max;
+    return (uint32_t)x;
+}
+
+static inline uint32_t wm_drag_y(int32_t py, uint32_t grab_dy, uint32_t h)
+{
+    int32_t y = py - (int32_t)grab_dy;
+    int32_t max = (int32_t)CHROME_WORK_H - (int32_t)h;
+    if (y < 0)
+        y = 0;
+    if (y > max)
+        y = max;
+    return (uint32_t)y;
+}
+
+/* What a press on a taskbar button does, XP style: a minimized window
+ * restores, the active window minimizes, any other window raises. Kept
+ * here as a pure function so the policy is host-testable. */
+#define WM_TASK_RAISE 0
+#define WM_TASK_MIN 1
+#define WM_TASK_RESTORE 2
+
+static inline int wm_taskbtn_action(int is_active, int is_minimized)
+{
+    if (is_minimized)
+        return WM_TASK_RESTORE;
+    if (is_active)
+        return WM_TASK_MIN;
+    return WM_TASK_RAISE;
 }
 
 static inline uint32_t wm_z_clamp(uint32_t z)
@@ -53,22 +99,22 @@ static inline uint32_t wm_z_clamp(uint32_t z)
 
 static inline uint32_t wm_client_x(uint32_t x)
 {
-    return x + 1u;
+    return chrome_client_x(x);
 }
 
 static inline uint32_t wm_client_y(uint32_t y)
 {
-    return y + (uint32_t)CHROME_H;
+    return chrome_client_y(y);
 }
 
 static inline uint32_t wm_client_w(uint32_t w)
 {
-    return w - 2u;
+    return chrome_client_w(w);
 }
 
 static inline uint32_t wm_client_h(uint32_t h)
 {
-    return h - (uint32_t)CHROME_H - 1u;
+    return chrome_client_h(h);
 }
 
 #endif /* GUI_WM_H */

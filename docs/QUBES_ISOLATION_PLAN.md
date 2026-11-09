@@ -92,7 +92,7 @@ minted at creation by AdminVM; the label travels on every IPC (like
 | NetVM/FirewallVM split | `net` qube (`userspace/net/v2_main.c` → `userspace/build/net.elf`, initrd 4, thread 6, qube 5) + `firewall` filter server (`userspace/firewall/fw.h` + `userspace/firewall/v2_main.c` → `userspace/build/firewall.elf`, initrd 3, thread 5, qube 4); host tests `tests/test_netfw.c` + `tests/test_qargs.c`; proofs `kernel/isabelle/Qubes_C.thy` | [HAVE] S3 (USB HCI still TODO) |
 | Encrypted storage | `cryptblk` qube (blk MMIO+IRQ, sector AEAD, `/dev/blk0` ciphertext + `/` plaintext views: `userspace/cryptblk/v2_main.c` → `userspace/build/cryptblk.elf`, initrd 9, thread 9, qube 7) + `vault` qube (KEKs/VMK, per-label slot release: `userspace/vault/v2_main.c` → `userspace/build/vault.elf`, initrd 8, thread 8, qube 6); crypto `userspace/crypt/`; host tests `tests/test_aead.c` + `tests/test_crypt.c`; proofs `kernel/isabelle/Qubes_D.thy` | [HAVE] FDE (templates/overlays/disposables/updates/backup stay TODO) |
 | USBVM | `usb` qube + new USB HCI driver (bulk-only first, no isochronous) | [TODO] S3 |
-| GUI domain | `gui` server (`userspace/gui/gui_hw.c` → `userspace/build/gui.elf`, initrd 10, thread 10, qube 0; terminal FILL 6 + WM tags 7/8/9/10/11/12, R_OK 0/R_DENY -1; host tests `tests/test_gui.c` + `tests/test_compositor.c`; proofs `max_eps = 11` + `pci_scan_covers`-family in `kernel/isabelle/V2_C.thy`) | [HAVE] S4a–S4d display stack: bochs bind + terminal/window surfaces; S4d BUILT 2026-11-08 (4 MB tid-10-only arena: 800×600 terminal + 4×400×300 client surfaces, server-painted chrome, z-ordered damage-tracked present; markers `GUI: desktop ready` / `GUI: composed ok`); input markers `INPUT: kbd found` / `INPUT: mouse found` + `GUI: keyboard ready` / `GUI: mouse ready` / `GUI: serial input ready`; qube 0 by boot placement (`QUBE_GUI` reserved, no owner row, no QX grant); per-qube clients/focus/clipboard stay [TODO] |
+| GUI domain | `gui` server (`userspace/gui/gui_hw.c` → `userspace/build/gui.elf`, initrd 10, thread 10, qube 0; terminal FILL 6 + WM tags 7–13, R_OK 0/R_DENY -1; host tests `tests/test_gui.c` + `tests/test_compositor.c`; proofs `max_eps = 11` + `pci_scan_covers`-family in `kernel/isabelle/V2_C.thy`) | [HAVE] S4a–S4e display stack: bochs bind + terminal/window surfaces + desktop shell; S4d BUILT 2026-11-08 (4 MB tid-10-only arena: 800×600 terminal + 4×400×300 client surfaces, server-painted chrome, z-ordered damage-tracked present; markers `GUI: desktop ready` / `GUI: composed ok`); S4e BUILT 2026-11-09 (Luna taskbar/Start menu, title drag + Close/minimize, server-owned System/Help panels, desktop icon, three wallpaper skins, `WM_TITLE` 13); input markers `INPUT: kbd found` / `INPUT: mouse found` + `GUI: keyboard ready` / `GUI: mouse ready` / `GUI: serial input ready`; qube 0 by boot placement (`QUBE_GUI` reserved, no owner row, no QX grant); per-qube clients/focus/clipboard stay [TODO] |
 | TemplateVM + overlays | `vfs_server` extensions: ro root caps + per-qube rw overlay, COW | [TODO] S5 |
 | DisposableVMs | `mem_server` overlay-from-template + destroy-on-close | [TODO] S5 |
 | Updates | atomic template swap + hash pin + rollback slot | [TODO] S5 |
@@ -336,12 +336,17 @@ usb         AdminVM     device.attach ask   "attach USB device?"
     runs, then COMPOSE; markers `GUI: desktop ready` /
     `GUI: composed ok`; host tests `tests/test_gui.c` +
     `tests/test_compositor.c`; no thread/EP/qube/cap/frame bump).
+  - S4e desktop shell BUILT 2026-11-09 (Luna palette/taskbar/Start
+    menu; title drag + Close/Minimize; server-owned System/Help
+    panels; one desktop icon; three wallpaper skins; `WM_TITLE` 13;
+    chrome geometry in `gui/chrome.h`, icon layout in `gui/icons.h`;
+    extended host tests; no thread/EP/qube/cap/frame bump).
   - S4 remainder `[TODO]`: focus gesture, clipboard RPC, per-qube
     client ELFs (only the in-kernel thread-0 demo talks WM), trusted
-    input indicator, mouse-button actions, console migration (serial
-    stays primary), fallback devices (ramfb/virtio-gpu), multi-bus
-    PCI, resolution negotiation, ANSI/CP437 upper half (`kbd.c` does
-    not exist; virtio-input + serial cover input).
+    input indicator, console migration (serial stays primary),
+    fallback devices (ramfb/virtio-gpu), multi-bus PCI, resolution
+    negotiation, ANSI/CP437 upper half (`kbd.c` does not exist;
+    virtio-input + serial cover input).
 - **FDE — encrypted storage (S5-storage partial).**
   - BUILT 2026-09-24: `userspace/crypt/` (ChaCha20-Poly1305, SHA-256,
     PBKDF2, test-grade DRBG) + `userspace/cryptblk/layout.h`/`slot.h` +

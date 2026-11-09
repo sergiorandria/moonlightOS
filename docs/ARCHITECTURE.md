@@ -365,23 +365,91 @@ status word back:
 | 10 `WM_FILL` | `[10, id, xy, geom]` | fill client rect; `geom = (rgb12<<20) \| (w<<10) \| h` |
 | 11 `WM_TEXT` | `[11, (id<<30) \| (x<<20) \| (y<<10), (len<<16) \| (bg<<8) \| fg, chars]` | up to four VGA-palette glyphs |
 | 12 `WM_RAISE` | `[12, id]` | put a window on top |
+| 13 `WM_TITLE` | `[13, id, off, 4 chars]` | write up to four title bytes at `off` |
 
 `xy = x<<16|y` everywhere. A window is an OUTER rectangle: the
-compositor paints an opaque frame, a `CHROME_H` 20 px title band and the
-client surface, so occlusion is computed on the outer rect. The client
-area is `(x+1, y+20, w-2, h-21)`, and `WM_FILL`/`WM_TEXT` bounds are
-checked against the owning window's real client size, so a client can
-never write the chrome or a neighbouring surface. Window bounds are
-16..402 × 37..321 px, `y >= 20` (chrome is server-only), and the rect
-must fit the 800×600 frame.
+compositor paints an opaque frame, a `CHROME_H` 24 px title band and the
+client surface, so occlusion is computed on the outer rect. The frame is
+`CHROME_BORDER` 3 px on the left, right and bottom; the client area is
+`(x+3, y+24, w-6, h-27)`, and `WM_FILL`/`WM_TEXT` bounds are checked
+against the owning window's real client size, so a client can never write
+the chrome or a neighbouring surface. Window bounds are 14..406 ×
+43..327 px (the fixed surface is the cap), and the rect must fit the work
+area, i.e. stop at `CHROME_WORK_H` 570 so no window can be placed under
+the 30 px taskbar.
 
 `present()` is the only LFB writer: it copies the terminal surface to
 the LFB, blits the used windows bottom-to-top (frame, title, client
-surface), then draws the mouse pointer over a 16×16 save-under buffer.
-Console pixels under a window stay intact, so destroying or raising a
-window repaints correctly from the stored terminal surface; mouse-only
-motion restores the save-under and redraws just the pointer. A fresh
-left-click hit-tests `wm_hit` and raises the window under the pointer.
+surface), paints the taskbar (and the Start panel when it is open), then
+draws the mouse pointer over a 16×16 save-under buffer. Console pixels
+under a window stay intact, so destroying or raising a window repaints
+correctly from the stored terminal surface; mouse-only motion restores
+the save-under and redraws just the pointer.
+
+A left-click is routed by region, server-side: the taskbar band first
+(Start toggles the panel, a task button raises, restores or minimizes its
+window), then an open panel (one click is modal — it only dismisses), then the
+window under the pointer. Inside a title bar the press is hit-tested
+against the control buttons (`chrome_btn_hit`), so Close destroys and
+Minimize collapses the window to its task button; a bare title-bar press
+raises the window and starts a drag, and motion with the button held
+moves the outer rect via `wm_drag_x`/`wm_drag_y` (grab offset kept, rect
+pinned inside the work area). Windows move but never resize: each window
+client is a fixed 400×300 arena surface, so there is no maximize — a
+work-area-sized window would have no backing surface to paint from.
+`gui/chrome.h` is the single home for the Luna palette, the gradients,
+the button/taskbar rectangles and the work area, so the code that PAINTS
+a control and the code that HIT-TESTS it read the same numbers; the
+wallpaper (Bliss-style single-crest horizon) and the framed console are
+painted into the terminal surface or the LFB by the server and are
+unreachable from the client protocol. A client names a title through
+`WM_TITLE`, but the server owns the title band's placement and chrome.
+
+`gui/icons.h` lays out the desktop icon column (one cell, right of the
+console frame) with the same paint/hit-test sharing. An icon's first
+click selects it (painted caption box), a click on the selected icon
+activates it — no timer, so "double-click" needs no clock. Activating
+"My Computer" opens the server-owned System panel: the demo client
+creates only ids 0 and 1, so id 2 is the server's own surface and it
+paints facts it owns (display mode, surface geometry, input, live window
+count) with the normal WM chrome, task button, Close and drag. Closing
+the panel destroys the window; the icon recreates it on the next
+activation.
+
+The Start button opens a real menu, not a status card: `chrome.h` owns
+the row bands (`chrome_menu_row_y`/`chrome_menu_hit`), so the blue
+highlight the painter draws is exactly the band a press activates. Four
+rows exist: "My Computer" opens the System panel, "Help and Support"
+opens a second server-owned panel (window id 3) whose page lists only
+interactions this desktop implements — title-bar drag, Close/minimize,
+this menu, the taskbar button policy, icon activation, the moonsh prompt
+and the wallpaper swatches — and "Restart" / "Turn Off Computer" type
+the matching shell command (`desktop_power_request`). Moving the pointer
+over a row repaints the panel with that row hot; the Start button reads pressed
+while the menu is open, as XP latches it. A press inside the header or
+footer dismisses the menu without activating anything, and the menu is
+modal for one click, so the press never also reaches a window.
+
+Taskbar buttons follow XP's policy (`wm_taskbtn_action`, host-tested):
+the active window's button minimizes it, a minimized window's button
+restores it, and any other window's button raises it.
+
+My Computer is also where the skin lives. Its page ends in a Display
+section: one swatch per wallpaper (`chrome_wall_sky`/`chrome_wall_ground`,
+drawn from the same ramps the desktop uses) with the selected skin named
+under the row. A press inside window 2's client area is routed to
+`system_panel_click` — the server owns that surface, so it can be its own
+client — and `panel_swatch_hit` is the same geometry the swatches are
+painted at. Applying a skin calls `desktop_repaint_wall`, which repaints
+the whole frame EXCEPT the framed console rectangle (`rect_contains`):
+the console service painted those pixels and has no repaint RPC, so the
+wallpaper is drawn around it and the shell's scrollback survives a skin
+change. Icon cells are then redrawn through `desktop_icon_redraw`, which
+restores the new wallpaper behind the glyph. Three skins exist: the
+Bliss-style horizon, XP's flat blue, and a dark night sky; the brand text
+colour follows the skin so it stays legible. Screenshots of the running
+shell: [`screenshots/luna-desktop.png`](screenshots/luna-desktop.png) and
+[`screenshots/luna-start-menu.png`](screenshots/luna-start-menu.png).
 
 The boot demo (`kernel/user.c`, immediates only, no literals, no globals)
 creates two overlapping windows, fills and labels both client areas, then
@@ -460,7 +528,11 @@ validates the ABI headers).
     over `userspace/gui/rect.h`, `pci.h`, `surf.h`, `chrome.h`, `wm.h`,
     `display.h`: rect origin/last-pixel/edge/wrap/stride-overflow,
     bus0/dev31/fn7 exactness, 16M BAR ok + 0/oversize/unaligned
-    rejects, surface/client-bound and 12-bit colour checks) and the
+    rejects, surface/client-bound and 12-bit colour checks, Luna ramp
+    endpoints, control-button paint/hit agreement, taskbar/Start/tray
+    geometry, Start-menu row bands, taskbar-button policy, drag clamping,
+    `rect_contains` exclusion cases, per-skin wallpaper ramp endpoints and
+    the panel swatch layout against the panel's client size) and the
     compositor (`test_compositor` over `compositor.c`: z-order,
     occlusion, `wm_hit`/`wm_raise`/`wm_get`/`wm_order`).
 2. **Production gates**: linker layout (no PROGBITS in `[_bss,_bss_end)`),

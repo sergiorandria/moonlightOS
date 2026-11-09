@@ -13,8 +13,9 @@
 /* 8×16 VGA font: 128 characters × 16 bytes = 2048 bytes total.
  * Task 4 trims the upper 128 (all blank): console_putc only stores
  * 0x20-0x7E (init fills spaces), so render indexes stay < 128 and the
- * full 256 (4096B) would spill .rodata into a second page, pushing
- * gui.elf to 10 mapped pages (slot-9 QX grant needs max vpn 8).
+ * full 256 (4096B) would spill .rodata into a second page. The image
+ * stays inside the 32-page V2_VPN_SLOTS window; there is no QX page
+ * budget.
  * Each byte represents one scanline. Bit pattern:
  *   0x00 = ........  (8 blank pixels)
  *   0xFF = ########  (8 solid pixels)

@@ -8,6 +8,7 @@
 
 #include <stdint.h>
 #include "virtio_input.h"
+#include "cursor.h"
 
 /* Keyboard modifier state: track Shift/Ctrl/Alt press status.
  * Updated on KEY_LEFTSHIFT/KEY_RIGHTSHIFT/KEY_LEFTCTRL/etc press/release. */
@@ -239,6 +240,17 @@ static inline void mouse_move(mouse_state_t *mouse, int32_t dx, int32_t dy) {
     else y += dy;
     mouse->x = x;
     mouse->y = y;
+}
+
+/* Absolute pointer report (virtio-tablet): the device sends a normalised
+ * axis, so the position is SET rather than added. This is what makes the
+ * pointer track the host cursor 1:1 in a QEMU window and in VNC, with no
+ * pointer grab; a relative mouse keeps using mouse_move() above. */
+static inline void mouse_abs(mouse_state_t *mouse, uint16_t axis, uint32_t value) {
+    if (axis == ABS_X)
+        mouse->x = (int)cursor_abs_to_px(value, (uint32_t)GUI_W);
+    else if (axis == ABS_Y)
+        mouse->y = (int)cursor_abs_to_px(value, (uint32_t)GUI_H);
 }
 
 /* Update mouse button state based on button press/release event. */

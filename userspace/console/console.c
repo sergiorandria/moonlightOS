@@ -93,7 +93,7 @@ void console_init(void)
         cons->cursor_y = 0;
         cons->cursor_visible = 1;
         cons->fg_color = COLOR_WHITE;
-        cons->bg_color = COLOR_BLUE;
+        cons->bg_color = COLOR_BLACK;
         cons->attr = 0;
 
         /* Scroll region = entire screen */
@@ -461,7 +461,7 @@ void console_process_ansi(console_state_t *cons, char ch)
                     if (param == 0)
                     { /* Reset */
                         cons->fg_color = COLOR_WHITE;
-                        cons->bg_color = COLOR_BLUE;
+                        cons->bg_color = COLOR_BLACK;
                         cons->attr = 0;
                     }
                     else if (param >= 30 && param <= 37)
@@ -509,11 +509,11 @@ void console_clear(console_state_t *cons)
 
     if (cons == &consoles[active_console])
     {
-        /* Preserve background: FILL with the console's current bg
-         * (default BLUE) instead of CLEAR (GUI hardcodes black).
+        /* Preserve background: FILL the console's own client box with its
+         * current bg (default BLACK, the Luna console) instead of CLEAR.
          * Ref: Linux fbcon clear uses current bg; BusyBox clear keeps
          * attributes. This fixes "clear resets background". */
-        console_send_fill(0, 0, 800, 600, vga_palette[cons->bg_color & 0xF]);
+        console_send_fill(0, 0, CONSOLE_PX_W, CONSOLE_PX_H, vga_palette[cons->bg_color & 0xF]);
     }
 }
 /*
@@ -571,8 +571,9 @@ void console_render_all(console_state_t *cons)
     cons->prun_active = 0;
     cons->prun_len = 0;
 
-    /* Clear screen first */
-    console_send_fill(0, 0, 800, 600, vga_palette[cons->bg_color & 0xF]);
+    /* Clear the client box first (the display server paints the frame and
+     * the desktop around it). */
+    console_send_fill(0, 0, CONSOLE_PX_W, CONSOLE_PX_H, vga_palette[cons->bg_color & 0xF]);
 
     /* Repaint all cells, one PUTS run per same-color row segment.
      * Trailing blank runs are skipped: the FILL above already cleared to

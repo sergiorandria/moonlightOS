@@ -20,6 +20,30 @@
 
 #include <stdint.h>
 
+/* ============================================================================
+ * Display layout (console service <-> display server)
+ * ============================================================================
+ *
+ * The console service paints an 80x25 character grid; the display server
+ * owns where that grid sits on the 800x600 desktop. Both ends include this
+ * header, so cell (0,0) is the same pixel for both and neither has to
+ * hardcode the other's geometry.
+ *
+ * The display server reserves the bottom band for the taskbar and draws the
+ * console's frame; the console only ever paints its own 640x400 client box,
+ * never the desktop around it.
+ */
+#define DISPLAY_W 800
+#define DISPLAY_H 600
+#define CONSOLE_GRID_COLS 80
+#define CONSOLE_GRID_ROWS 25
+#define CONSOLE_CELL_W 8
+#define CONSOLE_CELL_H 16
+#define CONSOLE_PX_X 16
+#define CONSOLE_PX_Y 40
+#define CONSOLE_PX_W (CONSOLE_GRID_COLS * CONSOLE_CELL_W) /* 640 */
+#define CONSOLE_PX_H (CONSOLE_GRID_ROWS * CONSOLE_CELL_H) /* 400 */
+
 /*
  * R3.8: a received message's own length field is untrusted. Every receiver
  * that iterates or copies a variable-length payload must clamp it to the

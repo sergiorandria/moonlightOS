@@ -122,6 +122,19 @@ static inline int scroll_region_n(uint32_t n, uint32_t line_h, uint32_t fb_h,
     return 1;
 }
 
+/* rect_contains: is (px,py) inside [x,x+w) x [y,y+h)? Wrap-safe: the
+ * subtraction only runs after px>=x / py>=y, so an oversized w or h can
+ * never report a pixel outside the rectangle. Used to exclude server-owned
+ * regions when the desktop is repainted under them (the framed console). */
+static inline int rect_contains(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                                uint32_t px, uint32_t py) {
+    if (w == 0u || h == 0u)
+        return 0;
+    if (px < x || py < y)
+        return 0;
+    return (px - x) < w && (py - y) < h;
+}
+
 /* glyph_cell_ok: dispatch precondition for unchecked glyph paint.
  * col < cols && row < rows (100x37). Checked once in dispatch; the
  * 8x16 inner loop then skips per-pixel bounds tests. */

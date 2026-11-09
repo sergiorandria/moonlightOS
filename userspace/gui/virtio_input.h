@@ -77,6 +77,14 @@ struct virtio_input_event {
 #define REL_Y 1    /* Relative Y axis (mouse vertical movement) */
 #define REL_WHEEL 8 /* Scroll wheel vertical */
 
+/* Linux input event codes for EV_ABS (absolute axes). A virtio-tablet is a
+ * device ID 18 input device like the keyboard and mouse, but it reports an
+ * absolute position in 0..32767 per axis. That is the pointer a desktop
+ * window (or a VNC client) can drive 1:1 without grabbing the host cursor,
+ * which a relative virtio-mouse cannot do. */
+#define ABS_X 0    /* Absolute X position */
+#define ABS_Y 1    /* Absolute Y position */
+
 /* Linux input event codes for EV_KEY (buttons) */
 #define BTN_LEFT 0x110     /* Left mouse button */
 #define BTN_RIGHT 0x111    /* Right mouse button */

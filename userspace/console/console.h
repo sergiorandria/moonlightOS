@@ -17,10 +17,15 @@
 #include "services/ipc_protocol.h"
 #include <stdint.h>
 
-/* Console configuration */
-#define CONSOLE_WIDTH 80  /* Characters per row (reduced for memory) */
-#define CONSOLE_HEIGHT 25 /* Rows per console (reduced for memory) */
-#define CONSOLE_COUNT 1   /* Virtual consoles (reduced to 1 for MVP) */
+/* Console configuration. The grid comes from the shared display layout
+ * (services/ipc_protocol.h) so the console and the display server that
+ * frames it cannot disagree about the cell size or the client box. */
+#define CONSOLE_WIDTH CONSOLE_GRID_COLS   /* Characters per row */
+#define CONSOLE_HEIGHT CONSOLE_GRID_ROWS  /* Rows per console */
+#define CONSOLE_COUNT 1                   /* Virtual consoles (reduced to 1 for MVP) */
+
+_Static_assert(CONSOLE_PX_X + CONSOLE_PX_W <= DISPLAY_W, "console box must fit the display");
+_Static_assert(CONSOLE_PX_Y + CONSOLE_PX_H <= DISPLAY_H, "console box must fit the display");
 
 /* Character cell attributes */
 #define ATTR_BOLD (1 << 0)

@@ -1,12 +1,12 @@
 /* userspace/gui/compositor.c - Window layout + occlusion math. No LFB touch:
  * the gui ELF (tid 10) is the only compositor that may paint.
  *
- * The previous version only counted allocated window slots. This one keeps
- * each window's rectangle and z-order, so wm_compose() can report how many
- * windows actually contribute visible pixels. A window is fully occluded
- * when the union of the higher windows' intersections covers its area;
- * that union is computed exactly by inclusion-exclusion (at most WM_N-1
- * occluders, so at most eight subsets). Pure C99, no allocation.
+ * Each window keeps its rectangle, z-order, title and minimized flag, so
+ * wm_compose() can report how many windows actually contribute visible
+ * pixels. A window is fully occluded when the union of the higher windows'
+ * intersections covers its area; that union is computed exactly by
+ * inclusion-exclusion (at most WM_N-1 occluders, so at most eight subsets).
+ * Pure C99, no allocation.
  */
 #include "compositor.h"
 
@@ -14,7 +14,9 @@ typedef struct
 {
     uint32_t x, y, w, h;
     uint64_t z; /* creation order: larger paints later (on top) */
+    char title[WM_TITLE_MAX];
     uint8_t used;
+    uint8_t minimized;
 } wm_window_t;
 
 static wm_window_t wm_win[WM_N];
@@ -88,6 +90,8 @@ static uint64_t wm_union_area(const wm_rect_t *r, int n)
     return area;
 }
 
+/* A window contributes pixels when it is not minimized and some of its
+ * area is above every higher window. */
 static int wm_visible(int idx)
 {
     const wm_window_t *w = &wm_win[idx];
@@ -95,6 +99,8 @@ static int wm_visible(int idx)
     uint64_t covered;
     int n = 0;
 
+    if (w->minimized)
+        return 0;
     self.x = w->x;
     self.y = w->y;
     self.w = w->w;
@@ -102,17 +108,27 @@ static int wm_visible(int idx)
     for (int j = 0; j < WM_N; j++)
     {
         wm_rect_t hit;
-        if (j == idx || !wm_win[j].used || wm_win[j].z <= w->z)
+        if (j == idx || !wm_win[j].used || wm_win[j].minimized || wm_win[j].z <= w->z)
             continue;
-        if (wm_rect_intersect(&self, &(wm_rect_t){wm_win[j].x, wm_win[j].y,
-                                                 wm_win[j].w, wm_win[j].h},
-                              &hit))
+        if (wm_rect_intersect(&self, &(wm_rect_t){wm_win[j].x, wm_win[j].y, wm_win[j].w, wm_win[j].h}, &hit))
             occ[n++] = hit;
     }
     if (n == 0)
         return 1;
     covered = wm_union_area(occ, n);
     return covered < wm_rect_area(&self);
+}
+
+/* "Window N" without a formatter: the default title before the owner
+ * names its window. */
+static void wm_title_default(wm_window_t *w, uint32_t id)
+{
+    static const char prefix[7] = {'W', 'i', 'n', 'd', 'o', 'w', ' '};
+    uint32_t i;
+    for (i = 0; i < 7u; i++) /* bound: 7 */
+        w->title[i] = prefix[i];
+    w->title[7] = (char)('0' + (int)(id % 10u));
+    w->title[8] = '\0';
 }
 
 int wm_create(uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h)
@@ -127,6 +143,8 @@ int wm_create(uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h)
     wm_win[id].h = h;
     wm_win[id].z = ++wm_z_next;
     wm_win[id].used = 1;
+    wm_win[id].minimized = 0;
+    wm_title_default(&wm_win[id], id);
     return 0;
 }
 
@@ -135,8 +153,10 @@ int wm_destroy(uint32_t id)
     if (!wm_id_ok(id) || !wm_win[id].used)
         return -1;
     wm_win[id].used = 0;
+    wm_win[id].minimized = 0;
     wm_win[id].x = wm_win[id].y = wm_win[id].w = wm_win[id].h = 0;
     wm_win[id].z = 0;
+    wm_win[id].title[0] = '\0';
     return 0;
 }
 
@@ -145,11 +165,88 @@ int wm_raise(uint32_t id)
     if (!wm_id_ok(id) || !wm_win[id].used)
         return -1;
     wm_win[id].z = ++wm_z_next;
+    wm_win[id].minimized = 0;
     return 0;
+}
+
+int wm_move(uint32_t id, uint32_t x, uint32_t y)
+{
+    if (!wm_id_ok(id) || !wm_win[id].used)
+        return -1;
+    if (!wm_place_ok(x, y, wm_win[id].w, wm_win[id].h))
+        return -1;
+    wm_win[id].x = x;
+    wm_win[id].y = y;
+    return 0;
+}
+
+int wm_set_title(uint32_t id, uint32_t off, uint32_t chars)
+{
+    uint32_t i;
+    if (!wm_id_ok(id) || !wm_win[id].used)
+        return -1;
+    if (off >= (uint32_t)WM_TITLE_MAX - 1u)
+        return -1;
+    for (i = 0; i < 4u && off + i < (uint32_t)WM_TITLE_MAX - 1u; i++) /* bound: 4 */
+    {
+        char c = (char)((chars >> (8u * i)) & 0xFFu);
+        wm_win[id].title[off + i] = c;
+        if (c == '\0')
+            break;
+    }
+    /* Terminate after the last byte written: a short final chunk must not
+     * leave the previous title's tail in place ("File" + "s" wrote
+     * "Files 0" before this). */
+    if (off + i < (uint32_t)WM_TITLE_MAX)
+        wm_win[id].title[off + i] = '\0';
+    return 0;
+}
+
+int wm_minimize(uint32_t id)
+{
+    if (!wm_id_ok(id) || !wm_win[id].used)
+        return -1;
+    wm_win[id].minimized = 1;
+    return 0;
+}
+
+int wm_restore(uint32_t id)
+{
+    if (!wm_id_ok(id) || !wm_win[id].used)
+        return -1;
+    wm_win[id].minimized = 0;
+    wm_win[id].z = ++wm_z_next;
+    return 0;
+}
+
+int wm_minimized(uint32_t id)
+{
+    if (!wm_id_ok(id) || !wm_win[id].used)
+        return 0;
+    return wm_win[id].minimized ? 1 : 0;
+}
+
+int wm_active(void)
+{
+    int best = -1;
+    uint64_t best_z = 0;
+    for (int i = 0; i < WM_N; i++)
+    { /* bound: WM_N */
+        const wm_window_t *w = &wm_win[i];
+        if (!w->used || w->minimized)
+            continue;
+        if (best < 0 || w->z > best_z)
+        {
+            best = i;
+            best_z = w->z;
+        }
+    }
+    return best;
 }
 
 int wm_get(uint32_t id, wm_info_t *out)
 {
+    uint32_t i;
     if (!out || !wm_id_ok(id) || !wm_win[id].used)
         return -1;
     out->id = id;
@@ -157,6 +254,8 @@ int wm_get(uint32_t id, wm_info_t *out)
     out->y = wm_win[id].y;
     out->w = wm_win[id].w;
     out->h = wm_win[id].h;
+    for (i = 0; i < (uint32_t)WM_TITLE_MAX; i++) /* bound: WM_TITLE_MAX */
+        out->title[i] = wm_win[id].title[i];
     return 0;
 }
 
@@ -167,7 +266,7 @@ int wm_hit(uint32_t px, uint32_t py)
     for (int i = 0; i < WM_N; i++)
     { /* bound: WM_N */
         const wm_window_t *w = &wm_win[i];
-        if (!w->used || w->z < best_z)
+        if (!w->used || w->minimized || w->z < best_z)
             continue;
         if (px < w->x || py < w->y)
             continue;
@@ -179,32 +278,28 @@ int wm_hit(uint32_t px, uint32_t py)
     return best;
 }
 
-/* Insertion sort by z (WM_N <= 4); bottom first so the caller paints in
- * order and the last write is the top window. */
-int wm_order(wm_info_t *out, int cap)
+/* Insertion sort by z (WM_N <= 4) over ids; bottom first so the caller
+ * paints in order and the last write is the top window. Minimized windows
+ * are absent from the paint list. Ids only: a wm_info_t copy would make
+ * the compiler emit a memcpy into the freestanding link. */
+int wm_order(uint32_t *out, int cap)
 {
-    wm_info_t tmp[WM_N];
+    uint32_t tmp[WM_N];
     int n = 0;
     if (!out || cap <= 0)
         return 0;
     for (int i = 0; i < WM_N; i++)
     { /* bound: WM_N */
-        wm_info_t cur;
         int j;
-        if (!wm_win[i].used)
+        if (!wm_win[i].used || wm_win[i].minimized)
             continue;
-        cur.id = (uint32_t)i;
-        cur.x = wm_win[i].x;
-        cur.y = wm_win[i].y;
-        cur.w = wm_win[i].w;
-        cur.h = wm_win[i].h;
         for (j = n; j > 0; j--)
         { /* bound: WM_N - 1 */
-            if (wm_win[tmp[j - 1].id].z <= wm_win[i].z)
+            if (wm_win[tmp[j - 1]].z <= wm_win[i].z)
                 break;
             tmp[j] = tmp[j - 1];
         }
-        tmp[j] = cur;
+        tmp[j] = (uint32_t)i;
         n++;
     }
     if (n > cap)
@@ -224,10 +319,4 @@ int wm_compose(void)
             n++;
     }
     return n;
-}
-
-/* Legacy name kept for the next-layer API; same occlusion-aware result. */
-int wm_compose_stub(void)
-{
-    return wm_compose();
 }
