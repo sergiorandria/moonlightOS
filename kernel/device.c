@@ -67,7 +67,13 @@ uint64_t l0_rngmmio[512] __attribute__((aligned(4096)));
 uint64_t l0_kbdmmio[512] __attribute__((aligned(4096)));
 uint64_t l0_mousemmio[512] __attribute__((aligned(4096)));
 uint64_t l0_uartmmio[512] __attribute__((aligned(4096))); /* UART0 serial input */
+/* Goldfish RTC (wall clock), READ-ONLY into the display server: the tray
+ * reads TIME_LOW/HIGH, and a store faults instead of reprogramming an alarm. */
+uint64_t l0_rtcmmio[512] __attribute__((aligned(4096)));
 uint64_t l0_guifb[512] __attribute__((aligned(4096)));
+/* S4g: the back frame's window. Page granular (not megapage): the second
+ * frame starts at VRAM + 1,920,000, which is page- but not 2 MB-aligned. */
+uint64_t l0_guifb2[512] __attribute__((aligned(4096)));
 uint64_t l0_guiecam[512] __attribute__((aligned(4096)));
 
 /* One transport register block: transports are consecutive pages at

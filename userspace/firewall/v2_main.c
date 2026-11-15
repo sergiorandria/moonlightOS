@@ -59,9 +59,12 @@
  * stub is T_NET, and the recompute-grant names the net thread id because cap
  * ops address tids. */
 
-#define FW_IN_SLOT 8
 #define FW_SCRATCH_MAP_VPN 8
-#define NET_IN_SLOT 8
+/* Cap-table capacity, mirrored from kernel/caps.h: the payload announcement
+ * names the slot its grant landed in (the kernel picks it), bounded by this.
+ * A pinned slot number is never safe here - the compartment's own ELF page
+ * caps occupy the low slots, so slot 8 became a code page as the image grew. */
+#define FW_CAP_SLOTS 64
 
 /* Scratch vpn 8 -> 0x80808000 (the ELF image occupies only the low vpns;
  * verified < 8 pages at build). One frame-window formula: ML_U_FRAME_VA. */
@@ -135,7 +138,7 @@ void firewall_main(void)
                     u_reply(snd, R_INVALID);
                     continue;
                 }
-                if (slot != (unsigned long)FW_IN_SLOT || len < 1 ||
+                if (slot >= (unsigned long)FW_CAP_SLOTS || len < 1 ||
                     len > (unsigned long)FW_RELOAD_MAXLEN ||
                     u_invoke(V2_INV_MAP, (long)slot,
                              (long)FW_SCRATCH_MAP_VPN, 0) != 0) {
@@ -147,6 +150,8 @@ void firewall_main(void)
                 rc = fw_reload_validate(bp, len, tmp,
                                         (unsigned long)FW_MAX_RULES);
                 u_invoke(V2_INV_UNMAP, (long)FW_SCRATCH_MAP_VPN, 0, 0);
+                /* Release our copy of the granted blob (owner-local). */
+                (void)u_invoke(V2_INV_PT_FREE, (long)slot, 0, 0);
                 if (rc < 0) {
                     u_puts("FW: reload kept\n");
                     u_reply(snd, R_INVALID);
@@ -189,7 +194,7 @@ void firewall_main(void)
             int dec;
             /* Single-flight slot + len bound before touching memory.
              * The hash loop and fw_decide both need len <= FW_PKT_MAX. */
-            if (slot != (unsigned long)FW_IN_SLOT ||
+            if (slot >= (unsigned long)FW_CAP_SLOTS ||
                 len > (unsigned long)FW_PKT_MAX ||
                 u_invoke(V2_INV_MAP, (long)slot,
                          (long)FW_SCRATCH_MAP_VPN, 0) != 0) {
@@ -204,11 +209,13 @@ void firewall_main(void)
             if (dec == FW_ALLOW) {
                 uint64_t fwd[4];
                 long grc;
+                /* The kernel picks net's destination slot and reports it; the
+                 * announcement carries that index (word 1). */
                 grc = u_invoke(V2_INV_GRANT, (long)slot, (long)T_NET,
-                               (long)NET_IN_SLOT);
-                if (grc == 0) {
+                               (long)V2_GRANT_ANY);
+                if (grc >= 0) {
                     fwd[0] = (uint64_t)T_FWD;
-                    fwd[1] = (uint64_t)NET_IN_SLOT;
+                    fwd[1] = (uint64_t)grc;
                     fwd[2] = (uint64_t)len;
                     fwd[3] = h;
                     /* Handoff: blocks until net RECVs (backpressure). */
@@ -216,22 +223,30 @@ void firewall_main(void)
                         u_puts("FW: allow\n");
                         u_invoke(V2_INV_UNMAP,
                                  (long)FW_SCRATCH_MAP_VPN, 0, 0);
+                        /* Release our copy of the payload cap: the frame
+                         * returns to the pool once net PT_FREEs its granted
+                         * side. Without this the slot stays occupied and the
+                         * next packet's grant cannot land. */
+                        (void)u_invoke(V2_INV_PT_FREE, (long)slot, 0, 0);
                         continue;
                     }
                 }
                 /* Forwarding failed: fail closed, no allow marker. */
                 u_invoke(V2_INV_UNMAP, (long)FW_SCRATCH_MAP_VPN, 0, 0);
+                (void)u_invoke(V2_INV_PT_FREE, (long)slot, 0, 0);
                 u_reply(snd, R_INVALID);
                 continue;
             }
             if (dec == FW_ASK) {
                 /* no prompter path from firewall; ASK rows document intent, resolve as deny */
                 u_invoke(V2_INV_UNMAP, (long)FW_SCRATCH_MAP_VPN, 0, 0);
+                (void)u_invoke(V2_INV_PT_FREE, (long)slot, 0, 0);
                 u_reply(snd, R_INVALID);
                 u_puts("FW: deny\n");
                 continue;
             }
             u_invoke(V2_INV_UNMAP, (long)FW_SCRATCH_MAP_VPN, 0, 0);
+            (void)u_invoke(V2_INV_PT_FREE, (long)slot, 0, 0);
             u_reply(snd, R_INVALID);
             u_puts("FW: deny\n");
         }

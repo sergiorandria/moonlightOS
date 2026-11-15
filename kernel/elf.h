@@ -39,6 +39,7 @@
 #define ELF_VERSION 1
 #define ELF_OSABI_NONE 0
 #define ELF_TYPE_EXEC 2
+#define ELF_TYPE_DYN 3
 #define ELF_MACHINE_RISCV 243
 #define ELF_PT_LOAD 1
 
@@ -46,8 +47,12 @@
 #define ELF_PF_W 2
 #define ELF_PF_R 4
 
-/* Program headers examined per image (also bounds the plan). */
-#define V2_ELF_MAX_PHNUM 8
+/* Program headers examined per image (also bounds the plan). 16 rather than
+ * 8 because a real Linux static-PIE image carries PHDR, four LOADs, TLS,
+ * DYNAMIC, GNU_RELRO/STACK, ... - 11 is ordinary. The bound exists to keep
+ * the plan's segment array fixed-size, not to encode an opinion about
+ * legitimate linkers. */
+#define V2_ELF_MAX_PHNUM 16
 
 typedef struct {
     uint32_t p_type;
@@ -93,7 +98,8 @@ typedef struct {
     v2_elf_seg_t seg[V2_ELF_MAX_PHNUM];
     unsigned long nseg;
     uint64_t entry;
-    uint64_t brk; /* page-aligned end of the writable segments (0 if none) */
+    uint64_t brk;  /* page-aligned end of the writable segments (0 if none) */
+    uint64_t base; /* image_base the plan was built for (0 = in-place) */
 } v2_elf_plan_t;
 
 /* ELF_CHECK caller-argument gate (R1.8/K4). V2_INV_ELF_CHECK hands a user
@@ -125,8 +131,19 @@ static inline unsigned long v2_elf_rights(uint32_t flags)
 }
 
 /* Validate an ELF image and build its load plan. V2_OK or V2_ERR_INVALID;
- * *out is only meaningful on V2_OK. */
-static inline int v2_elf_plan(const uint8_t *data, size_t size, v2_elf_plan_t *out)
+ * *out is only meaningful on V2_OK.
+ *
+ * `image_base` slides the whole image: every PT_LOAD is placed at
+ * image_base + page_aligned(p_vaddr) instead of its link-time address. That
+ * is what a Linux personality needs, because a native rv64 toolchain links
+ * user images at low VAs (0x10000, medlow code model) while this kernel's
+ * user window starts at V2_U_END. Only ET_DYN images may be slid: a
+ * position-independent image carries its own relocations and applies the
+ * base we hand it through AT_PHDR. An ET_EXEC image would keep its absolute
+ * link-time addresses in its instructions, so sliding it would silently
+ * break it - hence image_base != 0 with ET_EXEC is refused.
+ * Native compartments pass 0 and get the historical in-place behaviour. */
+static inline int v2_elf_plan_at(const uint8_t *data, size_t size, uint64_t image_base, v2_elf_plan_t *out)
 {
     const elf_ehdr_t *eh;
     const elf_phdr_t *ph;
@@ -138,6 +155,7 @@ static inline int v2_elf_plan(const uint8_t *data, size_t size, v2_elf_plan_t *o
     out->nseg = 0;
     out->entry = 0;
     out->brk = 0;
+    out->base = image_base;
     if (size < sizeof(elf_ehdr_t))
         return V2_ERR_INVALID;
     eh = (const elf_ehdr_t *)data; /* packed: alignment 1, no cast hazard */
@@ -148,8 +166,8 @@ static inline int v2_elf_plan(const uint8_t *data, size_t size, v2_elf_plan_t *o
     if (eh->e_ident[4] != ELF_CLASS_64 || eh->e_ident[5] != ELF_DATA_LSB ||
         eh->e_ident[6] != ELF_VERSION || eh->e_ident[7] != ELF_OSABI_NONE)
         return V2_ERR_INVALID;
-    if (eh->e_type != ELF_TYPE_EXEC || eh->e_machine != ELF_MACHINE_RISCV ||
-        eh->e_version != ELF_VERSION)
+    if ((eh->e_type != ELF_TYPE_EXEC && !(eh->e_type == ELF_TYPE_DYN && image_base != 0)) ||
+        eh->e_machine != ELF_MACHINE_RISCV || eh->e_version != ELF_VERSION)
         return V2_ERR_INVALID;
     if (eh->e_phentsize != sizeof(elf_phdr_t))
         return V2_ERR_INVALID;
@@ -165,6 +183,7 @@ static inline int v2_elf_plan(const uint8_t *data, size_t size, v2_elf_plan_t *o
         const elf_phdr_t *p = &ph[i];
         v2_elf_seg_t *s;
         unsigned long vpn_start, npages;
+        uint64_t vaddr_page, va, seg_len;
 
         if (p->p_type != ELF_PT_LOAD)
             continue;
@@ -178,34 +197,46 @@ static inline int v2_elf_plan(const uint8_t *data, size_t size, v2_elf_plan_t *o
             return V2_ERR_INVALID; /* a segment nobody can touch is a bug */
         if (p->p_align == 0 || (p->p_align & (p->p_align - 1)) != 0)
             return V2_ERR_INVALID; /* alignment must be a power of 2 */
-        if (p->p_vaddr % p->p_align != 0)
-            return V2_ERR_INVALID;
-        if ((p->p_vaddr & PAGE_MASK) != 0)
-            return V2_ERR_INVALID; /* segments are page-aligned by link */
-        if (p->p_vaddr < (uint64_t)V2_U_END)
+        /* The ELF rule is congruence, not page alignment: a linker may place
+         * a segment at 0x32c0 with file offset 0x22c0 (same page offset). The
+         * old "p_vaddr must be page-aligned" check held only because our own
+         * linker script made it so; real Linux images (static PIE) do not. */
+        if ((p->p_vaddr & PAGE_MASK) != (p->p_offset & PAGE_MASK))
             return V2_ERR_INVALID;
         if (p->p_memsz == 0)
             continue; /* maps nothing */
         if (p->p_memsz > (uint64_t)V2_VPN_SLOTS * PAGE_SIZE)
             return V2_ERR_OVERFLOW;
-        vpn_start = (unsigned long)((p->p_vaddr - (uint64_t)V2_U_END) >> 12);
-        npages = (unsigned long)((p->p_memsz + PAGE_MASK) >> 12);
+        vaddr_page = p->p_vaddr & ~(uint64_t)PAGE_MASK;
+        if (vaddr_page > ~(uint64_t)0 - image_base)
+            return V2_ERR_INVALID; /* slid address wraps */
+        va = image_base + vaddr_page;
+        if (va < (uint64_t)V2_U_END)
+            return V2_ERR_INVALID;
+        /* Page count covers the leading offset inside the first page. */
+        seg_len = p->p_memsz + (p->p_vaddr & PAGE_MASK);
+        if (seg_len > (uint64_t)V2_VPN_SLOTS * PAGE_SIZE)
+            return V2_ERR_OVERFLOW;
+        npages = (unsigned long)((seg_len + PAGE_MASK) >> 12);
+        vpn_start = (unsigned long)((va - (uint64_t)V2_U_END) >> 12);
         if (vpn_start >= (unsigned long)V2_VPN_SLOTS ||
             npages > (unsigned long)V2_VPN_SLOTS - vpn_start)
             return V2_ERR_OVERFLOW;
 
         s = &out->seg[out->nseg];
-        s->vaddr = p->p_vaddr;
+        s->vaddr = va;
         s->memsz = p->p_memsz;
-        s->offset = p->p_offset;
-        s->filesz = p->p_filesz;
+        /* Page-aligned file slice: the loader copies [offset, offset+filesz)
+         * into the pages starting at `va`, so both ends move together. */
+        s->offset = p->p_offset & ~(uint64_t)PAGE_MASK;
+        s->filesz = p->p_filesz + (p->p_offset & PAGE_MASK);
         s->vpn = vpn_start;
         s->npages = npages;
         s->flags = p->p_flags;
         out->nseg++;
 
         if (p->p_flags & ELF_PF_W) {
-            uint64_t end = p->p_vaddr + p->p_memsz; /* both bounded above */
+            uint64_t end = va + seg_len; /* both bounded above */
             end = (end + PAGE_MASK) & ~(uint64_t)PAGE_MASK;
             if (end > out->brk)
                 out->brk = end;
@@ -217,7 +248,9 @@ static inline int v2_elf_plan(const uint8_t *data, size_t size, v2_elf_plan_t *o
 
     if (out->nseg == 0 || !entry_ok || (eh->e_entry & 1UL) != 0)
         return V2_ERR_INVALID;
-    out->entry = eh->e_entry;
+    if (image_base > ~(uint64_t)0 - eh->e_entry)
+        return V2_ERR_INVALID;
+    out->entry = image_base + eh->e_entry;
 
     /* Overlap: two PT_LOADs must never claim the same page. */
     for (i = 0; i < out->nseg; i++) { /* bound: V2_ELF_MAX_PHNUM^2 */
@@ -231,11 +264,86 @@ static inline int v2_elf_plan(const uint8_t *data, size_t size, v2_elf_plan_t *o
     return V2_OK;
 }
 
+/* Is this image a static PIE (ET_DYN)?
+ *
+ * That is the only kind that may - and must - be slid. Its link-time
+ * addresses are 0-based, so the loader's base is what places it; an ET_EXEC
+ * keeps its link-time addresses and v2_elf_plan_at rejects it at a nonzero
+ * base, because a stock rv64 medlow image carries absolute addresses that no
+ * relocation table can fix. */
+static inline int v2_elf_is_pie(const uint8_t *data, size_t size)
+{
+    const elf_ehdr_t *eh = (const elf_ehdr_t *)data;
+    if (!data || size < sizeof(elf_ehdr_t))
+        return 0;
+    return eh->e_type == ELF_TYPE_DYN;
+}
+
+/* In-place plan: the historical entry point, what every native compartment
+ * uses. Kept as a wrapper so the (many) existing callers and tests do not
+ * change meaning. */
+static inline int v2_elf_plan(const uint8_t *data, size_t size, v2_elf_plan_t *out)
+{
+    return v2_elf_plan_at(data, size, 0, out);
+}
+
+/* Where the program headers land in the child's address space, for
+ * AT_PHDR. A static libc reads auxv[AT_PHDR]/[AT_PHNUM]/[AT_PHENT] to find
+ * PT_TLS and set up thread-local storage; without them musl dies before
+ * main(), so this is part of the loading contract, not a nicety. The
+ * phdrs are only addressable because the segment that contains file offset
+ * `e_phoff` is mapped - Linux guarantees the same, and our loader zeroes
+ * and copies exactly what that segment covers. Returns 0 when no PT_LOAD
+ * covers the phdr table (then no AT_PHDR is emitted and the program is on
+ * its own, which is honest). */
+static inline int v2_elf_phdr_va(const uint8_t *data, size_t size, uint64_t image_base, uint64_t *out_va,
+                                 uint64_t *out_phent, uint64_t *out_phnum)
+{
+    const elf_ehdr_t *eh = (const elf_ehdr_t *)data;
+    const elf_phdr_t *ph;
+    uint64_t i;
+    if (!data || !out_va || !out_phent || !out_phnum || size < sizeof(elf_ehdr_t))
+        return 0;
+    if (eh->e_phentsize != sizeof(elf_phdr_t) || eh->e_phnum < 1 || eh->e_phnum > V2_ELF_MAX_PHNUM)
+        return 0;
+    if (eh->e_phoff > size || (size - (size_t)eh->e_phoff) / sizeof(elf_phdr_t) < eh->e_phnum)
+        return 0;
+    ph = (const elf_phdr_t *)(data + eh->e_phoff);
+    for (i = 0; i < eh->e_phnum; i++) /* bound: V2_ELF_MAX_PHNUM */
+    {
+        const elf_phdr_t *p = &ph[i];
+        uint64_t base, delta;
+        if (p->p_type != ELF_PT_LOAD || p->p_filesz == 0)
+            continue;
+        /* The loader maps a segment from its page-aligned vaddr, so the byte
+         * at file offset p_offset is at vaddr page-base + (offset & PAGE_MASK).*/
+        base = image_base + (p->p_vaddr & ~(uint64_t)PAGE_MASK);
+        if (eh->e_phoff < (p->p_offset & ~(uint64_t)PAGE_MASK))
+            continue; /* table starts before this segment */
+        delta = eh->e_phoff - (p->p_offset & ~(uint64_t)PAGE_MASK);
+        if (delta >= ((p->p_filesz + (p->p_offset & PAGE_MASK) + PAGE_MASK) & ~(uint64_t)PAGE_MASK))
+            continue; /* past this segment's file-backed bytes */
+        *out_va = base + delta;
+        *out_phent = (uint64_t)sizeof(elf_phdr_t);
+        *out_phnum = (uint64_t)eh->e_phnum;
+        return 1;
+    }
+    return 0;
+}
+
 /* Load an initrd ELF into thread cur_tid's VSpace model (caps + mappings;
  * the caller syncs hardware PTEs). All-or-nothing: on any failure every
  * frame, cap slot and mapping this call created is rolled back. */
 int v2_elf_load(const uint8_t *elf_data, size_t elf_size,
                 v2_caps_t *caps, unsigned long cur_tid,
                 uint64_t *out_entry, uint64_t *out_brk);
+
+/* Same, with the whole image slid to `image_base` (see v2_elf_plan_at).
+ * Only a Linux personality passes a nonzero base; a native spawn keeps the
+ * in-place loader above, so nothing native changes meaning. */
+int v2_elf_load_at(const uint8_t *elf_data, size_t elf_size,
+                   v2_caps_t *caps, unsigned long cur_tid,
+                   uint64_t image_base,
+                   uint64_t *out_entry, uint64_t *out_brk);
 
 #endif /* V2_ELF_H */

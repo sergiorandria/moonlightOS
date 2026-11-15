@@ -16,6 +16,7 @@
 #ifndef SHELL_CORE_H
 #define SHELL_CORE_H
 
+#include "shell_binfs.h"
 #include "shell_expr.h"
 #include "shell_vfs.h"
 #include <stddef.h>
@@ -31,6 +32,11 @@
 /* Weak kernel hooks for target builds */
 __attribute__((weak)) int moonsh_kbd_status(char *buf, unsigned len);
 __attribute__((weak)) void moonsh_system_reset(int do_reset);
+/* Raw V2_INVOKE escape hatch (lib/moonlight.c moonlight_invoke, forwarded by
+ * sh/shell_invoke.c). Weak for the same reason as the hooks around it: the
+ * host-sim builds have no kernel, so `linux` reports that instead of linking
+ * a symbol that cannot exist there. */
+__attribute__((weak)) long moonsh_invoke(uint32_t op, long a1, long a2, long a3);
 __attribute__((weak)) void moonsh_console_clear(void);
 __attribute__((weak)) int moonsh_console_mode(void);
 __attribute__((weak)) int moonsh_ps_line(char *buf, unsigned len, unsigned *cursor);
@@ -1097,6 +1103,8 @@ static inline int cmd_cd(int argc, char **argv)
 }
 
 #include "applets/shell_file.h"
+#include "applets/shell_pkg.h"
+#include "applets/shell_linux.h"
 #include "shell_disk.h"
 #include "shell_net.h"
 #include "shell_http.h"
@@ -2039,8 +2047,13 @@ static inline int cmd_which(int argc, char **argv)
         }
         if (sh_find_builtin(argv[i]))
         {
-            sh_puts(argv[i]);
-            sh_puts(": shell builtin\n");
+            /* Every builtin is also a file in /bin (see shell_binfs.h), so
+             * `which` reports the path like Linux does, not a private
+             * "shell builtin" tag. */
+            char bin_path[VFS_PATH_MAX];
+            vfs_bin_resolve(argv[i], bin_path, sizeof(bin_path));
+            sh_puts(bin_path);
+            sh_putc('\n');
             continue;
         }
         sh_puts(argv[i]);
@@ -2455,6 +2468,8 @@ static inline int cmd_exit(int argc, char **argv)
 #define SH_HELP_TEST "<cond>  test (-z -n = != -eq -f -d)"
 #define SH_HELP_EXPORT "[name=value]  show or set environment variables"
 #define SH_HELP_SOURCE "<file>  execute a shell script"
+#define SH_HELP_PKG "<cmd> [name]  package manager (list/avail/info/install/remove/files)"
+#define SH_HELP_LINUX "run the Linux ABI demo (spawns a thread tagged for Linux syscalls)"
 #define SH_HELP_WHICH "<cmd>  identify a command (builtin / alias / not found)"
 #define SH_HELP_CLEAR "clear the screen (cls too)"
 #define SH_HELP_UPTIME "time since boot (ticks too)"
@@ -2462,10 +2477,13 @@ static inline int cmd_exit(int argc, char **argv)
 #define SH_HELP_MEM "allocator + page-table usage (free too)"
 #define SH_HELP_EXIT "[code]  leave the shell"
 
+/* Defined after the table it dispatches into (see cmd_busybox below). */
+static inline int cmd_busybox(int argc, char **argv);
+
 static const builtin_cmd_t shell_builtins[] = {
     {"help", cmd_help, SH_HELP_HELP, 1},
     {"?", cmd_help, SH_HELP_HELP, 0},
-    {"busybox", cmd_help, SH_HELP_HELP, 0},
+    {"busybox", cmd_busybox, "[applet [args]]  run a /bin applet, or list them all", 0},
     {"echo", cmd_echo, SH_HELP_ECHO, 1},
     {"printf", cmd_printf, "<fmt> [args...]  formatted print (%s %d %u %x %c %%)", 1},
     {"pwd", cmd_pwd, "print working directory", 1},
@@ -2473,7 +2491,7 @@ static const builtin_cmd_t shell_builtins[] = {
     {"ls", cmd_ls, "[-lart] [-A] [-h] [-R] [-d] [-1] [-F] [-p] [-S] [dir]  list files", 1},
     {"cat", cmd_cat, "[-n] <file>...  print file contents", 1},
     {"touch", cmd_touch, "<file>...  create or update file", 1},
-    {"write", cmd_write, "<file> <text...>  create + overwrite file", 1},
+    {"write", cmd_write, "[-a] [-x] <file> <text...>  write a file (append / hex bytes)", 1},
     {"rm", cmd_rm, "[-f] [-r] <file>  delete own closed file", 1},
     {"cp", cmd_cp, "<src> <dst>  copy file", 1},
     {"mv", cmd_mv, "<src> <dst>  move / rename file", 1},
@@ -2488,7 +2506,7 @@ static const builtin_cmd_t shell_builtins[] = {
     {"mount", cmd_mount, "restore the filesystem from the sealed disk", 1},
     {"net", cmd_net, "show the network address (ip/gw/dns)", 1},
     {"ping", cmd_ping, "<a.b.c.d>  one ICMP echo via the net service", 1},
-    {"wget", cmd_wget, "<a.b.c.d> [port] [path]  HTTP GET over a TCP socket", 1},
+    {"wget", cmd_wget, "[-o <file>] <a.b.c.d> [port] [path]  HTTP GET; -o stores the body in the VFS", 1},
     {"find", cmd_find, "[path]  find files", 1},
     {"tee", cmd_tee, "[-a] <file>  replicate input to stdout & file", 1},
     {"hex", cmd_hex, SH_HELP_HEX, 1},
@@ -2515,6 +2533,8 @@ static const builtin_cmd_t shell_builtins[] = {
     {"env", cmd_export, SH_HELP_EXPORT, 0},
     {"set", cmd_export, SH_HELP_EXPORT, 0},
     {"unset", cmd_unset, "<var>  unset environment variable", 1},
+    {"pkg", cmd_pkg, SH_HELP_PKG, 1},
+    {"linux", cmd_linux, SH_HELP_LINUX, 1},
     {"source", cmd_source, SH_HELP_SOURCE, 1},
     {".", cmd_source, SH_HELP_SOURCE, 0},
     {"alias", cmd_alias, "[name=value]  define or list aliases", 1},
@@ -2547,6 +2567,66 @@ static const builtin_cmd_t shell_builtins[] = {
     {"exit", cmd_exit, SH_HELP_EXIT, 1},
     {"quit", cmd_exit, SH_HELP_EXIT, 0},
     {NULL, NULL, NULL, 0}};
+
+/* Populate /bin from the builtin table: one file per utility, all hard
+ * links to the multi-call image (shell_binfs.h). Deriving the catalog from
+ * shell_builtins[] is the point - there is no second list to keep in step,
+ * so a new builtin becomes a new /bin file on the next call and `ls /bin`
+ * can never disagree with `help`. Idempotent and cheap after the first call
+ * (vfs_bin_register de-duplicates by name). Names that are not filenames are
+ * skipped: the POSIX `.` shorthand has no /bin file on Linux either, so
+ * `vfs_bin_register` refuses it and `which .` reports the builtin path only
+ * as a courtesy. */
+static int shell_bin_synced;
+
+static inline void shell_bin_sync(void)
+{
+    if (shell_bin_synced)
+        return;
+    for (int i = 0; shell_builtins[i].name != NULL; i++)
+        vfs_bin_register(shell_builtins[i].name);
+    shell_bin_synced = 1;
+}
+
+/* busybox [applet [args...]] - the multi-call entry point, as on Linux.
+ * No argument lists /bin (the same names, one per column); with an applet
+ * it runs that applet with argv shifted so the applet still sees its own
+ * name at argv[0] and its arguments after it. */
+static inline int cmd_busybox(int argc, char **argv)
+{
+    shell_bin_sync();
+    if (argc < 2)
+    {
+        sh_puts("BusyBox multi-call applets in /bin (");
+        sh_print_ulong((unsigned long)vfs_bin_count());
+        sh_puts(" files, one inode):\n");
+        int col = 0;
+        for (int i = 0; i < vfs_bin_count(); i++)
+        {
+            const char *n = vfs_bin_name(i);
+            if (!n)
+                continue;
+            sh_puts(n);
+            for (int k = vfs_strlen(n); k < 16; k++)
+                sh_putc(' ');
+            if (++col % 4 == 0)
+                sh_putc('\n');
+        }
+        if (col % 4 != 0)
+            sh_putc('\n');
+        sh_puts("usage: busybox <applet> [args...]    or    /bin/<applet> [args...]\n");
+        return 0;
+    }
+    const builtin_cmd_t *b = sh_find_builtin(argv[1]);
+    if (!b)
+    {
+        sh_puts("busybox: applet not found: ");
+        sh_puts(argv[1]);
+        sh_putc('\n');
+        return 127;
+    }
+    return b->func(argc - 1, argv + 1);
+}
 
 /* Single command execution */
 static inline int shell_exec_single_cmd(char *cmd_line)
@@ -2633,14 +2713,43 @@ static inline int shell_exec_single_cmd(char *cmd_line)
         }
     }
 
+    /* Linux-style resolution: a utility is a file, so `/bin/ls`, `./ls` and
+     * `ls` name the same applet. Canonicalize the operand and, when it
+     * spells a /bin child, look the applet up by its file name. argv is
+     * left untouched, so the applet still sees how it was invoked.
+     *
+     * cmd_path lives at function scope on purpose: vfs_bin_path() returns a
+     * pointer INTO its argument (the name after "/bin/"), not a copy, so
+     * cmd_name aliases this buffer for the rest of the function. Holding it
+     * in a nested block left cmd_name dangling at the builtin loop below - an
+     * ASan stack-use-after-scope, and in a real frame a name overwritten by
+     * whatever reused the stack slot. */
+    char cmd_path[VFS_PATH_MAX];
+    const char *cmd_name = argv[0];
+    {
+        vfs_resolve_path(sh_cwd, argv[0], cmd_path, sizeof(cmd_path));
+        const char *applet = vfs_bin_path(cmd_path);
+        if (applet)
+            cmd_name = applet;
+    }
+
     int status = 127;
     for (int i = 0; shell_builtins[i].name != NULL; i++)
     {
-        if (vfs_strcmp(shell_builtins[i].name, argv[0]) == 0)
+        if (vfs_strcmp(shell_builtins[i].name, cmd_name) == 0)
         {
             status = shell_builtins[i].func(argc, argv);
             break;
         }
+    }
+
+    /* Not a builtin: an installed package command (/pkg/bin/<name>, a script
+     * placed by `pkg install`) runs next. */
+    if (status == 127)
+    {
+        int rc = pkg_run(cmd_name);
+        if (rc >= 0)
+            status = rc;
     }
 
     if (status == 127)
@@ -2662,6 +2771,7 @@ void shell_exec_line(const char *line)
 {
     if (!vfs_initialized)
         vfs_init();
+    shell_bin_sync(); /* /bin exists before the first command runs */
     while (*line == ' ' || *line == '\t')
         line++;
     if (*line == '\0' || *line == '#')

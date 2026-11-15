@@ -32,7 +32,7 @@
 #include "services.h"
 
 #define DEV_LEAF_UNOWNED 0xFFu
-#define DEV_LEAVES_MAX 17
+#define DEV_LEAVES_MAX 18
 
 /* Live virtio windows: net, blk, rng, kbd, mouse (bound for the distinctness
  * scan). One transport page per window, stride 0x1000. */
@@ -127,6 +127,7 @@ static const dev_leaf_desc_t v2_dev_leaves[DEV_LEAVES_MAX] = {
     {T_GUI, 3, 1, 0},                 /* UART0 serial input (not virtio) */
     {T_GUI, 9, 1, VIRTIO_DEV_INPUT},  /* keyboard transport */
     {T_GUI, 10, 1, VIRTIO_DEV_INPUT}, /* mouse transport */
+    {T_GUI, 15, 1, 0},               /* Goldfish RTC: wall clock, R only */
     {DEV_LEAF_UNOWNED, 0, 0, VIRTIO_DEV_GPU},
     {DEV_LEAF_UNOWNED, 0, 0, VIRTIO_DEV_SOUND},
     {DEV_LEAF_UNOWNED, 0, 0, VIRTIO_DEV_9P},
@@ -273,6 +274,6 @@ static inline int v2_dev_leaves_mapped_count(void)
     return n;
 }
 
-_Static_assert(DEV_LEAVES_MAX == 17, "keep leaf catalog bounded");
+_Static_assert(DEV_LEAVES_MAX == 18, "keep leaf catalog bounded");
 
 #endif /* V2_DEV_LEAVES_H */

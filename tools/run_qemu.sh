@@ -38,6 +38,12 @@ fi
 # CPU flip is wired in yet. QEMU virt defaults suffice.
 CHERI_ARGS="-M virt"
 
+# Guest RAM. 32M is the supported floor and the default: the fixed physical
+# map (kernel image at 0x80000000, stacks at 0x81000000, frame pool at
+# 0x81600000, 4M compositor arena at 0x81800000) tops out at 0x81C00000, so
+# 32M leaves 4M spare. Override with MEM=64M etc. for experiments.
+MEM=${MEM:-32M}
+
 # Display handling: use a window if DISPLAY/WAYLAND_DISPLAY is set,
 # otherwise fall back to VNC so you can still SEE the framebuffer over
 # SSH/headless sessions instead of silently going fully -nographic.
@@ -183,21 +189,22 @@ fi
 if [[ "$*" == *"--gdb"* ]]; then
   echo "GDB on :1234 - connect with: riscv64-unknown-elf-gdb $ELF -ex 'target remote :1234'"
   # shellcheck disable=SC2086
-  exec $QEMU $CHERI_ARGS -m 256M $BIOS_ARGS -kernel "$ELF" $NET_ARGS $RNG_ARGS $VIRTIO_MODERN $VGA_ARGS $KBD_ARGS $MOUSE_ARGS $DISK_ARGS -S -s -serial mon:stdio $LOG_ARGS $REBOOT_ARGS
+  exec $QEMU $CHERI_ARGS -m "$MEM" $BIOS_ARGS -kernel "$ELF" $NET_ARGS $RNG_ARGS $VIRTIO_MODERN $VGA_ARGS $KBD_ARGS $MOUSE_ARGS $DISK_ARGS -S -s -serial mon:stdio $LOG_ARGS $REBOOT_ARGS
 fi
 
-echo "QEMU: $QEMU $CHERI_ARGS $DISP $VGA_ARGS $KBD_ARGS $MOUSE_ARGS $DISK_ARGS $NET_ARGS $VIRTIO_MODERN $BIOS_ARGS -kernel $ELF $REBOOT_ARGS $LOG_ARGS"
-if [ -n "$DISK_ARGS" ]; then
-  echo "(virtio-blk disk: $DISK 256M raw, owned by the userspace block compartment; --no-disk boots diskless)"
-else
-  echo "(no virtio-blk disk: --no-disk given or image missing)"
-fi
+# Two lines, then the guest's own log. The terminal is a dmesg-like stream
+# (boot notes, warnings, faults); per-action trace stays off (see
+# userspace/include/services/u_log.h). The OpenSBI banner above it is
+# firmware, not ours, and cannot be suppressed without a custom build.
 if [ "$DISP" = "-nographic" ]; then
-  echo "(shell on serial; use a display for the window shell)"
+  echo "boot log below: bring-up + warnings only; the shell shares this terminal"
 else
-  echo "(shell in the QEMU window; serial keeps the boot log)"
+  echo "boot log below: bring-up + warnings only; the shell lives in the QEMU window"
 fi
-echo "(use --trace-int to re-enable -d int logging)"
-echo "(reboot/poweroff at the moonsh prompt work; --no-reboot turns a guest reset into an exit)"
+if [ -n "$DISK_ARGS" ]; then
+  echo "disk $DISK 256M raw; --nographic/--vnc switch display; --trace-int adds QEMU trap logging"
+else
+  echo "diskless; --nographic/--vnc switch display; --trace-int adds QEMU trap logging"
+fi
 # shellcheck disable=SC2086
-exec $QEMU $CHERI_ARGS -m 256M $BIOS_ARGS -kernel "$ELF" $NET_ARGS $RNG_ARGS $VIRTIO_MODERN $DISP $VGA_ARGS $KBD_ARGS $MOUSE_ARGS $DISK_ARGS -serial mon:stdio $LOG_ARGS $REBOOT_ARGS
+exec $QEMU $CHERI_ARGS -m "$MEM" $BIOS_ARGS -kernel "$ELF" $NET_ARGS $RNG_ARGS $VIRTIO_MODERN $DISP $VGA_ARGS $KBD_ARGS $MOUSE_ARGS $DISK_ARGS -serial mon:stdio $LOG_ARGS $REBOOT_ARGS

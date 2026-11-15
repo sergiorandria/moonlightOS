@@ -105,8 +105,7 @@ void sys_send(void)
     if (e->recv_len > 0)
     {
         unsigned long peek = e->recvq[e->recv_head];
-        if (peek >= (unsigned long)NTHREADS ||
-            !qube_raw_ok(qube_of, (unsigned long)NTHREADS, (unsigned long)cur, peek, qube_has_qx((unsigned long)cur)))
+        if (peek >= (unsigned long)NTHREADS || !qube_gate((unsigned long)cur, peek))
         {
             threads[cur].regs[10] = (uint64_t)(long)V2_ERR_INVALID;
             kputs("QUB: xread denied\n");
@@ -118,8 +117,7 @@ void sys_send(void)
         /* Cross-qube gate (same as ASEND): validate the dequeued waiter
          * before handoff. The peek above covers the common case; this
          * closes the peek->take race (IRQs on) fail-closed. */
-        if (r >= (unsigned long)NTHREADS ||
-            !qube_raw_ok(qube_of, (unsigned long)NTHREADS, (unsigned long)cur, r, qube_has_qx((unsigned long)cur)))
+        if (r >= (unsigned long)NTHREADS || !qube_gate((unsigned long)cur, r))
         {
             threads[cur].regs[10] = (uint64_t)(long)V2_ERR_INVALID;
             kputs("QUB: xread denied\n");
@@ -265,8 +263,7 @@ void sys_recv(void)
     if (e->send_len > 0)
     {
         unsigned long psrc = e->sendq[e->send_head].sender;
-        if (psrc >= (unsigned long)NTHREADS ||
-            !qube_raw_ok(qube_of, (unsigned long)NTHREADS, psrc, (unsigned long)cur, qube_has_qx(psrc)))
+        if (psrc >= (unsigned long)NTHREADS || !qube_gate(psrc, (unsigned long)cur))
         {
             /* Drop the denied message so the queue doesn't fill */
             v2_slot_t denied;
@@ -396,7 +393,7 @@ void sys_notify(void)
         return;
     }
     /* R2.4: qube gate for cross-qube notify */
-    if (!qube_raw_ok(qube_of, (unsigned long)NTHREADS, (unsigned long)cur, t, qube_has_qx((unsigned long)cur)))
+    if (!qube_gate((unsigned long)cur, t))
     {
         ipc_monitor_error(t, IPC_ERROR_QUBE_DENIED);
         threads[cur].regs[10] = (uint64_t)(long)V2_ERR_INVALID;

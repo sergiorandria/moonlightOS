@@ -48,6 +48,25 @@
 #define PCI_VBE_ID 0xB0C5u
 #define PCI_VBE_ENABLE_LFB 0x41u
 
+/* VBE register indices (QEMU include/hw/display/bochs-vbe.h): 16-bit words
+ * at BAR2 + 0x500, indexed by offset/2. The virtual-screen registers are the
+ * double-buffer contract: the LFB holds TWO 800x600 frames stacked as one
+ * 800x1200 virtual screen, and VBE_DISPI_INDEX_Y_OFFSET selects which 600-row
+ * half is scanned out. A flip is therefore one 16-bit MMIO write instead of a
+ * 1.9 MB copy, and the half being painted is never on screen. */
+#define PCI_VBE_IDX_ID 0u
+#define PCI_VBE_IDX_XRES 1u
+#define PCI_VBE_IDX_YRES 2u
+#define PCI_VBE_IDX_BPP 3u
+#define PCI_VBE_IDX_ENABLE 4u
+#define PCI_VBE_IDX_VIRT_WIDTH 6u
+#define PCI_VBE_IDX_VIRT_HEIGHT 7u
+#define PCI_VBE_IDX_X_OFFSET 8u
+#define PCI_VBE_IDX_Y_OFFSET 9u
+
+/* The virtual screen is two frames tall (the compositor's back buffer). */
+#define PCI_VBE_VIRT_H (600u * 2u)
+
 /* Largest LFB window this server accepts (64M); smaller BARs rejected. */
 #define PCI_LFB_MAX 0x4000000u
 /* Smallest usable LFB: the compositor's exact 800x600x32 frame. */
@@ -119,6 +138,15 @@ static inline int pci_bar_ok(uint32_t base, uint32_t size) {
  * did not take is not safe to paint into. */
 static inline int pci_vbe_mode_ok(uint16_t id, uint16_t xres, uint16_t yres, uint16_t bpp, uint16_t enable) {
     return id == PCI_VBE_ID && xres == 800u && yres == 600u && bpp == 32u && enable == PCI_VBE_ENABLE_LFB;
+}
+
+/* pci_vbe_pan_ok: read back the virtual-screen registers. The device must have
+ * taken an 800x1200 virtual screen with no x scroll and a y offset naming one
+ * of the two frame halves; a device that ignored them would leave the back
+ * buffer off-screen (its flips would never become visible). */
+static inline int pci_vbe_pan_ok(uint16_t virt_w, uint16_t virt_h, uint16_t x_off, uint16_t y_off) {
+    return virt_w == 800u && virt_h == (uint16_t)PCI_VBE_VIRT_H && x_off == 0u &&
+           (y_off == 0u || y_off == 600u);
 }
 
 #endif /* GUI_PCI_H */

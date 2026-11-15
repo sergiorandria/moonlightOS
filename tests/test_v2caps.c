@@ -311,6 +311,34 @@ int main(void)
         printf("invoke round-trip: PASS\n");
     }
 
+    /* GRANT_ANY (payload handoff): the kernel picks the receiver's first free
+     * slot. Pinned destination slots broke every payload path once a service's
+     * image grew into them (each ELF page takes a cap slot from 0 upward), so
+     * this pins the property the protocol relies on instead of a constant. */
+    {
+        v2_caps_t gs = {0};
+        unsigned long i;
+        int s0, s1;
+        gs.nthreads = 3;
+        gs.caps[0][0].valid = 1; /* source: the sender's own cap */
+        gs.caps[0][0].obj = 3;
+        gs.caps[0][0].rights = V2_RIGHT_RW;
+        gs.caps[0][0].root = 1;
+        for (i = 0; i < 9; i++)
+            gs.caps[1][i].valid = 1; /* the receiver's ELF page caps: 0..8 */
+        CHECK(v2_grant_any(&gs, 0, 0, 1) == 9); /* first FREE slot, not slot 0 */
+        CHECK(gs.caps[1][9].valid && !gs.caps[1][9].root);
+        CHECK(v2_grant_any(&gs, 0, 0, 1) == 10); /* next free one */
+        s0 = v2_grant_any(&gs, 0, 0, 2);
+        CHECK(s0 == 0); /* a different table still starts at 0 */
+        s1 = v2_grant_any(&gs, 0, 0, 2);
+        CHECK(s1 == 1 && s1 != s0);
+        /* Fail closed: no cap behind the source slot / no such target. */
+        CHECK(v2_grant_any(&gs, 0, 40, 1) == V2_ERR_INVALID);
+        CHECK(v2_grant_any(&gs, 0, 0, 9) == V2_ERR_INVALID);
+        printf("grant_any: PASS\n");
+    }
+
     printf("test_v2caps: ALL PASS\n");
     return 0;
 }

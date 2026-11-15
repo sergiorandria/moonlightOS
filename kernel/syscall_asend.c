@@ -40,8 +40,7 @@ void sys_asend(void)
     if (e->recv_len > 0)
     {
         unsigned long peek = e->recvq[e->recv_head];
-        if (peek >= (unsigned long)NTHREADS ||
-            !qube_raw_ok(qube_of, (unsigned long)NTHREADS, (unsigned long)cur, peek, qube_has_qx((unsigned long)cur)))
+        if (peek >= (unsigned long)NTHREADS || !qube_gate((unsigned long)cur, peek))
         {
             threads[cur].regs[10] = (uint64_t)(long)V2_ERR_INVALID;
             kputs("QUB: xread denied\n");
@@ -51,8 +50,7 @@ void sys_asend(void)
     if (v2_q_take_waiter(e, &r) == V2_OK && r < (unsigned long)NTHREADS)
     {
         /* Cross-qube gate (same as SEND): validate before handoff */
-        if (r >= (unsigned long)NTHREADS ||
-            !qube_raw_ok(qube_of, (unsigned long)NTHREADS, (unsigned long)cur, r, qube_has_qx((unsigned long)cur)))
+        if (r >= (unsigned long)NTHREADS || !qube_gate((unsigned long)cur, r))
         {
             threads[cur].regs[10] = (uint64_t)(long)V2_ERR_INVALID;
             kputs("QUB: xread denied\n");

@@ -42,7 +42,7 @@ The kernel source lives in `kernel/` and builds with stock clang:
    - UART MMIO at `0x10000000`: RW (mapped into kernel page table for
      SBI-forward via ecall to M-mode). The same 4 KiB window is mapped RW
      into the GUI service at `0x80600000` so UART0 receive can drive the
-     keyboard ring (see §9 of `USAGE.md`).
+     keyboard ring (see the GUI service in `userspace/gui/`).
 4. Switches on `satp = (8<<60)|PPN(root_pt)`, arms SBI timer, enables
    `STIE` + `SIE`, initialises two U-mode threads, enters thread A.
 5. SPAWNs the shipped services from the initrd — mem_server (index 0,
@@ -341,16 +341,21 @@ gets `R_DENY`), reseeding its DRBG per service.
 The display server has three fixed windows, all tid-10-only: the LFB
 (`GUI_LFB_UVA 0x80C00000` = `l1_t[10][6]`, one l0 table = 2 MB ≥
 `GUI_FB_MAX` 800×600×4), PCI ECAM (`GUI_ECAM_UVA 0x80E00000` =
-`l1_t[10][7]`, 16 pages RW for the BAR mask-probe), and the 4 MB
-compositor arena at physical/VA `GUI_SURF_PHYS 0x81800000`, mapped by two
-U-mode 2 MB megapage leaves (`l1_t[10][12..13]`, RW, never X, VA == PA).
+`l1_t[10][7]`, 16 pages RW for the BAR mask-probe), and the 6 MB
+compositor arena at physical/VA `GUI_SURF_PHYS 0x81800000`, mapped by three
+U-mode 2 MB megapage leaves (`l1_t[10][12..14]`, RW, never X, VA == PA).
 The arena is plain display RAM, not pool frames: it costs no
 `V2_FRAMES_MAX` frames, no cap slots and no map entries, and the kernel
 never reads or writes it. Layout (`userspace/gui/surf.h` mirrors the
 offsets; `kernel/vm.c` asserts the bounds):
 
 - `0x81800000` terminal/desktop surface, 800×600×4 = 1,920,000 B;
-- `0x819E0000` window surfaces, 4 × 400×300×4 = 1,920,000 B.
+- `0x819E0000` window surfaces, 4,032,000 B: slots 0-3 and 5-8 are
+  400×300×4 = 480,000 B each and slot 4 (Minesweeper) is 240×200×4 =
+  192,000 B. The server paints only what a slot's own geometry allows
+  (`surf.h`), so the tail `0x81DB8600..0x81E00000` stays untouched.
+  `SURF_SLOTS_FULL` counts the eight full-size slots and `kernel/vm.c`
+  asserts the whole footprint against `SURF_ARENA_CAP`.
 
 Microkernel invariants (binding): (a) exactly one hardware path — the
 LFB/ECAM/arena windows map ONLY into tid-10 tables; kernel holds no
@@ -396,7 +401,7 @@ status word back:
 | Tag | Words | Meaning |
 |---|---|---|
 | 6 `FILL` | `[6, xy, wh, color]` | terminal-surface fill (32-bit XRGB) |
-| 7 `WM_CREATE` | `[7, id, xy, wh]` | create outer rect, id 0..3 |
+| 7 `WM_CREATE` | `[7, id, xy, wh]` | create outer rect, id 0..`WM_N-1` (0..8) |
 | 8 `WM_DESTROY` | `[8, id]` | destroy a window |
 | 9 `COMPOSE` | `[9]` | recompose; prints `GUI: composed ok` once when ≥1 window is visible |
 | 10 `WM_FILL` | `[10, id, xy, geom]` | fill client rect; `geom = (rgb12<<20) \| (w<<10) \| h` |
@@ -415,17 +420,23 @@ the chrome or a neighbouring surface. Window bounds are 14..406 ×
 area, i.e. stop at `CHROME_WORK_H` 570 so no window can be placed under
 the 30 px taskbar.
 
-`present()` is the only LFB writer: it lifts the pointer off the frame
-first (restoring its 16×16 save-under), copies the terminal surface to the
-LFB in the damage band and *around* the windows, and then, only when the
-frame is dirty, blits the used windows bottom-to-top (frame, title, client
-surface), paints the taskbar (and the Start panel when it is open), and
-draws the pointer again. A window is never painted over by the layer
-beneath it, so a click or a console line cannot make the windows blink out
-of the frame; console pixels under a window stay intact, so destroying or
-raising a window repaints correctly from the stored terminal surface, and a
-console-only paint costs one band instead of a window repaint. Mouse-only
-motion restores the save-under and redraws just the pointer.
+`present()` is the only LFB writer, and the frame is double buffered: it
+composes into the BACK frame and shows it with one VBE `Y_OFFSET` write,
+so no intermediate state is ever visible. The walk is: terminal surface
+to the back frame in the damage band and *around* the windows, then (only
+when the frame is dirty) the used windows bottom-to-top (frame, title,
+client surface), the taskbar, the Start panel when it is open, the Run
+dialog when it is open, and finally the pointer. A window is never painted
+over by the layer beneath it, so a click or a console line cannot make the
+windows blink out of the frame; console pixels under a window stay intact,
+so destroying or raising a window repaints correctly from the stored
+terminal surface, and a console-only paint costs one band instead of a
+window repaint. The pointer is part of the frame, not a save-under patch:
+an earlier revision restored a 16×16 sprite straight into the scanout
+buffer, which tore the pointer on every move and, once the buffer flipped,
+restored pixels taken from the OTHER frame. Mouse-only motion therefore
+marks the frame dirty and costs one present (one composite per wake: a
+burst of motion events still composites once).
 
 A left-click is routed by region, server-side: the taskbar band first
 (Start toggles the panel, a task button raises, restores or minimizes its
@@ -452,6 +463,44 @@ server and are unreachable from the client protocol. A client names a
 title through `WM_TITLE`, but the server owns the title band's placement
 and chrome.
 
+Child controls are one layer above the frame (`gui/ctrl.h`). A control is
+a pure record - class, id, rectangle, label, state flags - and the model
+owns what the Win98 USER class model owns: hit-testing in reverse paint
+order, a Tab/Shift+Tab ring that skips statics and disabled controls, and
+the button/check/radio state machine that reports the pressed id like
+`WM_COMMAND`. A control stores a label POINTER, so the caller keeps the
+text alive; the calculator builds its 23 keys into `calc_ui` and a label
+pool once (`calc_ui_init`) and then paints and hit-tests from the same
+list, which is why the focus ring and the press cannot disagree. The
+layer is state, not pixels: `surf_button`/`surf_focus_rect` still draw it,
+and the window manager still owns the window. `tests/test_ctrl.c` pins the
+model on the host.
+
+The right end of the bar is the notification area, the way a Windows
+taskbar ends: one sunken 120 px tray (`CHROME_TRAY_W`, geometry in
+`chrome.h`) with the keyboard and mouse status widgets, a 1 px groove and
+a right-aligned 12-hour clock. Every value in it is state the server owns
+rather than ornament - the widgets are dimmed when the corresponding
+virtio-input transport did not bind, and the time comes from the board's
+Goldfish RTC (`0x101000`, ns since the epoch), whose page the kernel maps
+READ-ONLY at `l1_t[10][15]` (UVA `0x81E00000`, R|U, no W), so the display
+server can read the clock but a store - a stray write, an alarm - faults
+instead of moving the machine's time. `gui/clock.h` samples the two
+32-bit registers high-low-high (a torn read would be off by 4.29 s) and
+`clock_format()` refuses a sample outside 2000..2100, painting
+`CLOCK_NO_TIME` in the same width instead of inventing a date; the reader
+and formatter are pure, so `tests/test_gui_clock.c` covers them on the
+host. Nothing is routed to the tray on a press (this build has no
+calendar): the strip reports, it does not take input.
+
+The clock keeps time on an idle desktop without a timer in the display
+server: the server blocks in WAIT, and `sched_tick()` - the one periodic
+event the kernel already has, at `TICK_DELTA` 100 ms - ORs `CLOCK_WAKE_BIT`
+into tid 10's notify every tenth tick, waking it only when it is blocked in
+WAIT (otherwise the bit stays pending for its next WAIT). The server then
+re-reads the RTC and composites only if the visible minute changed, so an
+idle desktop costs one MMIO read per second and no frame.
+
 `gui/icons.h` lays out the desktop icon column (one cell, right of the
 console frame) with the same paint/hit-test sharing. An icon's first
 click selects it (painted caption box), a click on the selected icon
@@ -464,30 +513,117 @@ window; the icon recreates it on the next activation.
 
 The Start button opens a real menu, not a status card: `chrome.h` owns
 the row bands (`chrome_menu_row_y`/`chrome_menu_hit`), so the blue
-highlight the painter draws is exactly the band a press activates. Four
-rows exist: "My Computer" and "Recycle Bin" open those two windows, and
-"Restart" / "Turn Off Computer" type the matching shell command
-(`desktop_power_request`) — the display server is unprivileged and never
-issues `V2_POWER` itself, so the shell remains the only thread that can
-halt or reset the machine. Moving the pointer
+highlight the painter draws is exactly the band a press activates. Twelve
+rows exist (`CHROME_MENU_N`): My Computer, Browser, Text Editor, Calculator,
+Minesweeper, Paint, Solitaire, Character Map and Recycle Bin each open a
+window, "Run..." opens the command box below, and the last two type the
+matching shell command (`desktop_power_request`) — the display server is
+unprivileged and never issues `V2_POWER` itself, so the shell remains the
+only thread that can halt or reset the machine. Moving the pointer
 over a row repaints the panel with that row hot; the Start button reads pressed
 while the menu is open, as 98 latches it. A press inside the header or
 footer dismisses the menu without activating anything, and the menu is
 modal for one click, so the press never also reaches a window.
 
+`Run...` opens a modal text box (`chrome_run_*` geometry, painted last in
+`present()` so no client can cover it). It executes nothing itself: it
+resolves a name to the code that already opens that window (`explorer`,
+`computer`, `trash`, `recycle bin`), sends `reboot`/`restart` and
+`shutdown`/`poweroff` down the power path, and hands every other string to
+the same console key path, so an arbitrary shell command typed in the box
+behaves exactly like one typed at the prompt — same parsing, same output,
+same errors. While it is open the display server keeps the keyboard
+(`gui_handle_key` returns before the console send), so a half-typed command
+cannot leak into the TTY, and a press outside cancels without also reaching
+the icon or window under the pointer.
+
+### Browser and the encrypted tunnel (built)
+
+The browser is another server-hosted window (window id 8, 400×300 client,
+Start-menu row 1). `gui/browser.h` is the transport-free document model,
+host-tested by `tests/test_browser.c`: URL normalisation (a bare host gains
+`http://`, the boot default is the proxy's own page), a streaming HTML
+stripper that drops tags and decodes the common entities as bytes arrive,
+word wrap, a 15-row viewport with scroll bounds, Back/Forward history, and
+the start and error pages. `gui_hw.c` owns the transport and the pixels:
+toolbar (Back, Home, Reload, Go), address bar, text rows and the status line
+(`Tunnel ok: N bytes`, or the stage that failed).
+
+A fetch is one TCP connection to the host proxy at `10.0.2.2:8088` (the QEMU
+slirp gateway) from local port 49154; the shell's `wget` keeps 49153. The
+proxy opens by sending an 8-byte salt. Every frame is ChaCha20-Poly1305
+(RFC 8439, shared with the vault through `crypt/aead.h`) with the nonce
+`salt || counter` in big-endian, associated data `MLOS-REQ1` for requests
+and `MLOS-RES1` for responses, and the wire shape
+`[u32 BE ciphertext length][ciphertext][16-byte tag]`. The request counter
+starts at 1 and the response counter at `0x80000001`, so the two directions
+can never share a nonce. A response plaintext begins with a status byte
+(0 body, 1 error page) and a zero-length authenticated frame ends the
+response; the guest caps the ciphertext at 1200 bytes and the collected text
+at 12288 bytes, and `br_feed()` consumes the plaintext a byte at a time, so
+a response needs no response-sized buffer.
+
+`tools/moon_proxy.py` is the host end: it reads the URL from the decrypted
+request, fetches it with `urllib` (http or https), chunks the body at 1000
+bytes, and seals `status || chunk` frames followed by the empty terminator.
+It is a transport proxy, not a TLS endpoint the guest can verify: the guest
+sends a URL, the proxy does the request. `--selftest` pins the RFC 8439 test
+vector and a frame round trip, and `tools/verify.sh` runs it.
+
+Receive is a real blocking wait: the browser issues `S_RECV` with a 4 s
+waiter (six consecutive waits before it gives up), so the host's TLS fetch
+latency and the slirp delayed-ACK/Nagle timer cannot lose a race against a
+poll loop. The guest's TCP stack advertises a 536-byte MSS but spools an
+in-order segment up to the 1460-byte Ethernet maximum across consecutive
+queue slots, because slirp forwards a whole host write as one segment
+regardless of the advertised MSS.
+
+Honest limits, because the guest has no TLS stack and no certificate store:
+the 32-byte PSK (`MoonlightOS tunnel demo key 0001`) is compiled into both
+ends, so this is a pairing and confidentiality demo against a passive
+observer of the slirp link — no forward secrecy (no ephemeral exchange), no
+host authentication in the guest, the host proxy terminates TLS and sees the
+plaintext, and the guest→proxy hop is unauthenticated inside the VM network.
+It is not end-to-end TLS and is not a secure browser. `tools/browser_probe.py`
+boots QEMU with the proxy, opens the Browser from the Start menu (two Downs
+and Enter), follows the start page's default URL, and asserts the proxy
+logged `fetch http://10.0.2.2:8088/` while the guest stayed fault-free; the
+screenshots show the rendered page and the status line.
+
+The display server consumes two desktop shortcuts instead of forwarding
+them: Alt+Tab raises the bottom window, which cycles the stack, and Alt+F4
+destroys the active one. Neither reaches the console, so the shell never
+sees a stray modifier code it would render as garbage.
+
 Taskbar buttons follow 98's policy (`wm_taskbtn_action`, host-tested):
 the active window's button minimizes it, a minimized window's button
 restores it, and any other window's button raises it. A pressed button is
-the same rectangle with its bevel inverted.
+the same rectangle with its bevel inverted. The strip carries one button
+per OPEN window, in slot order: `chrome_taskbtn_w(count)` divides the
+fixed space between the Start button and the notification area by the
+count and caps a button at the classic 110 px, so four windows keep 98's
+geometry and all nine fit (65 px each) instead of only the first four
+being reachable. `chrome_taskbtn_hit` returns an index into the list of
+open ids, not a slot, so a closed window mid-strip does not leave a hole
+whose button maps to the wrong window.
 
-The desktop is one flat colour (`WIN98_DESK_BG`, 98's teal) with no
-wallpaper: a photograph imitated at 800x600 reads as a smear, and a flat
-field keeps every window edge and icon outline crisp. The two server-owned
-windows are the explorer (`gui/explorer.h`, window id 2) and the Recycle
-Bin (window id 3); both paint through `surf_bevel`/`surf_button`, so their
-toolbars, headers, list selection (`WIN98_SELECT`) and status bars use the
-same relief as the frame around them. Icon cells are redrawn through
-`desktop_icon_redraw` when a selection changes.
+The desktop background is a full Moon over a night gradient, not a
+photograph. `tools/moon_wall.py` composes a public-domain NASA/Goddard
+image (`GSFC_20171208_Archive_e001861`) into a fixed 16-colour palette and
+writes `userspace/gui/moon_wall.h`: 400×300 at 4 bits per pixel, 60,000
+bytes of `static const` data in the server ELF (no file, no allocator, no
+decoder at boot). `wall_blit()` doubles every pixel into the 800×600
+desktop surface by nearest-neighbour, and `desktop_clear_rect()` repaints
+from the same source, so a window drag never smears it. The oversized
+pixels are the point: it reads as a moon at 800×600 while costing 60 KB
+instead of the 1.9 MB a true-colour wallpaper would need. The two windows
+the desktop icons open are the explorer (`gui/explorer.h`, window id 2) and
+the Recycle Bin (window id 3); both paint through `surf_bevel`/`surf_button`,
+so their toolbars, headers, list selection (`WIN98_SELECT`) and status bars
+use the same relief as the frame around them. The other seven slots are the
+server's own application windows (ids 0, 1, 4..8), opened from the Start
+menu and painted the same way — the browser is id 8. Icon cells are redrawn
+through `desktop_icon_redraw` when a selection changes.
 
 The boot demo (`kernel/user.c`, immediates only, no literals, no globals)
 creates two overlapping windows, fills and labels both client areas, calls
@@ -512,6 +648,47 @@ its own VSpace (`root_pt_t`/`l1_t`/`l0_u_t` per thread, `satp` switched in
 backed by real frames at `0x81000000` + frame*4096. No PMP changes (yet):
 firmware owns PMP.
 
+### Kernel hot paths (measured, 2026-11-11)
+
+Three inner loops on the syscall path were rewritten against numbers rather
+than intuition. `make -C kernel BENCH=1` (or `tools/bench_kernel.sh`) builds
+`kernel/kbench.c` and prints `BENCH:` lines at boot; the default image links an
+empty `kbench()` and prints nothing, so the gates see the log they always did.
+The runner drives QEMU with `-icount shift=0`, which turns `rdcycle` into an
+instruction count: two runs of the same binary then agree exactly, where plain
+QEMU differed by 35% between runs and made before/after comparisons noise.
+Figures are cycles per operation, measured with ~110 frames live at the prompt.
+
+| probe | before | after |
+| --- | --- | --- |
+| IPC gate, same qube (per call) | 302 | 23 |
+| IPC gate, cross qube needing QX | 302 | 307 |
+| IPC gate, cross qube denied | 420 | 426 |
+| frame search over a 110-frame pool | 549 | 12 |
+| `frame_alloc` end to end (search + take) | ~560 | 37 |
+
+- **The IPC gate asks the labels first.** `sys_send`/`sys_asend` computed
+  `qube_has_qx(cur)` as an *argument* to `qube_raw_ok`, so every message paid a
+  walk of up to 64 cap slots even when both tids sat in the same qube — where
+  the bit is never read. `qube_gate()` (kernel/syscall.c) compares the two
+  labels first and only scans on a cross-qube hop, which is exactly when the
+  answer can change. Every boot service is qube 0, so this is the common case;
+  the denied path is unchanged by construction (it still scans in full).
+- **The frame pool remembers where it stopped.** `frame_alloc` rescanned from
+  frame 1 every time, so allocation cost grew with occupancy: one page for a
+  COW break walked past every live frame first. `frame_hint`
+  (`kernel/vm_frames.c`, which owns the pool; `vm.c` keeps the paging) is a
+  cursor that the search starts from and wraps once, so a stale or impossible
+  value costs an extra pass and can never hand out a live frame or skip a free
+  one; `frame_free` pulls the cursor back so the frame it just zeroed is the
+  next one handed out.
+- **One home for the cross-VSpace copy.** The "mask SIE, swap satp, `sfence.vma`,
+  open SUM, copy, restore" sequence existed twice in `kernel/syscall.c`. It is
+  now `vspace_borrow`/`vspace_return`, which also made the per-message
+  `u_copy_out_to` a word loop instead of forwarding four words into a
+  byte-at-a-time loop. Fail-closed order is unchanged: a tid with no VSpace
+  refuses the borrow and nothing is copied.
+
 ### Fault containment
 
 Illegal instructions, page faults, and unknown interrupts park the offending
@@ -521,18 +698,34 @@ continue`).
 ## Capability model (Stage 3, built)
 
 The host-tested model lives in `kernel/caps.h` (tests/test_v2caps.c). Frame
-pool (`V2_FRAMES_MAX=128`), per-thread cap slots (`V2_CAP_SLOTS=64`), and a
-linear mapping table (`V2_VPN_SLOTS=32`). Operations: `v2_mint` (attenuate
+pool (`V2_FRAMES_MAX=256`), per-thread cap slots (`V2_CAP_SLOTS=64`), and a
+linear mapping table (`V2_VPN_SLOTS=64`). Operations: `v2_mint` (attenuate
 own cap, root bit cleared on copy), `v2_grant` (cross-thread copy), `v2_map`
 (cap right + VPN → mapping; W+X together rejected, W^X enforced), `v2_unmap`,
 `v2_revoke`
 (destroy all non-root caps to an object system-wide + drop all its mappings).
 Root caps survive revocation (the kernel frame allocator retains them;
 mem_server is a liveness service, not an allocator — S6).
-`Invoke` ops `V2_INV_MINT/GRANT/MAP/UNMAP/REVOKE/PT_ALLOC/WRITE/READ` drive
-real Sv39 leaf PTEs + `sfence.vma` (fail closed: no PTE change on model
+`Invoke` ops `V2_INV_MINT/GRANT/MAP/UNMAP/REVOKE/PT_ALLOC/PT_FREE/WRITE/READ`
+drive real Sv39 leaf PTEs + `sfence.vma` (fail closed: no PTE change on model
 rejection); `V2_INV_ELF_MAP/SPAWN/FORK/EXEC` are the process ops
 (`FORK` is COW with the model as authority — see `kboot.c`).
+
+Two rules make payload handoff safe, and both were learned the hard way:
+
+- **`PT_FREE` (19), not `REVOKE`, releases a frame a peer also holds.**
+  `REVOKE` is system-wide by design (it is the authority's teardown), so a
+  client that revoked a shared reply frame also destroyed the *server's* cap to
+  it — the net service could then never re-grant its `S_DATA` frame, which is
+  why multi-segment bodies stalled. `PT_FREE(slot)` drops only the caller's own
+  cap + mappings and frees the frame only when nothing else references it.
+- **`GRANT` with `V2_GRANT_ANY` (0xFFFF) picks the receiver's first free cap
+  slot** and returns that index. Pinned slot numbers are a trap: every ELF page
+  takes a cap slot from 0 upward, so `NET_IN_SLOT=8` quietly became a code page
+  once the net ELF passed eight pages, and every grant into it failed
+  `V2_ERR_INVALID`. The announcement that follows a payload grant carries the
+  chosen index (`T_FWD` word 1, `S_DATA` word 2), so neither side needs to know
+  the other's table layout.
 
 ELF validation (`v2_elf_ok`): magic check, 1–4 segments, 1–512 pages each,
 never W+X. Data read/write: needs both a valid cap right AND mapping right
@@ -593,13 +786,176 @@ isabelle job runs the proofs in the Isabelle container; the CHERI job
 confirms the kernel also compiles under `riscv64-unknown-elf-clang` (CHERI
 toolchain gate — the kernel remains `-march=rv64imac` today).
 
-## v1-era documents
+## Shell and packages (moonsh)
 
-The following `docs/` files describe the removed v1 (M-mode) kernel and are
-kept as historical reference. Their `kernel/src` and `kernel/include` paths
-no longer exist:
+The shell (tid 1, `userspace/sh/`) is the only application thread and owns a
+16 KB private stack (`V2_VPN_SLOTS` 64 pages of user VM — the 32-page window
+rejected the grown image with `[spawn] shell ELF FAIL`). Builtins live in
+`userspace/sh/applets/`; unknown command names are resolved against
+`/pkg/bin/<name>` and sourced, which is how installed packages add commands.
 
-- `CAPABILITIES.md`, `LINUX.md`, `PRODUCTION.md`, `REPRODUCIBLE.md`,
-  `SECURITY.md`, `SYSCALLS.md`, `THREAT_MODEL.md`, `USAGE.md`
+### /bin: a utility is a file
 
-The live design document for the current codebase is `docs/V2_DESIGN.md`.
+The filesystem follows Linux's rule that a utility is a program you can list,
+stat and name in a script, not a keyword the shell happens to know. `/bin`
+holds one executable per builtin (`userspace/sh/shell_binfs.h`), so `/bin/ls`,
+`./ls` and `ls` all reach the same applet — the operand is canonicalized
+first, so `./../bin/ls` works too, and `which ls` answers `/bin/ls`.
+
+The shape is BusyBox's: every name is a **hard link to one inode**, the
+multi-call image in initrd slot 1 (`moonsh.elf`), and `busybox <applet>` is
+the multi-call entry point. Two constraints drove that choice. A `vfs_node_t`
+carries a 1 KB inline buffer, so 84 nodes would cost ~84 KB of BSS in a shell
+that must fit a 32-page window; and the catalog is derived from
+`shell_builtins[]`, so a new builtin becomes a new file with no second list
+to maintain.
+
+`/bin` is recognised structurally (`vfs_is_bin_dir`: root child named `bin`)
+rather than by a node flag. `vfs_node_t` doubles as the on-disk image —
+`sync` writes the array verbatim and `mount` copies it back — so an added
+marker field is a format change that a restore silently zeroes.
+
+Execution has one documented gap: `V2_INV_SPAWN`/`V2_INV_EXEC` carry an initrd
+index and no argv, so a new address space cannot be told “you are ls, list
+-l /”. `/bin/<util>` therefore dispatches the applet in-process. The file,
+the name, and the executable mode are real; the missing piece is an
+argv-carrying spawn.
+
+`pkg` (`userspace/sh/applets/shell_pkg.h`) is a VFS package manager: a repo
+entry is `/repo/<name>.pkg`, parsed into `FILE <path>` sections whose bodies
+are written under `/pkg/` and recorded in `/pkg/db`. Paths are validated
+(absolute, inside `/pkg/`, no `.`/`..` components) and every node is created
+before any payload is written, so a rejected manifest installs nothing.
+Because SPAWN is initrd-indexed, a package cannot install a native binary;
+its commands are scripts run by the shell itself.
+
+## Linux ABI personality (stage 1)
+
+How the established microkernels run Linux programs, and what each costs:
+
+| System | Mechanism | Where the Linux ABI lives | Price |
+| --- | --- | --- | --- |
+| seL4 (CamkES) | Linux as a user task under a VM | in the guest kernel | a whole guest kernel per workload |
+| L4 / L4Linux | the Linux kernel itself is an L4 task | in that task | best fidelity, most machinery |
+| Zircon / Fuchsia (Starnix) | a userspace component implements the ABI; traps are delivered to it | userspace | cheapest steady state, largest userspace surface |
+
+They share the property that matters: the native syscall path is untouched by
+native code, and a thread's ABI is a property of the *thread*. MoonlightOS
+stage 1 copies that shape and translates in the kernel
+(`kernel/linux_abi.c`, policy in `kernel/linux_abi.h`):
+
+- A thread carries `uctx_t.personality`. `V2_INV_SPAWN` (op 9) never sets it;
+  `V2_INV_LINUX_SPAWN` (op 20) sets it on the child after the load succeeds,
+  and a reused slot is reset to native so no tag outlives its program.
+- The only hook is the `default` arm of the ecall dispatch, i.e. a7 values
+  10 and up. Every V2 syscall (0..9) is handled above it, so **a native
+  syscall executes exactly the instructions it did before** - the personality
+  cannot cost the native path anything, by construction. `tests/test_linux_abi.c`
+  pins the corollary: no translated Linux number may land in 0..9.
+- Translated, in two groups. **The program's own calls**: `write(1|2)` (capped
+  at `LINUX_WRITE_MAX`, short count, page-range checked against the caps model
+  before a byte is read), `exit`/`exit_group` (slot becomes `T_DEAD` like a
+  native `UPark(1)`), `brk` (query/shrink; a grow with no mapping behind it
+  returns the OLD break, Linux's failure convention), `getpid`/`gettid` and
+  `getuid`/`geteuid`/`getgid`/`getegid`.
+  **The startup shim** - the numbers libc issues *before* `main()`, which is
+  why every compat layer answers them first: `set_tid_address` (returns the
+  tid; the futex hook is recorded nowhere), `set_robust_list` (no futexes to
+  release), `rt_sigprocmask` (a mask is only observable through delivery, and
+  nothing is delivered), `rt_sigaction` (SIG_DFL/SIG_IGN succeed; a real
+  handler is `-ENOSYS`, so a program learns it cannot have signals instead of
+  installing a callback that never fires), `uname` (all six 65-byte fields;
+  `sysname` is `Linux` because that string is what programs branch on, and
+  `machine` is `riscv64` because that field must never lie) and `mprotect`
+  (range must be mapped and page-aligned, `prot` validated; protection is not
+  enforced because the caps model, not PTE flags, decides what a thread may
+  touch - so there is no protection state to change) and
+  `clock_gettime`/`clock_getres` for the MONOTONIC family (the counter the
+  scheduler already ticks on; `BOOTTIME` is monotonic here because nothing
+  suspends, and the 100 ns resolution is that counter's period),
+  `sched_yield` (a real reschedule through the native yield path) and
+  `prlimit64` (see below).
+- **`prlimit64` reports only limits that exist.** `RLIMIT_NOFILE` 3 (stdin,
+  stdout, stderr), `RLIMIT_NPROC` 11 (`NTHREADS`), `RLIMIT_AS`/`RLIMIT_STACK`
+  256 KiB (one user window - nothing can outgrow it), `RLIMIT_CORE` 0 (no core
+  dumps exist) and `RLIMIT_DATA` 0 (the break cannot grow, which is exactly
+  what Linux reports when a data limit forbids growth). The rest are
+  `RLIM_INFINITY`, which says *not enforced*, not *bounded*. `linux_abi.c`
+  static-asserts the reported numbers against `NTHREADS` and `V2_VPN_SLOTS`, so
+  they cannot drift from the real bounds. Setting a limit is `-EPERM`: there is
+  no privileged process here that could raise one, and an accepted set would be
+  a promise the kernel cannot keep.
+- **What it refuses, and why that is the feature.** `CLOCK_REALTIME` has no
+  RTC and no epoch behind it, so it is `-ENOSYS` and the caller's timespec is
+  left untouched - a wrong date is acted on (certificate validity, cross-host
+  ordering), a missing one is not. `getrandom` is refused the same way (no
+  CSPRNG). CPU-time clocks are refused (no accounting). Every refused number
+  prints one line, once: `LINUX: unimplemented syscall N (tid T)`, deduplicated
+  per number, which is how a real binary gets ported and why the serial log
+  stays dmesg-like instead of turning into a trace.
+- Everything else is `-ENOSYS`, which is what lets real programs probe for
+  features instead of crashing. `getrandom` is deliberately among them: there
+  is no CSPRNG behind it, and a fabricated answer would be worse than an
+  honest refusal.
+- `userspace/linuxdemo/` is the program side: its only include is
+  `services/linux_uapi.h` (the asm-generic rv64 number table - what
+  `<asm/unistd.h>` would give it), never the MoonlightOS ABI, and it is
+  spawned on demand by the shell's `linux` builtin from initrd index 5.
+
+There is one thread slot free at runtime (the capability scratch thread, which
+faults by design and is reclaimed `T_DEAD`), so stage 1 runs one Linux program
+at a time; a second `linux` reports the missing slot instead of failing quietly.
+That is also why stage 1 keeps the translator in the kernel: `NTHREADS` is full
+at 11, so a userspace server plus its client has nowhere to run. Stage 2 is the
+Starnix shape - a `linuxd` compartment receiving trap messages and replying
+with the result - which needs one slot bump (12) and a path-based ELF loader
+(SPAWN is initrd-indexed today, the same reason `pkg` cannot install native
+binaries). The translator already lives behind the `lin_abi_*` helpers so that
+move changes no Linux program.
+
+## Serial log policy
+
+The UART is the OS's log, and `tools/run_qemu.sh` leaves it as a dmesg-like
+stream: boot bring-up, warnings and faults. `userspace/include/services/
+u_log.h` is the one place that decides what a compartment writes (the sink is
+a macro, so `net`'s freestanding `u_puts` and `tty`'s raw ecall writer both
+use it). `U_LOG_INFO` is the default ceiling, so bring-up lines print and
+anything that repeats per event (`U_LOG_DBG`: a key, a frame, a save, a
+read) stays dark. A marker a gate greps goes through `u_log_once`, which
+ignores the ceiling and prints exactly once - a smoke test can never
+false-PASS because a level dropped. `u_log_set_level()` clamps at
+`U_LOG_WARN`: a compartment may hide its own notes, never its faults. The
+kernel side keeps `boot_log_enabled` (set to 0 after the services spawn) for
+the same reason, and `[fault]` is one line per event.
+
+What the terminal still shows is console I/O: the console service mirrors the
+active TTY's byte stream to the UART so a serial user sees the shell they type
+into. That mirror is what the headless smokes assert against, so it is
+interface, not trace.
+
+## Documents
+
+`docs/V2_DESIGN.md` is the live design document. `BUILD.md` carries the build
+gates and boot markers, `DEVICE_ABSTRACTION.md` the MMIO/DMA rules,
+`PRODUCTION_READINESS.md` the guarantees and their evidence,
+`QUBES_ISOLATION_PLAN.md` the isolation roadmap, `TCP_DESIGN.md` the net
+stack and `WIN98_ARCHITECTURE.md` the REA-measured Windows 98 GUI model
+this shell imitates. The v1-era documents and the sprint status reports
+were deleted with the v1 kernel; nothing in this tree describes `kernel/src`
+or `kernel/include`.
+
+## Memory budget
+
+32 MB of guest RAM is the supported floor and the default in
+`tools/run_qemu.sh` (`MEM=` overrides it). The fixed physical map is:
+
+| Range | Use |
+|---|---|
+| `0x80000000` | kernel image (text RX, data RW, no U) |
+| `0x81000000` + 2 MB | private per-thread stacks (`kernel/stack_layout.h`) |
+| `0x81600000` + 512 KB | frame pool, `V2_FRAMES_MAX` 128 × 4 KiB |
+| `0x81800000` + 6 MB | compositor arena (three 2 MB U-mode leaves) |
+| `0x40000000` | bochs LFB — device VRAM, not guest RAM |
+
+The highest mapped byte is `0x81E00000`, so 32 MB boots with 2 MB spare and
+the same image runs unchanged on larger `-m` values.

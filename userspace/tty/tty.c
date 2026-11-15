@@ -43,6 +43,13 @@ static inline void dbg_puts(const char *s)
         dbg_putc(*s++);
 }
 
+/* Log policy: the TTY's per-read notes are per-event trace (one per
+ * keystroke batch), so they are DBG and stay off the boot terminal. The
+ * wake line stays: a smoke gate greps it as proof a typed line reached the
+ * shell, and it fires once per completed line, not per character. */
+#define U_LOG_PUTS(s) dbg_puts(s)
+#include "services/u_log.h"
+
 /*
  * Initialize TTY service
  */
@@ -241,9 +248,12 @@ static void handle_app_read(const msg_app_read_t *msg, uint32_t sender)
         slot->reader_tid = sender;
         slot->msg_id = msg->msg_id;
         slot->max_len = ipc_payload_len(msg->max_len, TTY_BUF_SIZE);
-        dbg_puts("TTY: read deferred for tid=");
-        dbg_putc('0' + (sender % 10));
-        dbg_putc('\n');
+        if (u_log_level_get() >= U_LOG_DBG)
+        {
+            dbg_puts("TTY: read deferred for tid=");
+            dbg_putc('0' + (sender % 10));
+            dbg_putc('\n');
+        }
         /* DO NOT reply here - we will reply when line is ready */
     }
     else
@@ -453,7 +463,7 @@ void tty_process_enter(tty_state_t *tty)
     tty->line_ready = 1;
     tty->line_len = 0;
 
-    dbg_puts("TTY: line ready\n");
+    u_log_dbg("TTY: line ready\n");
 
     /* Wake any readers that were waiting for this line */
     tty_flush_pending_readers(tty);

@@ -65,11 +65,21 @@ typedef struct
 /* INVOKE sub-ops (a0), mirroring kernel/kernel.h V2_INV_*. */
 #define MOONLIGHT_INV_MINT 1
 #define MOONLIGHT_INV_GRANT 2
+/* GRANT dst sentinel (a3): the kernel picks the first free slot in the
+ * receiver's table and returns its index (>= 0). */
+#define MOONLIGHT_GRANT_ANY 0xFFFFU
 #define MOONLIGHT_INV_MAP 3
 #define MOONLIGHT_INV_UNMAP 4
 #define MOONLIGHT_INV_REVOKE 5
 #define MOONLIGHT_INV_PT_ALLOC 6
 #define MOONLIGHT_INV_SYSINFO 18 /* (a1=buf, a2=sizeof(ml_sysinfo_t)); V2_T_INIT only */
+/* (a1=initrd index): SPAWN that tags the child LINUX_PERSONALITY, so the
+ * kernel translates its Linux syscall numbers (kernel/linux_abi.h). The
+ * shell's `linux` builtin uses it to run a Linux program on demand. */
+#define MOONLIGHT_INV_LINUX_SPAWN 20
+#define MOONLIGHT_INV_PT_FREE 19 /* (slot): drop the CALLER's own cap+mapping to the frame;
+                                  * frees it only when nothing else references it. Use this
+                                  * (never REVOKE) to release a frame a server also holds. */
 
 int moonlight_call(uint32_t ep_cptr, void *msg);
 int moonlight_recv(uint32_t ep_cptr, void *msg);

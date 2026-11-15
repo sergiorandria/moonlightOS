@@ -9,8 +9,9 @@
  * Role: receive forwarded packets from the firewall (qube 4) and verify
  * byte integrity. Only one message is honored:
  *   T_FWD [6, slot, len, h] from sender_qube == FW_QUBE
- * with slot == NET_IN_SLOT and len <= 1514. The slot names the granted cap
- * in our own table (the firewall GRANTed it before announcing); we MAP it
+ * with slot < NET_CAP_SLOTS and len <= 1514. The slot names the granted cap
+ * in our own table (the firewall GRANTed it before announcing, and the kernel
+ * picked the index with GRANT_ANY); we MAP it
  * at the scratch vpn, recompute qube_fnv1a over len bytes, and compare to
  * h. Mismatch: UNMAP + silent drop (no reply, no marker -- a corrupt or
  * raced announcement is indistinguishable from noise). Match: print
@@ -86,6 +87,11 @@ extern uint8_t _v2_end[];
  * kernel-stamped sender tid, unforgable by clients. */
 #include "sock.c"
 
+/* Log policy: bring-up lines reach the boot terminal, per-packet trace does
+ * not. Forward-declared sink first so the header can sit with the includes. */
+static void u_puts(const char *s);
+#include "services/u_log.h"
+
 #define V2_PUTC 1
 #define V2_SEND 3
 #define V2_RECV 4
@@ -97,9 +103,13 @@ extern uint8_t _v2_end[];
 #define V2_WAIT 6
 
 #define V2_INV_GRANT 2
+/* GRANT dst sentinel: the kernel picks the first free slot in the receiver's
+ * table and returns it (mirrors kernel/kinternal.h). */
+#define V2_GRANT_ANY 0xFFFFU
 #define V2_INV_MAP 3
 #define V2_INV_UNMAP 4
 #define V2_INV_REVOKE 5
+#define V2_INV_PT_FREE 19
 #define V2_INV_PT_ALLOC 6
 /* V2_INV_DMA_SUBMIT (17) replaces the retired V2_INV_FRAME_PA (16): declared
  * with the R1.4 DMA-window constants below (no raw PA reaches this driver). */
@@ -117,8 +127,9 @@ extern uint8_t _v2_end[];
  *     The payload phase emits via net_stack_udp_send for UDP, or one
  *     in-order segment via the send seam for TCP when ESTABLISHED;
  *     a TCP payload on CLOSED/SYN_SENT answers S_ERR, never a frame.
- *   S_TRYRECV [S_TRYRECV, sock, 0, 0]  -> [S_DATA, len, 0, 0] (+ payload in
- *     the client-RSVP frame, NET_SDATA_SLOT) / [S_EMPTY, 0,0,0]. The
+ *   S_TRYRECV [S_TRYRECV, sock, 0, 0]  -> [S_DATA, len, slot, 0] (+ payload
+ *     granted into the kernel-chosen slot, reported in word 2) / [S_EMPTY,
+ *     0,0,0]. The
  *     dequeue is kind-aware: UDP sockets read the datagram carve, TCP
  *     sockets the stream queue demuxed by stack.c (cross-kind traffic
  *     stays invisible).
@@ -173,17 +184,11 @@ extern uint8_t _v2_end[];
  * codes: 1 no next hop, 2 build/TX failure, 3 timeout, 4 refused (RST). */
 #define S_CONNECT 20
 
-/* Client-side RSVP slot for S_DATA payload grants: the S_TRYRECV client
- * keeps this slot of its own table empty; net GRANTs its reply frame
- * there, announces [S_DATA, len, 0, 0], and the client MAPs/copies then
- * REVOKEs the slot for reuse (client-side lifecycle; net never revokes,
- * mirroring the T_FWD UNMAP-only discipline). A grant fails while the
- * slot is occupied -> S_ERR (client protocol violation). */
-#define NET_SDATA_SLOT 10
-
 #define FW_QUBE 4
 
-#define NET_IN_SLOT 8
+/* Cap-table capacity, mirrored from kernel/caps.h: a payload announcement
+ * names the slot its grant landed in, and that index is bounded by this. */
+#define NET_CAP_SLOTS 64
 /* Scratch vpn for MAP-of-granted-frame traffic. It must sit ABOVE both the
  * ELF image and the two DMA frames: this ELF's loadable image is ~16 pages
  * (text 40 KB + rodata/data/bss), TX lives at vpn 16 and RX at vpn 17, so 18
@@ -450,16 +455,18 @@ static void net_rpc_reply(unsigned long dst, uint64_t w0, uint64_t w1)
 }
 
 /* Release our copy of a client payload cap: UNMAP the scratch view and
- * REVOKE the granted cap out of our own NET_IN_SLOT. The slot is single-use
- * per transfer, so without the REVOKE the FIRST sender (the boot firewall)
- * would hold slot NET_IN_SLOT valid forever and every later GRANT into it
- * would fail V2_ERR_INVALID with no way to reclaim it (the shell's `wget`
- * hit exactly that). The frame itself survives: the sender still owns its
- * own cap and drops it after the completion handshake. */
-static void net_in_slot_done(void)
+ * drop the granted cap out of our own table. The slot is single-use per
+ * transfer, so without this the FIRST sender (the boot firewall) would hold
+ * it valid forever and every later GRANT into it would fail V2_ERR_INVALID
+ * with no way to reclaim it (the shell's `wget` hit exactly that). PT_FREE, not REVOKE: REVOKE is system-wide and would also
+ * destroy the sender's own cap to the same frame while it is still using
+ * it. PT_FREE drops only our side; the frame frees when the sender drops
+ * its cap after the completion handshake. */
+static void net_in_slot_done(unsigned long slot)
 {
     u_invoke(V2_INV_UNMAP, (long)NET_SCRATCH_MAP_VPN, 0, 0);
-    (void)u_invoke(V2_INV_REVOKE, (long)NET_IN_SLOT, 0, 0);
+    if (slot < (unsigned long)NET_CAP_SLOTS)
+        (void)u_invoke(V2_INV_PT_FREE, (long)slot, 0, 0);
 }
 
 /* Deferred-reply liveness gate (design Sec 6): the waiter owner proved
@@ -540,13 +547,16 @@ static int net_sdata_send(unsigned long dst, long rslot, const uint8_t *payload,
     /* Grant before UNMAP: if GRANT fails, we can UNMAP cleanly without
      * losing the data. This prevents the race where UNMAP succeeds but
      * GRANT fails, leaving the client with an empty slot. */
-    grant_ok = (u_invoke(V2_INV_GRANT, rslot, (long)dst, (long)NET_SDATA_SLOT) == 0);
+    grant_ok = (int)u_invoke(V2_INV_GRANT, rslot, (long)dst, (long)V2_GRANT_ANY);
     u_invoke(V2_INV_UNMAP, (long)NET_SCRATCH_MAP_VPN, 0, 0);
-    if (!grant_ok)
+    if (grant_ok < 0)
         return -2;
     ann[0] = (uint64_t)S_DATA;
     ann[1] = (uint64_t)n;
-    ann[2] = 0;
+    /* The kernel chose the client's free slot; it travels in word 2 so the
+     * client never has to reserve a slot number its ELF page caps might
+     * already hold (that is exactly how `wget` used to fail). */
+    ann[2] = (uint64_t)grant_ok;
     ann[3] = 0;
     if (use_asend)
         (void)u_asend(dst, ann, 4);
@@ -1743,7 +1753,7 @@ void net_main(void)
                 uint64_t h = buf[3];
                 const uint8_t *pkt;
                 uint64_t done[4];
-                if (slot == (unsigned long)NET_IN_SLOT && len >= 1 && len <= (unsigned long)NET_PKT_MAX)
+                if (slot < (unsigned long)NET_CAP_SLOTS && len >= 1 && len <= (unsigned long)NET_PKT_MAX)
                 {
                     /* Live-grant check: INVALID means no granted cap behind the
                      * announcement (grant-without-announcement race) -> drop. */
@@ -1752,13 +1762,13 @@ void net_main(void)
                         pkt = (const uint8_t *)NET_SCRATCH_VA;
                         if (qube_fnv1a(pkt, len) != h)
                         {
-                            net_in_slot_done();
+                            net_in_slot_done(slot);
                             /* corrupt/raced bytes: UNMAP + silent drop */
                         }
                         else
                         {
-                            u_puts("NET: fwd ok\n");
-                            net_in_slot_done();
+                            u_log_dbg("NET: fwd ok\n");
+                            net_in_slot_done(slot);
                             done[0] = (uint64_t)T_DONE;
                             done[1] = (uint64_t)slot;
                             done[2] = 0;
@@ -1815,7 +1825,7 @@ void net_main(void)
                     pay = (const uint8_t *)NET_SCRATCH_VA;
                     if (qube_fnv1a(pay, len) != h)
                     {
-                        net_in_slot_done();
+                        net_in_slot_done(slot);
                         net_rpc_reply(snd, (uint64_t)S_ERR, 0);
                     }
                     else if (net_socks[sid].kind == (uint8_t)NET_SOCK_TCP)
@@ -1829,7 +1839,7 @@ void net_main(void)
                         const uint8_t *txp;
                         unsigned long k;
                         rc = net_sock_send(sid, pay, len);
-                        net_in_slot_done();
+                        net_in_slot_done(slot);
                         if (rc < 0)
                         {
                             net_rpc_reply(snd, (uint64_t)S_ERR, 0);
@@ -1863,7 +1873,7 @@ void net_main(void)
                     {
                         sport = net_socks[sid].port;
                         rc = net_stack_udp_send(dip, dport, sport, pay, len, wire.txf + NET_TX_PAY_OFF, &flen);
-                        net_in_slot_done();
+                        net_in_slot_done(slot);
                         if (rc != 0)
                         {
                             /* ARP miss (-1) or oversize (-2, unreachable
@@ -2462,7 +2472,7 @@ void net_main(void)
                                  * re-ACK through the seam above. Entry frames
                                  * are ACK/FIN by construction (RST aborts to
                                  * CLOSED through the seam instead). */
-                                u_puts("NET: tcp close\n");
+                                u_log_dbg("NET: tcp close\n");
                                 if (wcap)
                                 {
                                     if (net_owner_live((long)bs, wowner))

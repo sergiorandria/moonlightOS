@@ -10,6 +10,7 @@
 #include "kernel_monitor.h"
 #include "kinternal.h"
 #include "platform.h"
+#include "services.h" /* T_GUI: the tray-clock wake target */
 
 /* SIE fence masks (SIE_MASK_STIE / SIE_MASK_STIE_SEIE) come from platform.h
  * via kinternal.h (RISC-V Privileged Spec Ch.4: SSIE=bit1, STIE=bit5,
@@ -269,6 +270,26 @@ __attribute__((noreturn)) void halt_no_runnable(void)
     __builtin_unreachable();
 }
 
+/* Wall-clock wake for the taskbar tray.
+ *
+ * The display server blocks in WAIT and has no timer of its own, so without
+ * this the tray clock would freeze until the next mouse move. The scheduler
+ * already ticks at 100 ms (TICK_DELTA); every tenth tick it hands tid 10 the
+ * CLOCK_WAKE_BIT notify, and WAIT returns to a server that re-reads the RTC.
+ * Only a BLOCKED-in-WAIT thread is woken, and only its notify is OR'd: if the
+ * server is already runnable the bit simply stays pending until its next
+ * WAIT, so this can never lose an event or preempt anything. */
+static void clock_wake_display(void)
+{
+    if (threads[T_GUI].state == T_BLOCKED && threads[T_GUI].wait_kind == V2_WK_WAIT)
+    {
+        threads[T_GUI].notify |= CLOCK_WAKE_BIT;
+        threads[T_GUI].state = T_RUNNABLE;
+    }
+    else
+        threads[T_GUI].notify |= CLOCK_WAKE_BIT; /* pending for the next WAIT */
+}
+
 /* sched_tick: S-mode timer preemption (S-mode timer). Guard: a timer
  * interrupt during halt must never return (would corrupt kernel state
  * via the trap.S epilogue with zeroed sepc/sp). */
@@ -291,6 +312,17 @@ void sched_tick(void)
      * blocking, so they are safe on the trap path (no nested trap). */
     kernel_monitor_tick();   /* kernel uptime + per-subsystem clock */
     ipc_deadlock_tick();     /* wait-for graph clock (deadlock timeouts) */
+    /* One tray-clock wake per second: 10 ticks of 100 ms. Cheap enough to live
+     * on the trap path (one compare, at most one OR), and it is the only
+     * periodic event the idle desktop has. */
+    {
+        static unsigned clock_wake_ticks = 0;
+        if (++clock_wake_ticks >= 10u)
+        {
+            clock_wake_ticks = 0;
+            clock_wake_display();
+        }
+    }
     /* R2.5: detect and break a circular wait on the scheduling clock, so a
      * cycle does not require the all-blocked halt path to be noticed. */
     if (ipc_deadlock_check_cycle())

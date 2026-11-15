@@ -11,6 +11,7 @@
 #include "../userspace/gui/display.h"
 #include "../userspace/gui/icons.h"
 #include "../userspace/gui/explorer.h"
+#include "../userspace/gui/editor.h"
 #include "../userspace/gui/font_8x16.h"
 #include "../userspace/gui/text.h"
 
@@ -77,9 +78,24 @@ int main(void) {
     CHECK(!pci_vbe_mode_ok(0xB0C0u, 800, 600, 32, PCI_VBE_ENABLE_LFB));
     CHECK(!pci_vbe_mode_ok(PCI_VBE_ID, 800, 600, 24, PCI_VBE_ENABLE_LFB));
     CHECK(!pci_vbe_mode_ok(PCI_VBE_ID, 800, 600, 32, 0x01u));
-    /* surf: stride is SURF_MAX_W, surfaces are 400x300. */
-    CHECK(SURF_N == 4 && SURF_MAX_W == 400 && SURF_MAX_H == 300);
-    CHECK(surf_id_ok(0) && surf_id_ok(3) && !surf_id_ok(4));
+    /* surf: eight 400x300 surfaces plus one 240x200 slot for Minesweeper,
+     * all inside the 4 MB window arena above the terminal surface. */
+    CHECK(SURF_N == 9 && SURF_MAX_W == 400 && SURF_MAX_H == 300);
+    CHECK(surf_stride(0) == 400 && surf_stride(4) == 240 && surf_stride(7) == 400 &&
+          surf_stride(8) == 400);
+    CHECK(surf_max_w(3) == 400 && surf_max_h(3) == 300);
+    CHECK(surf_max_w(4) == 240 && surf_max_h(4) == 200);
+    CHECK(surf_max_w(5) == 400 && surf_max_h(6) == 300);
+    CHECK(surf_window_ok(4, 240, 200) && !surf_window_ok(4, 400, 300));
+    CHECK(surf_window_ok(0, 400, 300) && !surf_window_ok(0, 401, 300));
+    CHECK(surf_window_ok(5, 400, 300) && surf_window_ok(6, 400, 300));
+    CHECK(surf_window_ok(7, 400, 300) && surf_window_ok(8, 400, 300));
+    CHECK(!surf_window_ok(SURF_N, 1, 1));
+    CHECK(surf_id_ok(0) && surf_id_ok(3) && surf_id_ok(4) && surf_id_ok(5) &&
+          surf_id_ok(6) && surf_id_ok(7) && surf_id_ok(8) && !surf_id_ok(9));
+    /* The whole arena fits the 4 MB window mapping (0x819E0000..0x81E00000). */
+    CHECK(SURF_ARENA_BYTES <= SURF_ARENA_CAP);
+    CHECK(SURF_ARENA_CAP == 0x420000u);
     CHECK(surf_wh_ok((400u << 16) | 300u));
     CHECK(!surf_wh_ok((401u << 16) | 300u));
     CHECK(!surf_wh_ok((400u << 16) | 301u));
@@ -98,6 +114,20 @@ int main(void) {
     /* surf_px indexes inside surface sid only. */
     CHECK(surf_px(0, 3, 2) == (2u * SURF_MAX_W + 3u));
     CHECK(surf_px(1, 0, 0) == (SURF_BYTES / 4u));
+    /* slot 4 starts after four full surfaces and strides at 240; slots 5
+     * and 6 follow it and stride at 400 again. */
+    CHECK(surf_px(4, 0, 0) == (4u * SURF_BYTES / 4u));
+    CHECK(surf_px(4, 1, 1) == (4u * SURF_BYTES / 4u + 240u + 1u));
+    CHECK(surf_px(5, 0, 0) == (4u * SURF_BYTES / 4u + 240u * 200u));
+    CHECK(surf_px(6, 0, 0) == (5u * SURF_BYTES / 4u + 240u * 200u));
+    CHECK(surf_px(7, 0, 0) == (6u * SURF_BYTES / 4u + 240u * 200u));
+    CHECK(surf_px(8, 0, 0) == (7u * SURF_BYTES / 4u + 240u * 200u));
+    /* Slots never overlap: each base is past the previous slot's end. */
+    CHECK(surf_base_px(5) >= surf_base_px(4) + 240u * 200u);
+    CHECK(surf_base_px(6) >= surf_base_px(5) + SURF_BYTES / 4u);
+    CHECK(surf_base_px(7) >= surf_base_px(6) + SURF_BYTES / 4u);
+    CHECK(surf_base_px(8) >= surf_base_px(7) + SURF_BYTES / 4u);
+    CHECK(surf_base_px(8) + SURF_BYTES / 4u <= SURF_ARENA_CAP / 4u);
 
     /* ---- Windows 98 chrome metrics ---- */
     CHECK(CHROME_H == 24 && CHROME_BORDER == 3 && CHROME_TASKBAR_H == 30);
@@ -133,50 +163,100 @@ int main(void) {
     CHECK(!chrome_in_taskbar(569) && chrome_in_taskbar(570) && chrome_in_taskbar(599));
     CHECK(chrome_in_start(2, 580) && chrome_in_start(71, 580) && !chrome_in_start(72, 580) &&
           !chrome_in_start(2, 569));
-    CHECK(chrome_taskbtn_x(0) == 76 && chrome_taskbtn_x(1) == 188);
-    CHECK(chrome_taskbtn_hit(80, 580) == 0);
-    CHECK(chrome_taskbtn_hit(187, 580) == -1); /* gap between buttons */
-    CHECK(chrome_taskbtn_hit(200, 580) == 1);
+    CHECK(chrome_taskbtn_x(0, 4) == 76 && chrome_taskbtn_x(1, 4) == 188);
+    CHECK(chrome_taskbtn_hit(80, 580, 4) == 0);
+    CHECK(chrome_taskbtn_hit(187, 580, 4) == -1); /* gap between buttons */
+    CHECK(chrome_taskbtn_hit(200, 580, 4) == 1);
+    /* Four windows keep the classic 110 px button; more windows share the
+     * same strip, and eight still fit before the notification area. */
+    CHECK(chrome_taskbtn_w(4) == 110 && chrome_taskbtn_w(5) == 110);
+    CHECK(chrome_taskbtn_w(8) == 73);
+    CHECK(chrome_taskbtn_w(0) == 110); /* defensive: nothing open */
+    {
+        uint32_t n, i;
+        for (n = 1; n <= (uint32_t)WM_N; n++) /* bound: WM_N */
+        {
+            uint32_t w = chrome_taskbtn_w(n);
+            CHECK(w >= 40 && w <= 110);
+            for (i = 0; i < n; i++) /* bound: WM_N */
+                CHECK(chrome_taskbtn_x(i, n) + w <= chrome_tray_x());
+            CHECK(chrome_taskbtn_hit(chrome_taskbtn_x(n - 1, n) + w - 1, 580, n) == (int)n - 1);
+        }
+    }
     CHECK(chrome_flag_x(2) == 9 && chrome_start_text_x(2) == 26);
-    CHECK(chrome_taskbtn_hit(75, 569) == -1);  /* above the taskbar */
-    CHECK(chrome_tray_x() == 724);
+    CHECK(chrome_taskbtn_hit(75, 569, 4) == -1);  /* above the taskbar */
+    /* Notification area: the tray's right edge is the screen edge, and the
+     * status widgets + clock fit inside it without reaching the task buttons. */
+    CHECK(chrome_tray_x() == 800 - CHROME_TRAY_W);
+    CHECK(chrome_tray_icon_x(1) + 16u < chrome_tray_x() + CHROME_TRAY_SEP_X);
+    CHECK(chrome_tray_clock_right() - 56u > chrome_tray_x() + CHROME_TRAY_SEP_X);
+    CHECK(chrome_tray_clock_right() <= chrome_tray_x() + CHROME_TRAY_W);
     /* The panel is flush with the taskbar (XP's menu touches the bar), so
      * its bottom row is the bar's first row: CHROME_WORK_H - PANEL_H. */
-    CHECK(chrome_panel_y() == 378);
+    CHECK(chrome_panel_y() == CHROME_WORK_H - CHROME_PANEL_H);
     CHECK(chrome_panel_y() + CHROME_PANEL_H == CHROME_WORK_H);
-    CHECK(chrome_in_panel(10, 382) && !chrome_in_panel(10, 377));
-    /* Start menu rows: four bands inside the panel (programs then the two
-     * machine-lifecycle controls), clear of header and footer, hit-testable
-     * by the same geometry the painter uses. */
-    CHECK(CHROME_MENU_N == 4);
-    CHECK(chrome_menu_row_y(0) == 408 && chrome_menu_row_y(1) == 442);
-    CHECK(chrome_menu_row_y(2) == 476 && chrome_menu_row_y(3) == 510);
-    CHECK(chrome_menu_hit(10, 408) == 0);
-    CHECK(chrome_menu_hit(10, 441) == 0);
-    CHECK(chrome_menu_hit(10, 442) == 1);
-    CHECK(chrome_menu_hit(10, 475) == 1);
-    CHECK(chrome_menu_hit(10, 476) == 2);
-    CHECK(chrome_menu_hit(10, 509) == 2);
-    CHECK(chrome_menu_hit(10, 510) == 3);
-    CHECK(chrome_menu_hit(10, 543) == 3);
-    CHECK(chrome_menu_hit(10, 407) == -1);  /* header strip */
-    CHECK(chrome_menu_hit(10, 544) == -1);  /* below the last row */
-    CHECK(chrome_menu_hit(1, 420) == -1);   /* outside the panel */
-    CHECK(chrome_menu_hit(300, 420) == -1);
-    CHECK(chrome_menu_hit(10, 560) == -1);  /* footer strip */
+    CHECK(chrome_in_panel(10, chrome_panel_y() + 4u));
+    CHECK(!chrome_in_panel(10, chrome_panel_y() - 1u));
+    /* Start menu rows: twelve bands inside the panel (eight windows, Run,
+     * then the two machine-lifecycle controls), clear of header and footer, and
+     * hit-testable by the same geometry the painter uses. Derived from the
+     * row function rather than hardcoded pixels, so growing the menu again
+     * does not need a new column of magic numbers. */
+    CHECK(CHROME_MENU_N == 12);
+    for (int i = 0; i < CHROME_MENU_N; i++)
+    {
+        uint32_t y = chrome_menu_row_y((uint32_t)i);
+        CHECK(chrome_menu_hit(10, y) == i);           /* first row of the band */
+        CHECK(chrome_menu_hit(10, y + 33u) == i);     /* last row of the band */
+        CHECK(y >= chrome_panel_y() + CHROME_PANEL_HEAD);
+        CHECK(y + CHROME_MENU_ROW_H <= chrome_menu_foot_y() - 4u);
+    }
+    CHECK(chrome_menu_hit(10, chrome_menu_row_y(0) - 1u) == -1);  /* header strip */
+    CHECK(chrome_menu_hit(10, chrome_menu_foot_y()) == -1);       /* footer strip */
+    CHECK(chrome_menu_hit(1, chrome_menu_row_y(3)) == -1);        /* outside the panel */
+    CHECK(chrome_menu_hit(300, chrome_menu_row_y(3)) == -1);
     CHECK(chrome_menu_row_y(CHROME_MENU_N - 1) + CHROME_MENU_ROW_H + 4 <= chrome_menu_foot_y());
     CHECK(chrome_menu_row_y(0) >= chrome_panel_y() + CHROME_PANEL_HEAD);
     CHECK(2 + CHROME_MENU_TEXT_X + 19 * 8 <= 2 + CHROME_PANEL_W);
     /* Row -> action: the painter's labels and the click handler's effects
      * come from one table, so "Restart" can never power the machine off. */
     CHECK(chrome_menu_action(0) == CHROME_MENU_ACT_COMPUTER);
-    CHECK(chrome_menu_action(1) == CHROME_MENU_ACT_TRASH);
-    CHECK(chrome_menu_action(2) == CHROME_MENU_ACT_RESTART);
-    CHECK(chrome_menu_action(3) == CHROME_MENU_ACT_OFF);
-    CHECK(chrome_menu_action(4) == 0);
-    /* The two app rows carry an icon box; the lifecycle rows never do. */
-    CHECK(chrome_menu_is_app(0) && chrome_menu_is_app(1));
-    CHECK(!chrome_menu_is_app(2) && !chrome_menu_is_app(3));
+    CHECK(chrome_menu_action(1) == CHROME_MENU_ACT_BROWSER);
+    CHECK(chrome_menu_action(2) == CHROME_MENU_ACT_EDITOR);
+    CHECK(chrome_menu_action(3) == CHROME_MENU_ACT_CALC);
+    CHECK(chrome_menu_action(4) == CHROME_MENU_ACT_MINES);
+    CHECK(chrome_menu_action(5) == CHROME_MENU_ACT_PAINT);
+    CHECK(chrome_menu_action(6) == CHROME_MENU_ACT_SOL);
+    CHECK(chrome_menu_action(7) == CHROME_MENU_ACT_CHARMAP);
+    CHECK(chrome_menu_action(8) == CHROME_MENU_ACT_TRASH);
+    CHECK(chrome_menu_action(9) == CHROME_MENU_ACT_RUN);
+    CHECK(chrome_menu_action(10) == CHROME_MENU_ACT_RESTART);
+    CHECK(chrome_menu_action(11) == CHROME_MENU_ACT_OFF);
+    CHECK(chrome_menu_action(12) == 0);
+    /* The separator sits just above the first lifecycle row. */
+    CHECK(CHROME_MENU_LIFE == 10);
+    CHECK(chrome_menu_action(CHROME_MENU_LIFE) == CHROME_MENU_ACT_RESTART);
+    /* The nine app rows carry an icon box; Run and the lifecycle rows do
+     * not. */
+    CHECK(chrome_menu_is_app(0) && chrome_menu_is_app(1) && chrome_menu_is_app(2) &&
+          chrome_menu_is_app(3) && chrome_menu_is_app(4) && chrome_menu_is_app(5) &&
+          chrome_menu_is_app(6) && chrome_menu_is_app(7) && chrome_menu_is_app(8));
+    CHECK(!chrome_menu_is_app(9) && !chrome_menu_is_app(10) && !chrome_menu_is_app(11));
+    /* Run dialog: centred on the work area, a field that fits its whole
+     * text bound, and two buttons that hit-test where they are painted. */
+    CHECK(chrome_run_x() == 230 && chrome_run_y() == 221);
+    CHECK(chrome_run_field_x() + chrome_run_field_w() < chrome_run_x() + CHROME_RUN_W);
+    CHECK((uint32_t)CHROME_RUN_TEXT_MAX * 8u + 6u <= chrome_run_field_w());
+    CHECK(chrome_run_btn_y() + CHROME_RUN_BTN_H < chrome_run_y() + CHROME_RUN_H);
+    CHECK(chrome_run_btn_x(0) + CHROME_RUN_BTN_W < chrome_run_btn_x(1));
+    CHECK(chrome_run_btn_x(1) + CHROME_RUN_BTN_W < chrome_run_x() + CHROME_RUN_W);
+    CHECK(chrome_run_btn_hit(chrome_run_btn_x(0) + 4, chrome_run_btn_y() + 4) == CHROME_RUN_BTN_OK);
+    CHECK(chrome_run_btn_hit(chrome_run_btn_x(1) + 4, chrome_run_btn_y() + 4) == CHROME_RUN_BTN_CANCEL);
+    CHECK(chrome_run_btn_hit(chrome_run_x() + 10, chrome_run_y() + 10) == -1);
+    CHECK(chrome_run_btn_hit(10, 10) == -1);
+    CHECK(chrome_run_in_dialog(chrome_run_x(), chrome_run_y()));
+    CHECK(!chrome_run_in_dialog(chrome_run_x() - 1, chrome_run_y()));
+    CHECK(!chrome_run_in_dialog(chrome_run_x(), chrome_run_y() + CHROME_RUN_H));
     /* Desktop: 98's teal, one flat colour - no wallpaper to sample and no
      * gradient to disagree with a window edge. */
     CHECK(WIN98_DESK_BG == 0x008080u);
@@ -235,7 +315,8 @@ int main(void) {
     CHECK(wm_taskbtn_action(0, 1) == WM_TASK_RESTORE);
     CHECK(wm_taskbtn_action(0, 0) == WM_TASK_RAISE);
     /* wm: outer rect bounds, client-area split, z clamp. */
-    CHECK(wm_id_ok(0) && wm_id_ok(3) && !wm_id_ok(4));
+    CHECK(wm_id_ok(0) && wm_id_ok(3) && wm_id_ok(4) && wm_id_ok(5) &&
+          wm_id_ok(6) && wm_id_ok(WM_N - 1) && !wm_id_ok(WM_N));
     CHECK(wm_place_ok(40, 60, 300, 200));
     CHECK(wm_place_ok(40, 0, 300, 200));    /* desktop starts at the top row */
     CHECK(wm_place_ok(40, 370, 300, 200));  /* bottom edge meets the taskbar */
@@ -249,7 +330,7 @@ int main(void) {
     CHECK(wm_client_y(60) == 84);
     CHECK(wm_client_w(300) == 294);
     CHECK(wm_client_h(200) == 173);
-    CHECK(wm_z_clamp(9) == 3);
+    CHECK(wm_z_clamp(9) == WM_N - 1);
     /* Title-bar drag: pointer keeps its grab offset, rect pins at edges. */
     CHECK(wm_drag_x(500, 40, 300) == 460);
     CHECK(wm_drag_x(10, 40, 300) == 0);    /* past the left edge */
@@ -308,6 +389,127 @@ int main(void) {
     CHECK(cursor_clamp_x(900) == 799);
     CHECK(cursor_clamp_y(-3) == 0);
     CHECK(cursor_clamp_y(900) == 599);
+    /* ---- Notepad document model (editor.h) ------------------------------ *
+     * Every editing rule the window relies on: insert at the caret, split and
+     * join lines, the page bounds (a full page refuses instead of eating
+     * text), caret motion that clamps on a shorter line, and the save path's
+     * byte view of the page. */
+    {
+        static ed_t e;
+        uint32_t i, pos;
+
+        CHECK(ED_LINES == ED_ROWS && ED_LINE_MAX == ED_COLS);
+        CHECK(ED_CLIENT_W <= SURF_MAX_W && ED_CLIENT_H <= SURF_MAX_H);
+        CHECK(ED_CLIENT_H <= WM_MAX_H - CHROME_H - CHROME_BORDER);
+        ed_init(&e);
+        CHECK(e.used == 1 && e.row == 0 && e.col == 0 && e.dirty == 0);
+        CHECK(ed_empty(&e) && ed_chars(&e) == 0 && ed_bytes(&e) == 0);
+
+        /* Typing appends and pushes the caret. */
+        CHECK(ed_insert(&e, 'a') && ed_insert(&e, 'b') && ed_insert(&e, 'c'));
+        CHECK(ed_len(&e, 0) == 3 && e.col == 3 && e.dirty == 1);
+        /* Insert in the middle shifts the tail, not the head. */
+        ed_place(&e, 0, 1);
+        CHECK(ed_insert(&e, 'X'));
+        CHECK(e.line[0][0] == 'a' && e.line[0][1] == 'X' && e.line[0][2] == 'b' &&
+              e.line[0][3] == 'c' && e.line[0][4] == '\0');
+        CHECK(e.col == 2 && ed_len(&e, 0) == 4);
+        /* Non-printable input is refused, not stored. */
+        CHECK(!ed_insert(&e, '\n') && !ed_insert(&e, 0x7F));
+
+        /* Enter splits at the caret; the tail moves to the new line. */
+        CHECK(ed_newline(&e));
+        CHECK(e.used == 2 && e.row == 1 && e.col == 0);
+        CHECK(ed_len(&e, 0) == 2 && ed_len(&e, 1) == 2);
+        CHECK(e.line[0][0] == 'a' && e.line[0][1] == 'X');
+        CHECK(e.line[1][0] == 'b' && e.line[1][1] == 'c');
+        /* The page view counts the newline between the lines. */
+        CHECK(ed_bytes(&e) == 5);
+        CHECK(ed_byte(&e, 0, &pos) == 'a' && pos == 0);
+        CHECK(ed_byte(&e, 2, &pos) == '\n' && pos == 0);
+        CHECK(ed_byte(&e, 3, &pos) == 'b' && pos == 0);
+        CHECK(ed_byte(&e, 4, &pos) == 'c' && pos == 1);
+        CHECK(ed_byte(&e, 5, NULL) == -1);
+
+        /* Backspace at column 0 joins the line onto the previous one. */
+        CHECK(ed_backspace(&e));
+        CHECK(e.used == 1 && e.row == 0 && e.col == 2);
+        CHECK(ed_len(&e, 0) == 4); /* "aXbc" */
+        CHECK(e.line[0][2] == 'b' && e.line[0][3] == 'c');
+        /* ... and a join that would overflow the column bound is refused, so
+         * the text stays put instead of being truncated. */
+        ed_init(&e);
+        for (i = 0; i < (uint32_t)ED_LINE_MAX; i++) /* fill line 0 */
+            CHECK(ed_insert(&e, 'q'));
+        CHECK(!ed_insert(&e, 'z')); /* full line: refuses */
+        CHECK(ed_len(&e, 0) == (uint32_t)ED_LINE_MAX);
+        ed_end(&e);
+        CHECK(ed_newline(&e) && ed_len(&e, 1) == 0);
+        CHECK(ed_backspace(&e)); /* empty tail joins cleanly */
+        CHECK(e.used == 1 && ed_len(&e, 0) == (uint32_t)ED_LINE_MAX);
+        CHECK(ed_insert(&e, 'y') == 0); /* still full */
+
+        /* Delete removes under the caret, then pulls the next line up. */
+        ed_init(&e);
+        CHECK(ed_insert(&e, 'a') && ed_insert(&e, 'b'));
+        CHECK(ed_newline(&e));
+        CHECK(ed_insert(&e, 'c'));
+        ed_place(&e, 0, 0);
+        CHECK(ed_delete(&e));
+        CHECK(ed_len(&e, 0) == 1 && e.line[0][0] == 'b');
+        ed_end(&e);
+        CHECK(ed_delete(&e)); /* end of line: pulls line 1 up */
+        CHECK(e.used == 1 && ed_len(&e, 0) == 2);
+        CHECK(e.line[0][0] == 'b' && e.line[0][1] == 'c');
+        ed_end(&e);
+        CHECK(!ed_delete(&e)); /* nothing left to the right */
+
+        /* Caret motion: cross line boundaries, clamp on short lines. */
+        ed_init(&e);
+        CHECK(ed_insert(&e, 'x') && ed_insert(&e, 'y'));
+        CHECK(ed_newline(&e) && ed_insert(&e, 'z'));
+        ed_home(&e);
+        ed_up(&e);
+        CHECK(e.row == 0 && e.col == 0);
+        ed_left(&e); /* column 0 of row 0: nowhere left */
+        CHECK(e.row == 0 && e.col == 0);
+        ed_end(&e);
+        CHECK(e.col == 2);
+        ed_right(&e); /* end of line: wraps to the next line's head */
+        CHECK(e.row == 1 && e.col == 0);
+        ed_end(&e);
+        ed_right(&e);
+        CHECK(e.row == 1 && e.col == 1); /* last line: stays */
+        ed_down(&e);
+        CHECK(e.row == 1);
+        ed_up(&e); /* keeps the column: row 0 is long enough for it */
+        CHECK(e.row == 0 && e.col == 1);
+        ed_place(&e, 1, 99); /* past the text: lands after it */
+        CHECK(e.row == 1 && e.col == 1);
+        ed_place(&e, 99, 0); /* below the document: lands on the last line */
+        CHECK(e.row == 1 && e.col == 0);
+
+        /* A full page refuses Enter instead of overwriting the last line. */
+        ed_init(&e);
+        for (i = 1; i < (uint32_t)ED_LINES; i++) /* 12 lines */
+            CHECK(ed_newline(&e));
+        CHECK(e.used == (uint32_t)ED_LINES);
+        CHECK(!ed_newline(&e));
+        CHECK(e.used == (uint32_t)ED_LINES && e.row == (uint32_t)ED_LINES - 1u);
+
+        /* Hit tests: the Save button, and the cell under the page pointer. */
+        CHECK(ed_save_hit(ED_SAVE_X, ED_SAVE_Y));
+        CHECK(ed_save_hit(ED_SAVE_X + ED_SAVE_W - 1u, ED_SAVE_Y + ED_SAVE_H - 1u));
+        CHECK(!ed_save_hit(ED_SAVE_X + ED_SAVE_W, ED_SAVE_Y));
+        CHECK(ed_page_hit(ED_PAD_X, (uint32_t)ED_TOOLBAR_H + ED_PAD_Y, &i, &pos));
+        CHECK(i == 0 && pos == 0);
+        CHECK(ed_page_hit(ED_PAD_X + 5u * ED_CELL_W + 7u,
+                          (uint32_t)ED_TOOLBAR_H + ED_PAD_Y + 3u * ED_CELL_H + 15u, &i, &pos));
+        CHECK(i == 3 && pos == 5);
+        CHECK(!ed_page_hit(ED_PAD_X, (uint32_t)ED_TOOLBAR_H, NULL, NULL)); /* toolbar band */
+        CHECK(!ed_page_hit(0, (uint32_t)ED_TOOLBAR_H + ED_PAD_Y, NULL, NULL));
+        CHECK(!ed_save_hit(ED_PAD_X, (uint32_t)ED_TOOLBAR_H + ED_PAD_Y));
+    }
     printf("PASS: test_gui\n");
     return 0;
 }

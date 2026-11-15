@@ -122,6 +122,16 @@ void vm_wire_device_leaves(void)
         if (upa != 0)
             l0_uartmmio[0] = pte_leaf((uint64_t)upa, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
     }
+    /* Goldfish RTC page for the display server's tray clock: l1_t[10][15] =
+     * UVA 0x81E00000. READ-ONLY (R|U, no W): the clock is an observation, so
+     * a store - an alarm write or a stray pointer - faults to the kernel
+     * instead of moving the machine's time. A platform page like UART0, not a
+     * virtio transport, so it stays out of v2_dev_leaf_pa. */
+    {
+        unsigned long rpa = dev_leaf_fill_pa(l0_rtcmmio, (unsigned long)RTC_MMIO_PHYS);
+        if (rpa != 0)
+            l0_rtcmmio[0] = pte_leaf((uint64_t)rpa, PTE_R | PTE_U | PTE_A);
+    }
     /* Wire each leaf into its owner's tables (VPN[1] 5 net/rng, 6 blk,
      * 3 UART, 9 kbd, 10 mouse; each index is otherwise unused in that thread). */
     l1_t[T_NET][5] = pte_table(l0_netmmio);
@@ -130,5 +140,6 @@ void vm_wire_device_leaves(void)
     l1_t[T_GUI][3] = pte_table(l0_uartmmio);
     l1_t[T_GUI][9] = pte_table(l0_kbdmmio);
     l1_t[T_GUI][10] = pte_table(l0_mousemmio);
+    l1_t[T_GUI][15] = pte_table(l0_rtcmmio); /* tray clock (read-only) */
     v2_sfence_all();
 }

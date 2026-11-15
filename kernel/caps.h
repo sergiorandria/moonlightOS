@@ -43,8 +43,19 @@
  *   an on-demand moonsh spawn afterwards: the 128 bump is required for
  *   the shell to function, and replaces the reverted lazy-spawn
  *   experiment (single strategy: measured bump, not lazy + bump).
- * 128x4K = 512K fits the 0x81600000 window trivially (_Static_assert in
- * kboot.c beside the pool scales with V2_FRAMES_MAX).
+ *
+ * 2026-11-11: 128 -> 256 (1 MiB), because the table above is stale against
+ * the boot the kernel actually performs. Measured on the live system (the
+ * shell's `mem`): 107 of 127 frames are in use at the prompt, i.e. 20 free
+ * with no image left for anything to spawn. The Linux personality made the
+ * gap visible: native.elf (a static-PIE musl binary) needs ~20 image pages
+ * (its BSS alone is 34 KiB) plus LIN_STACK_PAGES = 4, so `linux 11` failed
+ * in frame_alloc while `linux 5` (13 KiB demo) still fit. 256 leaves ~148
+ * free at the prompt - enough for one real foreign image AND a heap on top
+ * of it - and keeps every window's 64 pages physically reachable.
+ * 256x4K = 1M still fits the 0x81600000 window trivially: it ends at
+ * 0x81700000, a full MiB below GUI_SURF_PHYS (0x81800000), and inside the
+ * l0_frames identity map (512 pages). Both are _Static_assert'ed in vm.c.
  * Cap slots 32 -> 64 alongside: full boot + shell spawn address more
  * live caps (per-thread data-plane + QX grants); 64 keeps every table
  * sparse. BSS impact ~29KB total (caps 11x64 + fdata 128 + vm 11x32).
@@ -55,7 +66,7 @@
  * bounds only; the host tests (test_v2caps/test_elf/test_frames) still cover
  * the MECHANISM, not a full refinement proof.
  * The LFB is MMIO-leaf range (l0_guifb, never pool frames). */
-#define V2_FRAMES_MAX 128
+#define V2_FRAMES_MAX 256
 #define V2_CAP_SLOTS 64
 /* R1.9/S10: a QX-only capability (the qube-cross gate bit) names NO frame.
  * v2_cap_ok accepts this sentinel obj only for a QX-only cap, so a boot-granted
@@ -68,7 +79,18 @@
  * thread table all size with this; NTHREADS in kboot.c must stay <= here
  * (enforced by _Static_assert at the NTHREADS definition). */
 #define V2_CAP_THREADS 11
-#define V2_VPN_SLOTS 32
+/* Per-thread user-VM window: V2_VPN_SLOTS pages starting at V2_U_END
+ * (l1_t[t][8], a 2 MB megapage, holds up to 512). It was 32 (128 KB) and the
+ * shipping shell outgrew it: moonsh is 4 PT_LOAD segments (text 68 K +
+ * rodata 15 K + data + 43 K bss) = 33 pages, and the kernel refused to
+ * spawn it ("[spawn] shell ELF FAIL; parked"). 64 pages = 256 KB leaves
+ * headroom for the shell and for one embedded initrd-sized image without
+ * touching the 2 MB window.
+ *
+ * Everything that sizes from this is derived (vm[][] table, teardown and
+ * fork/exec scratch arrays, the ELF plan's bounds), so raising it costs
+ * 11 threads x 32 extra slots and needs no other edit. */
+#define V2_VPN_SLOTS 64
 
 #define V2_RIGHT_R 0x1UL
 #define V2_RIGHT_W 0x2UL
@@ -267,6 +289,36 @@ static inline int v2_grant(v2_caps_t *st, unsigned long from, unsigned long slot
     st->caps[to][dst].rights = c->rights;
     st->caps[to][dst].root = 0;
     return V2_OK;
+}
+
+/* GRANT with a kernel-chosen destination slot (V2_GRANT_ANY): the first free
+ * slot in `to`'s table, returned as the slot index. Pinned destination slots
+ * are only free while the receiver's image stays small - every ELF page takes
+ * a cap slot from 0 upward, so a constant like slot 8 silently became a code
+ * page once the service grew (the `wget` payload grant failed exactly that
+ * way). A sender that cannot see the receiver's table must use this.
+ * Returns the slot (>= 0) or V2_ERR_*. */
+static inline int v2_grant_any(v2_caps_t *st, unsigned long from, unsigned long slot, unsigned long to)
+{
+    const v2_capslot_t *c;
+    int i;
+    if (!st || !v2_has_cap(st, from, slot))
+        return V2_ERR_INVALID;
+    if (!v2_cap_holder_ok(st, to))
+        return V2_ERR_INVALID;
+    c = &st->caps[from][slot];
+    for (i = 0; i < V2_CAP_SLOTS; i++)
+    { /* bound: V2_CAP_SLOTS */
+        if (!st->caps[to][i].valid)
+        {
+            st->caps[to][i].valid = 1;
+            st->caps[to][i].obj = c->obj;
+            st->caps[to][i].rights = c->rights;
+            st->caps[to][i].root = 0;
+            return i;
+        }
+    }
+    return V2_ERR_OVERFLOW;
 }
 
 /* MAP t slot vpn: map the frame through a valid cap. Mapping rights = cap

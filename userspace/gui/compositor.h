@@ -28,9 +28,17 @@ int wm_move(uint32_t id, uint32_t x, uint32_t y);
 int wm_minimize(uint32_t id);
 int wm_restore(uint32_t id);
 int wm_minimized(uint32_t id);
-/* Topmost window contributing pixels (the one whose title bar is active),
- * or -1 for the desktop. */
+/* Topmost window contributing pixels, or -1 for the desktop. This is the
+ * Z-ORDER answer (taskbar, Alt+F4); the active CAPTION is wm_focused(). */
 int wm_active(void);
+/* Keyboard focus: the window that owns key input and draws the active
+ * (navy) caption band. Negative clears it - the desktop/console then owns
+ * the keyboard. Setting focus validates the id, returns 0/-1, and un-
+ * minimizes the window so a click can never focus something invisible. */
+int wm_set_focus(int id);
+/* Focused window id, or -1 when the desktop has it. A window that was
+ * destroyed or minimized since it took focus is not reported. */
+int wm_focused(void);
 /* Topmost window containing (px,py), or -1 for the desktop. */
 int wm_hit(uint32_t px, uint32_t py);
 /* Window ids in paint order (bottom first); returns the count written.

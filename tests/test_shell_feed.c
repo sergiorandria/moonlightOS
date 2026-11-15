@@ -55,6 +55,22 @@ static void reset_out(void)
     test_out[0] = '\0';
 }
 
+/* sh_feed rejects a chunk longer than 16 bytes (the shell_tty loop reads
+ * 16-byte chunks), so a command is fed the way the TTY feeds it. */
+static int feed_line(const char *s)
+{
+    int n = (int)strlen(s), off = 0, r = 0;
+    while (off < n)
+    {
+        int k = n - off;
+        if (k > 16)
+            k = 16;
+        r = sh_feed(s + off, k);
+        off += k;
+    }
+    return r;
+}
+
 int main(void)
 {
     /* A complete line dispatches once. */
@@ -85,6 +101,51 @@ int main(void)
         CHECK(r == 0);
         CHECK(sh_feed("0123456789ABCDEF", 16) == -1); /* 128th byte trips */
         CHECK(sh_feed("ok\n", 3) == 1);               /* reset worked, dispatch ok */
+    }
+
+    /* `write`: overwrite, escape expansion, hex payload, append. This is the
+     * contract the GUI editor's save path depends on, so it is pinned here
+     * (file size + exact bytes, not just the acknowledgement line). */
+    {
+        reset_out();
+        CHECK(feed_line("write /w.txt hello world\n") == 1);
+        CHECK(vfs_find("/w.txt") >= 0);
+        CHECK(vfs_nodes[vfs_find("/w.txt")].size == 11);
+        CHECK(strcmp(vfs_nodes[vfs_find("/w.txt")].data, "hello world") == 0);
+
+        /* Quoted argument: spaces stay, \n becomes a real newline. */
+        reset_out();
+        CHECK(feed_line("write /w.txt \"a  b\\nc\"\n") == 1);
+        {
+            int idx = vfs_find("/w.txt");
+            CHECK(idx >= 0 && vfs_nodes[idx].size == 6);
+            CHECK(strcmp(vfs_nodes[idx].data, "a  b\nc") == 0);
+        }
+
+        /* -x: hex bytes, exact (newline and all), then -a appends. */
+        reset_out();
+        CHECK(feed_line("write -x /w.bin 41420a43\n") == 1);
+        {
+            int idx = vfs_find("/w.bin");
+            CHECK(idx >= 0 && vfs_nodes[idx].size == 4);
+            CHECK(strcmp(vfs_nodes[idx].data, "AB\nC") == 0);
+        }
+        reset_out();
+        CHECK(feed_line("write -a -x /w.bin 44\n") == 1);
+        {
+            int idx = vfs_find("/w.bin");
+            CHECK(idx >= 0 && vfs_nodes[idx].size == 5);
+            CHECK(strcmp(vfs_nodes[idx].data, "AB\nCD") == 0);
+        }
+        /* A malformed payload is refused and leaves the file intact. */
+        reset_out();
+        CHECK(feed_line("write -x /w.bin 4G\n") == 1);
+        CHECK(strstr(test_out, "invalid hex") != (char *)0);
+        CHECK(vfs_nodes[vfs_find("/w.bin")].size == 5);
+        /* -a on a fresh path creates it. */
+        reset_out();
+        CHECK(feed_line("write -a /w2.txt x\n") == 1);
+        CHECK(vfs_nodes[vfs_find("/w2.txt")].size == 1);
     }
 
     printf("PASS: test_shell_feed\n");

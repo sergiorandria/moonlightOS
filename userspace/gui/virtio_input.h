@@ -155,10 +155,15 @@ struct virtio_input_event {
 #define KEY_CAPSLOCK 58
 #define KEY_RIGHTCTRL 97
 #define KEY_RIGHTALT 100
+#define KEY_HOME 102
 #define KEY_UP 103
+#define KEY_PAGEUP 104
 #define KEY_LEFT 105
 #define KEY_RIGHT 106
+#define KEY_END 107
 #define KEY_DOWN 108
+#define KEY_PAGEDOWN 109
+#define KEY_DELETE 111
 
 /* VirtIO descriptor flags (virtq_desc.flags) */
 #define VIRTQ_DESC_F_NEXT 1      /* Descriptor continues via next field */

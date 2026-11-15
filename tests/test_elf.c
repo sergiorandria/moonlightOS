@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "../kernel/frames.h"
+#include "../kernel/linux_abi.h" /* LINUX_IMAGE_BASE: where the personality slides a PIE */
 
 #define PAGE_SIZE_HOST 4096
 
@@ -378,8 +379,25 @@ static int load_real(const char *path)
     fclose(f);
     reset(&caps);
     if (v2_elf_load(buf, n, &caps, TID, &e, &b) != V2_OK) {
-        printf("FAIL: real ELF %s rejected\n", path);
-        exit(1);
+        /* An rv64-linux toolchain links a static PIE at low VAs given by its
+         * own default script, so the in-place loader refuses it by design:
+         * its instructions carry absolute addresses the link produced. The
+         * kernel slides such an image to LINUX_IMAGE_BASE and lets its
+         * relocations finish. Doing the same here keeps this gate covering
+         * the real binary instead of reporting the expected refusal. */
+        int pie = v2_elf_is_pie(buf, n);
+        reset(&caps);
+        if (!pie ||
+            v2_elf_load_at(buf, n, &caps, TID, (uint64_t)LINUX_IMAGE_BASE, &e, &b) != V2_OK) {
+            printf("FAIL: real ELF %s rejected\n", path);
+            exit(1);
+        }
+        CHECK(e >= (uint64_t)LINUX_IMAGE_BASE);
+        CHECK(v2_vm_noexec(&caps));
+        printf("  real ELF %-34s ok, static PIE slid to %#llx (%lu pages, entry %#llx)\n",
+               path, (unsigned long long)LINUX_IMAGE_BASE, valid_maps(&caps, TID),
+               (unsigned long long)e);
+        return 1;
     }
     CHECK(v2_vm_noexec(&caps));
     printf("  real ELF %-34s ok (%lu pages, entry %#llx)\n", path,
@@ -394,7 +412,11 @@ static void test_elf_check_args(void)
     /* Valid: inside the live frame window, 8-byte aligned, 1..max entries. */
     CHECK(v2_elf_check_args((uintptr_t)0x80800000UL, 1));
     CHECK(v2_elf_check_args((uintptr_t)0x80800000UL, V2_ELF_MAX_PHNUM));
-    CHECK(v2_elf_check_args((uintptr_t)0x81FFFF00UL, V2_ELF_MAX_PHNUM));
+    /* A full-size array (V2_ELF_MAX_PHNUM * 56 bytes) near the top still
+     * fits the 24 MiB window. */
+    CHECK(v2_elf_check_args((uintptr_t)0x81FF0000UL, V2_ELF_MAX_PHNUM));
+    /* One header inside the last 256 bytes of the window. */
+    CHECK(v2_elf_check_args((uintptr_t)0x81FFFF00UL, 1));
     /* Misaligned base (range_ok requires 8-byte alignment). */
     CHECK(!v2_elf_check_args((uintptr_t)0x80800004UL, 1));
     /* Count out of range: zero and beyond the max. */

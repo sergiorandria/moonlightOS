@@ -21,6 +21,12 @@ typedef struct
 
 static wm_window_t wm_win[WM_N];
 static uint64_t wm_z_next;
+/* Keyboard focus. Deliberately separate from z-order: the topmost window is
+ * not necessarily the one the keyboard is talking to (a terminal on top of an
+ * unfocused browser is exactly that case), and the caption band shows FOCUS,
+ * which is why this is the only state present() reads for "active". -1 means
+ * the desktop/console owns the keyboard. */
+static int wm_focus_id = -1;
 
 typedef struct
 {
@@ -145,13 +151,59 @@ int wm_create(uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h)
     wm_win[id].used = 1;
     wm_win[id].minimized = 0;
     wm_title_default(&wm_win[id], id);
+    wm_focus_id = (int)id; /* a new window takes the keyboard, as 98 does */
     return 0;
+}
+
+int wm_set_focus(int id)
+{
+    if (id < 0)
+    {
+        wm_focus_id = -1;
+        return 0;
+    }
+    if (!wm_id_ok((uint32_t)id) || !wm_win[id].used)
+        return -1;
+    wm_win[id].minimized = 0;
+    wm_focus_id = id;
+    return 0;
+}
+
+int wm_focused(void)
+{
+    if (wm_focus_id < 0)
+        return -1;
+    if (!wm_win[wm_focus_id].used || wm_win[wm_focus_id].minimized)
+        return -1;
+    return wm_focus_id;
+}
+
+/* Focus moves to the next topmost window (the caller's window is going
+ * away, so it cannot keep the keyboard) and to -1 when none is left. */
+static void wm_focus_successor(uint32_t gone)
+{
+    int best = -1;
+    uint64_t best_z = 0;
+    for (int i = 0; i < WM_N; i++)
+    { /* bound: WM_N */
+        const wm_window_t *w = &wm_win[i];
+        if ((uint32_t)i == gone || !w->used || w->minimized)
+            continue;
+        if (best < 0 || w->z > best_z)
+        {
+            best = i;
+            best_z = w->z;
+        }
+    }
+    wm_focus_id = best;
 }
 
 int wm_destroy(uint32_t id)
 {
     if (!wm_id_ok(id) || !wm_win[id].used)
         return -1;
+    if (wm_focus_id == (int)id)
+        wm_focus_successor(id);
     wm_win[id].used = 0;
     wm_win[id].minimized = 0;
     wm_win[id].x = wm_win[id].y = wm_win[id].w = wm_win[id].h = 0;
@@ -206,6 +258,8 @@ int wm_minimize(uint32_t id)
 {
     if (!wm_id_ok(id) || !wm_win[id].used)
         return -1;
+    if (wm_focus_id == (int)id)
+        wm_focus_successor(id);
     wm_win[id].minimized = 1;
     return 0;
 }

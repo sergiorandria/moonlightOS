@@ -67,6 +67,11 @@
 #define KBD_IRQ_BIT 0x4UL    /* tid 10 */
 #define MOUSE_IRQ_BIT 0x8UL  /* tid 10 */
 #define SERIAL_IRQ_BIT 0x100UL /* tid 10 (UART0 RX) */
+/* Not an IRQ: the scheduler sets this one notify bit on the display thread
+ * once a second (sched.c clock_wake_display), so the taskbar clock advances
+ * while the desktop is idle. It rides the same WAIT return as the device
+ * bits; the tray repaints only when the minute text actually changed. */
+#define CLOCK_WAKE_BIT 0x20UL /* tid 10 */
 /* Reserved badges: recorded on IRQ_KIND_STUB routes only. The handler
  * must not wake a thread on these until a live owner tid exists. */
 #define RNG_IRQ_BIT_RESERVED 0x10UL
@@ -93,10 +98,33 @@
 #define GUI_ECAM_DEVFN_OFFSET 0x8000UL
 #define GUI_LFB_PAGES 469 /* exact 800x600x32 frame: 1,920,000 B / 4 KiB */
 #define GUI_ECAM_PAGES 2  /* [0] display config page, [1] VBE register page */
+/* Double buffering (S4g). The display server programs an 800x1200 virtual
+ * screen and flips its visible 600-row half with the VBE Y_OFFSET register,
+ * so a frame is never scanned out while it is half-composed - which is the
+ * flicker/tearing a single frame of scanout memory shows on every click,
+ * drag or typed line. Frame 0 is the ordinary LFB leaf below; frame 1 is a
+ * second 2 MB U-mode megapage over VRAM + 2 MB, mapped only into tid 10. */
+/*
+ * The second frame starts at VRAM + ONE FRAME, not at VRAM + 2 MB: the device
+ * computes its pan base as LFB + y_offset * line_offset, so with an 800-pixel
+ * stride the halves are 1,920,000 bytes apart. That address is page-aligned
+ * but NOT megapage-aligned, so the back window is a page table (like the front
+ * leaf) and the frame sits GUI_FB2_OFF bytes into it. Painting at VRAM + 2 MB
+ * instead shifts the visible image by 177,152 bytes - the diagonal smear the
+ * first version showed.
+ */
+#define GUI_FB2_PHYS (GUI_LFB_PHYS + (GUI_FB_SIZE & ~4095UL))
+#define GUI_FB2_OFF (GUI_FB_SIZE & 4095UL)
+#define GUI_LFB2_PAGES ((GUI_FB_SIZE + GUI_FB2_OFF + 4095UL) / 4096UL)
 #define GUI_LFB_UVA 0x80C00000UL  /* l1_t[10][6] */
+#define GUI_LFB2_UVA 0x80A00000UL /* l1_t[10][5]: the back-frame window */
 #define GUI_ECAM_UVA 0x80E00000UL /* l1_t[10][7], entry 0 */
 #define GUI_VBE_UVA 0x80E01000UL  /* l1_t[10][7], entry 1 */
 
 _Static_assert(GUI_LFB_PAGES == (GUI_FB_SIZE + 4095UL) / 4096UL, "LFB leaf must cover the frame exactly");
+_Static_assert(GUI_FB2_OFF == GUI_FB_SIZE % 4096UL, "back-frame offset must follow the frame size");
+_Static_assert(GUI_LFB2_PAGES <= 512, "back-frame window must fit one page table");
+_Static_assert(GUI_FB2_PHYS + GUI_LFB2_PAGES * 4096UL >= GUI_LFB_PHYS + 2UL * GUI_FB_SIZE,
+               "back-frame window must cover the whole second frame");
 
 #endif /* V2_PLATFORM_H */

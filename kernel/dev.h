@@ -23,8 +23,9 @@
 #define VIRTIO_DEV_SOUND 25u
 #define VIRTIO_DEV_FS 26u
 
-/* QEMU virt MMIO windows that are NOT mapped into any U-space today.
- * Stubs may name them; kboot must not wire a leaf until a tid owns them. */
+/* QEMU virt MMIO windows. UART0 and the Goldfish RTC are wired today:
+ * UART0 RW into tid 10 (serial input) and the RTC READ-ONLY into tid 10
+ * (dev_wire.c, the taskbar clock). POWER stays kernel-only - SBI owns it. */
 #define UART_MMIO_PHYS 0x10000000UL
 #define UART_MMIO_PAGES 1
 #define RTC_MMIO_PHYS 0x00101000UL

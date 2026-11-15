@@ -180,6 +180,11 @@ void kboot(void)
     /* Disable verbose runtime logging now that boot is complete */
     boot_log_enabled = 0;
 
+    /* Microbenchmarks (no-op unless built with BENCH=1). Runs after every
+     * service is spawned and labelled, so the probes see the real cap tables
+     * and the real frame occupancy instead of an empty boot state. */
+    kbench();
+
     /* Boot complete - enter scheduler at thread 2 (mem_server) */
     kputs("v2: entering U-mode\n");
     enter_thread(2);

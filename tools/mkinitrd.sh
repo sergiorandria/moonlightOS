@@ -37,12 +37,19 @@ ELFS=(
     "UNUSED"              # 2 (placeholder)
     "console.elf"         # 3 → tid 3 (console service)
     "tty.elf"             # 4 → tid 4 (tty service)
-    "UNUSED"              # 5 (placeholder)
+    "linuxdemo.elf"       # 5 → the Linux ABI demo, spawned on demand by the
+                          #     shell's `linux` builtin (V2_INV_LINUX_SPAWN).
+                          #     Not spawned at boot: the personality demo runs
+                          #     when a user asks for it.
     "net.elf"             # 6 → tid 6 (net service: virtio-net + IP stack)
     "UNUSED"              # 7 (placeholder)
     "vault.elf"           # 8 → tid 8 (vault service)
     "cryptblk.elf"        # 9 → tid 9 (cryptblk driver)
     "gui.elf"             # 10 → tid 10 (gui hardware driver)
+    "native.elf"          # 11 the UNMODIFIED Linux program (zig + musl), run
+                          #    on demand: `linux 11`. Optional: without zig
+                          #    the slot stays empty and the command fails
+                          #    cleanly instead of booting the wrong image.
 )
 REQUIRED="mem_server.elf"
 

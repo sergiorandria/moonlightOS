@@ -15,6 +15,10 @@
 
 #include <stdint.h>
 
+/* IPC_MONITOR_MAX_EPS expands to V2_NEP, so this header owns that dependency
+ * instead of relying on its includers having pulled ipc.h in first. */
+#include "ipc.h"
+
 /* Compile-time enable/disable for monitoring overhead */
 #define IPC_MONITOR_ENABLED 1
 
@@ -76,47 +80,140 @@ typedef struct {
 
 #if IPC_MONITOR_ENABLED
 
+/* The statistics themselves are defined in ipc_monitor.c; the per-message
+ * hooks are `static inline` here because each one is a bounds check and an
+ * increment, and a SEND performs six of them.
+ *
+ * As out-of-line functions that was 88 cycles of the delivery path; inlined
+ * the same bookkeeping is ~30 (measured with the BENCH=1 probes). The split is
+ * deliberate: counters that run per message live here, anything that loops,
+ * switches on error classes, or formats output stays in the .c. */
+/* Syscall type constants (ahead of the inline hook that switches on them) */
+#define IPC_SYSCALL_SEND 1
+#define IPC_SYSCALL_RECV 2
+#define IPC_SYSCALL_NOTIFY 3
+#define IPC_SYSCALL_WAIT 4
+
+extern ipc_ep_stats_t ipc_mon_stats[IPC_MONITOR_MAX_EPS];
+extern ipc_global_stats_t ipc_mon_global;
+
 /* Initialize monitoring structures */
 void ipc_monitor_init(void);
 
 /* Update queue depth for an endpoint */
-void ipc_monitor_queue_depth(int ep, int depth);
+static inline void ipc_monitor_queue_depth(int ep, int depth)
+{
+    ipc_ep_stats_t *s;
+    if (ep < 0 || ep >= IPC_MONITOR_MAX_EPS)
+        return;
+    s = &ipc_mon_stats[ep];
+    s->current_depth = (uint32_t)depth;
+    if ((uint32_t)depth > s->max_depth)
+        s->max_depth = (uint32_t)depth;
+    s->depth_samples++;
+}
 
 /* Record a message sent to an endpoint */
-void ipc_monitor_message_sent(int ep);
+static inline void ipc_monitor_message_sent(int ep)
+{
+    if (ep < 0 || ep >= IPC_MONITOR_MAX_EPS)
+        return;
+    ipc_mon_stats[ep].messages_sent++;
+}
 
 /* Record a message received from an endpoint */
-void ipc_monitor_message_received(int ep);
+static inline void ipc_monitor_message_received(int ep)
+{
+    if (ep < 0 || ep >= IPC_MONITOR_MAX_EPS)
+        return;
+    ipc_mon_stats[ep].messages_received++;
+}
 
 /* Record a message dropped (overflow) */
-void ipc_monitor_message_dropped(int ep);
+static inline void ipc_monitor_message_dropped(int ep)
+{
+    if (ep < 0 || ep >= IPC_MONITOR_MAX_EPS)
+        return;
+    ipc_mon_stats[ep].messages_dropped++;
+}
 
-/* Record an error */
+/* Record an error (out of line: reached only on the error path) */
 void ipc_monitor_error(int ep, int error_type);
 
 /* Record flow control trigger */
-void ipc_monitor_flow_control_trigger(int ep);
+static inline void ipc_monitor_flow_control_trigger(int ep)
+{
+    if (ep < 0 || ep >= IPC_MONITOR_MAX_EPS)
+        return;
+    ipc_mon_stats[ep].flow_control_trigger++;
+}
 
 /* Record flow control clear */
-void ipc_monitor_flow_control_clear(int ep);
+static inline void ipc_monitor_flow_control_clear(int ep)
+{
+    if (ep < 0 || ep >= IPC_MONITOR_MAX_EPS)
+        return;
+    ipc_mon_stats[ep].flow_control_clear++;
+}
 
 /* Record latency sample (in microseconds) */
 void ipc_monitor_latency_sample(int ep, uint64_t latency_us);
 
 /* Record waiter queued */
-void ipc_monitor_waiter_queued(int ep);
+static inline void ipc_monitor_waiter_queued(int ep)
+{
+    ipc_ep_stats_t *s;
+    if (ep < 0 || ep >= IPC_MONITOR_MAX_EPS)
+        return;
+    s = &ipc_mon_stats[ep];
+    s->waiters_queued++;
+    if (s->waiters_queued > s->max_waiters)
+        s->max_waiters = s->waiters_queued;
+}
 
 /* Record waiter dequeued */
-void ipc_monitor_waiter_dequeued(int ep);
+static inline void ipc_monitor_waiter_dequeued(int ep)
+{
+    if (ep < 0 || ep >= IPC_MONITOR_MAX_EPS)
+        return;
+    if (ipc_mon_stats[ep].waiters_queued > 0)
+        ipc_mon_stats[ep].waiters_queued--;
+}
 
 /* Record direct delivery */
-void ipc_monitor_direct_delivery(void);
+static inline void ipc_monitor_direct_delivery(void)
+{
+    ipc_mon_global.direct_deliveries++;
+}
 
 /* Record queued delivery */
-void ipc_monitor_queued_delivery(void);
+static inline void ipc_monitor_queued_delivery(void)
+{
+    ipc_mon_global.queued_deliveries++;
+}
 
 /* Record syscall type */
-void ipc_monitor_syscall(int syscall_type);
+static inline void ipc_monitor_syscall(int syscall_type)
+{
+    ipc_mon_global.total_syscalls++;
+    switch (syscall_type)
+    {
+    case IPC_SYSCALL_SEND:
+        ipc_mon_global.syscalls_send++;
+        break;
+    case IPC_SYSCALL_RECV:
+        ipc_mon_global.syscalls_recv++;
+        break;
+    case IPC_SYSCALL_NOTIFY:
+        ipc_mon_global.syscalls_notify++;
+        break;
+    case IPC_SYSCALL_WAIT:
+        ipc_mon_global.syscalls_wait++;
+        break;
+    default:
+        break;
+    }
+}
 
 /* Get statistics for an endpoint */
 const ipc_ep_stats_t *ipc_monitor_get_ep_stats(int ep);
@@ -161,10 +258,5 @@ static inline void ipc_monitor_reset(void) {}
 #define IPC_ERROR_TRUNCATION 4
 #define IPC_ERROR_QUBE_DENIED 5
 
-/* Syscall type constants */
-#define IPC_SYSCALL_SEND 1
-#define IPC_SYSCALL_RECV 2
-#define IPC_SYSCALL_NOTIFY 3
-#define IPC_SYSCALL_WAIT 4
 
 #endif /* IPC_MONITOR_H */

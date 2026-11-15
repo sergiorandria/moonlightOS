@@ -61,6 +61,12 @@
 #ifndef V2_INV_GRANT
 #define V2_INV_GRANT 2
 #endif
+#ifndef V2_GRANT_ANY
+/* GRANT dst sentinel: the kernel picks the first free slot in the receiver's
+ * table and returns its index. Pinned slots alias the receiver's ELF page
+ * caps once its image grows, so payload handoffs use this. */
+#define V2_GRANT_ANY 0xFFFFU
+#endif
 #ifndef V2_INV_MAP
 #define V2_INV_MAP 3
 #endif
@@ -84,6 +90,9 @@
 #endif
 #ifndef V2_INV_SYSINFO
 #define V2_INV_SYSINFO 18
+#endif
+#ifndef V2_INV_PT_FREE
+#define V2_INV_PT_FREE 19
 #endif
 
 /* ---- Per-thread frame window -------------------------------------------

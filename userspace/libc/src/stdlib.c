@@ -504,15 +504,27 @@ void qsort(void *base, size_t n, size_t sz,
 
 typedef struct __ML_HDR {
     struct __ML_HDR *next;
-    size_t units; /* payload units after this header */
+    size_t units;   /* payload units after this header */
+    uint32_t magic; /* ML_HDR_INUSE / ML_HDR_FREE (see ml_hdr_ok) */
 } __ML_HDR;
+
+/* R3.2/N9: `magic` turns free() from an "assume the caller is right"
+ * linkage into a checked one. Without it a double free (or a free of a
+ * pointer that never came from malloc) writes a bogus block into the
+ * circular free list and the next two allocations overlap. The kernel
+ * answers a bad capability with a refusal; the allocator now does the
+ * same: an unverifiable header is a no-op, not corruption. */
+#define ML_HDR_INUSE 0x4d4c4e31u /* "MLN1" */
+#define ML_HDR_FREE 0x4d4c4631u  /* "MLF1" */
 
 #define ML_UNIT sizeof(__ML_HDR)
 #define ML_MIN_UNITS 64
 
-static __ML_HDR ml_base = {&ml_base, 0};
+static __ML_HDR ml_base = {&ml_base, 0, ML_HDR_FREE};
 static __ML_HDR *ml_freep = 0;
 static size_t ml_heap_total = 0; /* bytes ever requested from sbrk */
+static uintptr_t ml_heap_lo = 0; /* [lo, hi): arena handed out by sbrk */
+static uintptr_t ml_heap_hi = 0;
 
 /* R3.2: the heap is shared by real threads, so every free-list mutation
  * is serialized. A spinlock is enough: critical sections are a few
@@ -552,6 +564,17 @@ static int ml_al_find(void *aligned) {
     return -1;
 }
 
+/* Caller must hold ml_lock. A header is trusted only when it lies inside
+ * the arena this allocator got from sbrk() AND carries the expected
+ * magic. The range test runs first and alone, so a wild pointer is
+ * rejected without ever being dereferenced. */
+static int ml_hdr_ok(__ML_HDR *h, uint32_t magic) {
+    if (ml_heap_lo == 0) return 0;
+    if ((uintptr_t)h < ml_heap_lo) return 0;
+    if ((uintptr_t)h + ML_UNIT > ml_heap_hi) return 0;
+    return h->magic == magic;
+}
+
 /* Link a free block into the circular list (coalescing neighbors).
  * Takes the HEADER pointer: callers convert payload <-> header with an
  * explicit round trip through uintptr_t so -Wfree-nonheap-object (which
@@ -585,7 +608,13 @@ static __ML_HDR *ml_more(size_t units) {
     if (units > (size_t)INTPTR_MAX / ML_UNIT) return 0;
     p = sbrk((intptr_t)(units * ML_UNIT));
     if (p == (void *)-1) return 0;
+    /* The arena is a single contiguous sbrk region, so the first chunk
+     * fixes lo and each new chunk can only extend hi. */
+    if (ml_heap_lo == 0) ml_heap_lo = (uintptr_t)p;
+    if ((uintptr_t)p + units * ML_UNIT > ml_heap_hi)
+        ml_heap_hi = (uintptr_t)p + units * ML_UNIT;
     p->units = units;
+    p->magic = ML_HDR_FREE;
     ml_heap_total += units * ML_UNIT;
     ml_link(p);
     return ml_freep;
@@ -616,6 +645,8 @@ void *malloc(size_t n) {
                 p->units = units;
             }
             ml_freep = prev;
+            p->magic = ML_HDR_INUSE;
+            p->next = 0;
             ml_unlock();
             return (void *)(p + 1);
         }
@@ -643,6 +674,15 @@ void free(void *ap) {
         ml_al_tab[i] = ml_al_tab[--ml_al_n];
     }
     bp = (__ML_HDR *)(uintptr_t)ap - 1;
+    if (!ml_hdr_ok(bp, ML_HDR_INUSE)) {
+        /* Double free, a foreign pointer, or a header whose lifetime the
+         * caller got wrong: refuse instead of linking a phantom block
+         * into the free list. */
+        errno = EINVAL;
+        ml_unlock();
+        return;
+    }
+    bp->magic = ML_HDR_FREE;
     ml_link(bp);
     ml_unlock();
 }
@@ -688,11 +728,18 @@ void *realloc(void *p, size_t n) {
         align = 0;
         delta = 0;
     }
-    ml_unlock();
     bp = (__ML_HDR *)(uintptr_t)raw - 1;
+    /* Reallocating a freed (or foreign) pointer would read `units` out of
+     * whatever now occupies that memory and size the copy from it. */
+    if (!ml_hdr_ok(bp, ML_HDR_INUSE)) {
+        errno = EINVAL;
+        ml_unlock();
+        return 0;
+    }
     old = (bp->units - 1) * ML_UNIT; /* payload capacity of the raw block */
     if (delta < old) old -= delta;   /* bytes usable from the aligned p */
     else old = 0;
+    ml_unlock();
     if (old >= n) return p;          /* shrink/no-op: contents + alignment kept */
     if (align != 0) {
         if (posix_memalign(&q, align, n) != 0) {
@@ -1187,6 +1234,10 @@ size_t malloc_usable_size(void *p) {
         delta = (size_t)((uintptr_t)p - (uintptr_t)raw);
     }
     h = (__ML_HDR *)raw - 1;
+    if (!ml_hdr_ok(h, ML_HDR_INUSE)) {
+        ml_unlock();
+        return 0;
+    }
     u = (h->units - 1) * ML_UNIT; /* payload capacity, excluding header */
     if (delta < u) u -= delta;
     else u = 0;

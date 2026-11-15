@@ -23,6 +23,8 @@ int syscall_cap_handles(uint64_t op)
         return 1;
     case V2_INV_PT_ALLOC:
         return 1;
+    case V2_INV_PT_FREE:
+        return 1;
     default:
         return 0;
     }
@@ -40,7 +42,13 @@ long syscall_cap_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
         rc = v2_mint(&caps, (unsigned long)cur, a1, a2, a3);
         break;
     case V2_INV_GRANT:
-        rc = v2_grant(&caps, (unsigned long)cur, a1, a2, a3);
+        /* V2_GRANT_ANY: the kernel picks the receiver's first free slot and
+         * returns it (>= 0). A fixed slot would alias that receiver's ELF
+         * page caps as soon as its image grows. */
+        if (a3 == (uint64_t)V2_GRANT_ANY)
+            rc = v2_grant_any(&caps, (unsigned long)cur, a1, a2);
+        else
+            rc = v2_grant(&caps, (unsigned long)cur, a1, a2, a3);
         break;
     case V2_INV_MAP: {
         /* vpn must index a real l0_u_t[t][vpn] slot: guard before
@@ -115,6 +123,22 @@ long syscall_cap_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
     case V2_INV_PT_ALLOC:
         rc = frame_alloc_slot(&caps, (unsigned long)cur);
         break;
+    case V2_INV_PT_FREE: {
+        /* Owner-local teardown: drop the caller's own cap + mappings for the
+         * frame behind a1, free it only when nothing else references it.
+         * This is the op clients hold shared server frames with: REVOKE is
+         * system-wide and would also destroy the server's cap to a frame it
+         * keeps re-granting (the net S_DATA reply frame), so a client must
+         * never REVOKE a frame it does not exclusively own. Roots are not
+         * droppable (allocator authority); a root slot is reported INVALID. */
+        if (a1 < (uint64_t)V2_CAP_SLOTS && caps.caps[cur][a1].valid &&
+            !caps.caps[cur][a1].root)
+        {
+            frame_teardown_owned((unsigned long)cur, caps.caps[cur][a1].obj);
+            rc = V2_OK;
+        }
+        break;
+    }
     default:
         rc = V2_ERR_INVALID;
         break;

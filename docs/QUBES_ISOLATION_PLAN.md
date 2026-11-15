@@ -39,11 +39,10 @@ qube-tagged switching), live migration, SMP guests (hart-per-qube first).
 - Proven properties: CHERI monotonicity, cache coloring, kernel-validated
   DMA confinement (R1.4; no IOMMU in the shipped system), EDF/partition
   isolation (`kernel/isabelle/`, 11/14 theorems).
-- Measured boot scaffolding: `boot/dice.c` (see `PLAN.md` 1.1 — must be
-  wired before it counts), reproducible build (`docs/REPRODUCIBLE.md`).
+- Measured boot scaffolding: `boot/dice.c` (must be wired before it counts).
 - Target: QEMU `riscv64`/`riscv64cheristd`, `-M virt`.
 
-## 2. Threat model delta (extends `docs/THREAT_MODEL.md`)
+## 2. Threat model delta (extends A1–A4 in `docs/PRODUCTION_READINESS.md`)
 
 New adversaries beyond A1–A4:
 
@@ -187,14 +186,14 @@ usb         AdminVM     device.attach ask   "attach USB device?"
 
 ## 10. Boot, update, recovery (S7)
 
-1. DICE measured boot first (`PLAN.md` 1.1 must close: wire `dice.c`,
-   implement `sha256`, `PROVIDE(expected_hash)`, call from `kernel_boot`).
+1. DICE measured boot first (wire `dice.c`, implement `sha256`,
+   `PROVIDE(expected_hash)`, call it from the boot path).
 2. Sealed storage: vault keys bound to the measurement; re-measure on
    update, re-seal as part of the atomic-flip transaction (S5).
 3. Recovery: slot-A rollback boots without network; AdminVM shows measured
    vs expected hashes for user verification.
-4. Reproducible builds stay green (`docs/REPRODUCIBLE.md`): every release
-   artifact hash-pinned, `verify.sh` asserts.
+4. Reproducible builds: every release artifact hash-pinned, `verify.sh`
+   asserts.
 
 ## 11. Staged roadmap (each stage: code + host tests + QEMU demo + proof delta)
 
@@ -361,8 +360,8 @@ usb         AdminVM     device.attach ask   "attach USB device?"
 - **S5 — Storage: templates/overlays/disposables/updates/backup.**
   *Demo:* disposable boots clean, template atomic flip + rollback.
 - **S6 — Hardening + proofs replay.** Confinement/IPC-integrity/temporal
-  theorems extended to qubes; CBMC in CI per `PRODUCTION.md`; fuzz the
-  policy engine and all untrusted-input parsers.
+  theorems extended to qubes; CBMC in CI; fuzz the policy engine and all
+  untrusted-input parsers.
 - **S7 — Boot trust + release.** DICE wired, sealed vault, recovery flow,
   reproducible release artifacts, first versioned release.
 - **Deferred-B/C BUILT 2026-09-25; D noted (harness-owned remainder

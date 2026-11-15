@@ -1,8 +1,13 @@
-/* vm.c - Sv39 address spaces + frame pool + PTE<->model sync (SRP: memory).
+/* vm.c - Sv39 address spaces + PTE<->model sync (SRP: memory).
  *
  * Split out of kboot.c/syscall.c (SOLID Sprint 1b, production-ready):
- * page-table construction, the frame pool, hardware PTE install/clear,
- * and the model-sync + COW-break machinery. Matches kernel.h's vm.c. */
+ * page-table construction, hardware PTE install/clear, and the model-sync +
+ * COW-break machinery. Matches kernel.h's vm.c.
+ *
+ * The frame pool (bitmap, allocation cursor, pre-reuse wipe) lives in
+ * vm_frames.c so this TU stays one concern and inside the 500-line budget;
+ * it is reached through the kinternal.h declarations, not by including a
+ * second definition. */
 #include <stdint.h>
 
 #include "caps.h"
@@ -26,14 +31,15 @@
 _Static_assert((unsigned long)V2_FRAMES_MAX * 4096UL <= 512UL * 4096UL,
                "frame pool must fit the l0_frames identity map");
 /* S4d: the compositor arena sits above the frame pool and is 2 MB aligned,
- * so the two l1 megapage leaves below are legal and cannot alias a frame. */
+ * so the l1 megapage leaves below are legal and cannot alias a frame. */
 _Static_assert(GUI_SURF_PHYS % (2UL * 1024UL * 1024UL) == 0,
                "GUI surface must be 2MB aligned for megapage leaves");
 _Static_assert(GUI_SURF_PHYS >= V2_FRAME_PHYS_BASE + (unsigned long)V2_FRAMES_MAX * 4096UL,
                "GUI surface must not overlap the frame pool");
 _Static_assert(GUI_TERM_VA + GUI_FB_SIZE <= GUI_WIN_VA,
                "terminal surface must not overlap the window arena");
-_Static_assert(GUI_WIN_VA + 4UL * 480000UL <= GUI_SURF_PHYS + (unsigned long)GUI_SURF_PAGES * 4096UL,
+_Static_assert(GUI_WIN_VA + 8UL * 480000UL + 240UL * 200UL * 4UL <=
+                   GUI_SURF_PHYS + (unsigned long)GUI_SURF_PAGES * 4096UL,
                "GUI window surfaces must fit the compositor arena");
 /* Threads: 0 A, 1 B, 2 mem_server, 3 qrexec, 4 AdminVM, 5 firewall,
  * 6 net, 7 CAP stub, 8 vault, 9 cryptblk, 10 gui. Growing NTHREADS
@@ -127,6 +133,10 @@ void pagetable_init(void)
      *   assigns both BARs; no other PCI function is reachable. */
     for (int k = 0; k < GUI_LFB_PAGES; k++) /* bound: GUI_LFB_PAGES (469) */
         l0_guifb[k] = pte_leaf(GUI_LFB_PHYS + (unsigned long)k * 4096UL, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
+    /* S4g: the back frame's window, page granular from the page-aligned start
+     * of the second frame (VRAM + 1,920,000 is not 2 MB aligned). */
+    for (int k = 0; k < (int)GUI_LFB2_PAGES; k++) /* bound: GUI_LFB2_PAGES (~470) */
+        l0_guifb2[k] = pte_leaf(GUI_FB2_PHYS + (unsigned long)k * 4096UL, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
     l0_guiecam[0] =
         pte_leaf(GUI_ECAM_PHYS + GUI_ECAM_DEVFN_OFFSET, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
     l0_guiecam[1] = pte_leaf(GUI_VBE_PHYS, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
@@ -163,12 +173,17 @@ void pagetable_init(void)
         {
             l1_t[t][6] = pte_table(l0_guifb);
             l1_t[t][7] = pte_table(l0_guiecam);
-            /* S4d compositor arena: two RW, never-X 2 MB U-mode megapages
+            /* S4g double buffer: the back frame is the other half of the
+             * 800x1200 virtual screen the server programs. The server paints
+             * here and flips Y_OFFSET, so no frame is ever half-visible. */
+            l1_t[t][5] = pte_table(l0_guifb2);
+            /* S4d compositor arena: three RW, never-X 2 MB U-mode megapages
              * (VA == PA). Fixed display memory, mapped only here, like the
              * LFB/ECAM leaves above. The server composites into the RAM
              * terminal surface and blits the frame to l0_guifb. */
             l1_t[t][12] = pte_leaf(GUI_SURF_PHYS, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
             l1_t[t][13] = pte_leaf(GUI_SURF_PHYS + 0x200000UL, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
+            l1_t[t][14] = pte_leaf(GUI_SURF_PHYS + 0x400000UL, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
         }
         root_pt_t[t][0] = pte_table(l1_m);
         root_pt_t[t][2] = pte_table(l1_t[t]);
@@ -211,70 +226,6 @@ void vm_clear_device_leaves(int tid)
         l1_t[tid][vpns[i]] = 0;
     }
     v2_sfence_all();
-}
-
-/* ---- Frame pool (bitmap, 1=free, 0=in-use) ----
- * Frame 0 stays kernel-reserved (its page tables live in kernel RAM, not
- * in the v2 frame region). Frames 1..V2_FRAME_TOTAL-1 map to real physical
- * pages at V2_FRAME_PHYS_BASE + f*4096. */
-/* V2_FRAME_TOTAL lives in kinternal.h (shared with syscall.c). */
-uint8_t frame_bitmap[V2_FRAME_TOTAL]; /* 1=free, 0=used */
-
-/* Forward declaration for frame_free */
-static void frame_zero(int f);
-
-void frame_pool_init(void)
-{
-    /* Initialize all frames as free, then reserve frame 0 for kernel */
-    for (int i = 0; i < V2_FRAME_TOTAL; i++) /* bound: V2_FRAME_TOTAL */
-        frame_bitmap[i] = 1;
-    frame_bitmap[0] = 0; /* frame 0: kernel-reserved (page tables in kernel RAM) */
-}
-
-int frame_alloc(void)
-{
-    /* Scan from frame 1 (skip kernel-reserved frame 0) */
-    for (int i = 1; i < V2_FRAME_TOTAL; i++)
-    { /* bound: V2_FRAME_TOTAL */
-        if (frame_bitmap[i])
-        {
-            frame_bitmap[i] = 0;
-            return i;
-        }
-    }
-    /* Frame pool exhausted: diagnostic message for debugging */
-    kputs("[frame_alloc] EXHAUSTED: all ");
-    kputdec((unsigned long)(V2_FRAME_TOTAL - 1));
-    kputs(" usable frames in use\n");
-    return -1;
-}
-
-void frame_free(int f)
-{
-    if (f >= 0 && f < V2_FRAME_TOTAL)
-    {
-        /* Double-free protection: fail-closed if already free */
-        if (frame_bitmap[f] != 0)
-        {
-            kputs("[frame_free] WARNING: double-free detected for frame ");
-            kputdec((unsigned long)f);
-            kputs(" (ignoring)\n");
-            return;
-        }
-        frame_zero(f); /* Security: zero frame data before returning to pool */
-        frame_bitmap[f] = 1;
-    }
-}
-
-/* Zero the 4096-byte real physical page backing frame f. Runs in S-mode
- * with Sv39 on: the write hits VA == PA 0x81600000.. via the S-only
- * l0_frames identity map (l1_t[t][11]); volatile so the memset is never
- * optimized away. */
-static void frame_zero(int f)
-{
-    volatile uint64_t *p = (volatile uint64_t *)(V2_FRAME_PHYS_BASE + (uintptr_t)f * 4096);
-    for (int i = 0; i < 512; i++) /* bound: 4096/8 */
-        p[i] = 0;
 }
 
 /* frame_release is defined beside the caps table below (it needs

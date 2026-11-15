@@ -174,6 +174,22 @@ static inline void vfs_resolve_path(const char *cwd, const char *rel, char *out,
     }
 }
 
+/* Is this node the /bin directory? Its children are not in vfs_nodes[]: they
+ * are the applet catalog in shell_binfs.h, so readdir has to append them.
+ *
+ * Detected structurally (root child named "bin") on purpose. vfs_node_t is
+ * also the on-disk image format: `sync` writes the array verbatim and
+ * `mount` copies it back, so a marker field would be a format change that a
+ * restored image silently resets to zero. A name test cannot be clobbered
+ * by a restore, and /bin is created by vfs_init before any other root child
+ * can take the name. */
+static inline int vfs_is_bin_dir(int idx)
+{
+    return idx > 0 && idx < VFS_MAX_NODES && vfs_nodes[idx].in_use &&
+           vfs_nodes[idx].is_dir && vfs_nodes[idx].parent_idx == 0 &&
+           vfs_strcmp(vfs_nodes[idx].name, "bin") == 0;
+}
+
 /* Find node index by path */
 static inline int vfs_find(const char *path)
 {
@@ -480,7 +496,7 @@ static inline void vfs_init(void)
 
     /* Create standard directories */
     vfs_create_node("/etc", 1);
-    vfs_create_node("/bin", 1);
+    vfs_create_node("/bin", 1); /* children come from the applet catalog */
     vfs_create_node("/proc", 1);
     vfs_create_node("/tmp", 1);
     vfs_create_node("/dev", 1);
@@ -554,6 +570,22 @@ static inline void vfs_init(void)
                            "ps\n"
                            "echo \"[+] Finished demo.\"\n";
         vfs_write_file(fd, demo, vfs_strlen(demo), 0);
+    }
+
+    /* /repo: the package repo (`pkg avail` / `pkg install`). One .pkg file
+     * per package; a package payload can add commands under /pkg/bin. */
+    vfs_create_node("/repo", 1);
+    fd = vfs_create_node("/repo/hello.pkg", 0);
+    if (fd >= 0)
+    {
+        const char *pkg = "NAME hello\n"
+                          "VERSION 1.0\n"
+                          "DESC greet from an installed package\n"
+                          "FILE /pkg/bin/hello\n"
+                          "echo hello from the hello package\n"
+                          "FILE /pkg/share/hello.txt\n"
+                          "installed by pkg 1.0\n";
+        vfs_write_file(fd, pkg, vfs_strlen(pkg), 0);
     }
 
     /* Register virtual files inside /proc */

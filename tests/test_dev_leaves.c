@@ -126,13 +126,13 @@ static int test_fill_policy(void)
 static int test_owned_windows(void)
 {
     unsigned char w[DEV_LEAVES_MAX];
-    /* GUI (tid 10) owns its LFB/ECAM, the UART serial-input page, and the
-     * kbd + mouse transports. */
-    CHECK(dev_leaf_owned_windows(T_GUI, w, DEV_LEAVES_MAX) == 5);
+    /* GUI (tid 10) owns its LFB/ECAM, the UART serial-input page, the kbd +
+     * mouse transports, and the read-only RTC page the tray clock reads. */
+    CHECK(dev_leaf_owned_windows(T_GUI, w, DEV_LEAVES_MAX) == 6);
     {
-        int saw_uart = 0, saw_kbd = 0, saw_mouse = 0;
+        int saw_uart = 0, saw_kbd = 0, saw_mouse = 0, saw_rtc = 0;
         int i;
-        for (i = 0; i < 5; i++)
+        for (i = 0; i < 6; i++)
         {
             if (w[i] == 3)
                 saw_uart = 1;
@@ -140,8 +140,10 @@ static int test_owned_windows(void)
                 saw_kbd = 1;
             if (w[i] == 10)
                 saw_mouse = 1;
+            if (w[i] == 15)
+                saw_rtc = 1;
         }
-        CHECK(saw_uart && saw_kbd && saw_mouse);
+        CHECK(saw_uart && saw_kbd && saw_mouse && saw_rtc);
     }
     /* NET owns exactly one window (its discovered transport). */
     CHECK(dev_leaf_owned_windows(T_NET, w, DEV_LEAVES_MAX) == 1);

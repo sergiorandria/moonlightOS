@@ -91,6 +91,25 @@ tools/run_qemu.sh --gdb       # GDB on :1234
 tools/build_qemu.sh           # alias for `make -C kernel`
 ```
 
+Guest RAM defaults to **32M** (`MEM=64M tools/run_qemu.sh` overrides it):
+32 MB is the supported floor and the image is identical at larger sizes. The
+fixed physical map is kernel image `0x80000000`, stacks `0x81000000`, frame
+pool `0x81600000`, compositor arena `0x81800000` — the top mapped byte is
+`0x81C00000`, so 32 MB boots with 4 MB spare. The LFB lives in device VRAM at
+`0x40000000` and costs no guest RAM. The 256M file
+`kernel/build/moonlight-disk.img` is the FDE block disk, not RAM.
+
+GUI smoke tools (each boots the image headless with `-display none`, drives
+the pointer through the QEMU monitor and the keyboard through `sendkey`, and
+asserts on both the framebuffer and the serial console):
+
+```bash
+tools/gui_smoke.py         # desktop paints, pointer leaves no trail
+tools/run_dialog_smoke.py  # Start > Run... is modal, launches, Alt+F4, focus
+tools/editor_smoke.py      # Start > Text Editor types, saves, `cat` reads it
+tools/http_smoke.py        # net stack fetches a file from the host
+```
+
 The runner uses `-bios default` (OpenSBI) — the v2 kernel is S-mode; the v1
 `-bios none` world is gone. It attaches a virtio-net device on a user
 (SLIRP) netdev plus `-global virtio-mmio.force-legacy=off` so the

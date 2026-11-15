@@ -16,6 +16,7 @@
 #ifndef SHELL_FILE_H
 #define SHELL_FILE_H
 
+#include "../shell_binfs.h"
 #include "../shell_vfs.h"
 
 /*
@@ -232,6 +233,42 @@ static inline void sh_ls_print(int idx, int opt_l, int opt_h)
     sh_putc('\n');
 }
 
+/* One /bin entry: a hard link to the multi-call image, so the mode string
+ * always carries the execute bits and the size is the shared inode's. */
+static inline void sh_ls_print_bin(const char *name, int opt_l, int opt_h)
+{
+    if (opt_l)
+    {
+        sh_puts("-rwxr-xr-x ");
+        sh_puts("2 root root "); /* image + this name share the inode */
+        if (opt_h)
+            sh_print_size((uint32_t)VFS_BIN_IMAGE_BYTES);
+        else
+            sh_print_ulong(VFS_BIN_IMAGE_BYTES);
+        sh_puts(" ");
+    }
+    sh_puts(name);
+    sh_putc('\n');
+}
+
+/* Append the applet catalog to a directory listing. /bin has no children in
+ * vfs_nodes[] on purpose (see shell_binfs.h), so readdir is where the store
+ * becomes visible. Catalog order is registration order, which follows the
+ * builtin table; -r inverts it, matching the name sort above closely enough
+ * that `ls -r /bin` is the reverse of `ls /bin`. */
+static inline void sh_ls_list_bin(int opt_l, int opt_h, unsigned opts)
+{
+    int n = vfs_bin_count();
+    int reverse = (opts & LS_OPT_REVERSE) != 0;
+    for (int k = 0; k < n; k++)
+    {
+        int slot = reverse ? (n - 1 - k) : k;
+        const char *name = vfs_bin_name(slot);
+        if (name)
+            sh_ls_print_bin(name, opt_l, opt_h);
+    }
+}
+
 static inline void sh_ls_list_dir(int pidx, int show_hidden, int opt_l, int opt_h, unsigned opts)
 {
     int members[VFS_MAX_NODES];
@@ -261,7 +298,9 @@ static inline void sh_ls_list_dir(int pidx, int show_hidden, int opt_l, int opt_
     }
     for (int i = 0; i < nmem; i++)
         sh_ls_print(members[i], opt_l, opt_h);
-    if (nmem == 0 && opt_l)
+    if (vfs_is_bin_dir(pidx))
+        sh_ls_list_bin(opt_l, opt_h, opts);
+    if (nmem == 0 && opt_l && !vfs_is_bin_dir(pidx))
     {
         sh_puts("(empty)\n");
     }
@@ -400,27 +439,41 @@ static inline int cmd_ls(int argc, char **argv)
         paths[npaths++] = ".";
     }
 
-    /* my_stat-style: state each operand exactly once. */
+    /* my_stat-style: state each operand exactly once. A /bin/<util> operand
+     * has no vfs_nodes[] slot (the catalog is the directory), so it resolves
+     * through vfs_bin_path and is stat'ed from the shared image inode. */
     int pidx[VFS_MAX_NODES];
+    int bslot[VFS_MAX_NODES];
     char resolved[VFS_PATH_MAX];
     for (int n = 0; n < npaths; n++)
     {
         vfs_resolve_path(sh_cwd, paths[n], resolved, sizeof(resolved));
         pidx[n] = vfs_find(resolved);
+        bslot[n] = -1;
+        if (pidx[n] < 0)
+        {
+            const char *applet = vfs_bin_path(resolved);
+            if (applet)
+                bslot[n] = vfs_bin_lookup(applet);
+        }
     }
 
     /* splitdnarray-style: count files vs dirs; errors fail this pass. */
     int rc = 0, nfiles = 0, ndirs = 0;
     for (int n = 0; n < npaths; n++)
     {
-        if (pidx[n] < 0)
+        if (pidx[n] < 0 && bslot[n] < 0)
         {
             sh_file_error("ls", paths[n], "No such file or directory");
             rc = 1;
         }
-        else if (!vfs_nodes[pidx[n]].is_dir || (opts & LS_OPT_DIR))
+        else if (pidx[n] >= 0 && (!vfs_nodes[pidx[n]].is_dir || (opts & LS_OPT_DIR)))
         {
             nfiles++;
+        }
+        else if (pidx[n] < 0)
+        {
+            nfiles++; /* /bin/<util>: always a plain file */
         }
         else
         {
@@ -432,7 +485,11 @@ static inline int cmd_ls(int argc, char **argv)
     for (int n = 0; n < npaths; n++)
     {
         if (pidx[n] < 0)
+        {
+            if (bslot[n] >= 0)
+                sh_ls_print_bin(vfs_bin_name(bslot[n]), opt_l, opt_h);
             continue;
+        }
         if (vfs_nodes[pidx[n]].is_dir && (opts & LS_OPT_DIR))
         {
             sh_puts(paths[n]); /* -d: list the dir itself as given */
@@ -843,15 +900,61 @@ static inline int cmd_touch(int argc, char **argv)
     return rc;
 }
 
+/* One hex digit, or -1. */
+static inline int sh_hex_digit(char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
+/*
+ * cmd_write: create/overwrite (or append to) a file.
+ *
+ *   write [-a] [-x] <file> <text...>
+ *
+ * -a appends instead of truncating; -x reads <text...> as hex bytes, which is
+ * how the GUI editor commits a page: a hex payload carries newlines, quotes and
+ * runs of spaces through the shell's space-separated argv without quoting
+ * rules getting in the way. In text mode the arguments are joined with single
+ * spaces (the plain `write f hello world` form) and the escapes \n, \t and \\
+ * are expanded, also for a quoted argument - sh_tokenize strips the quotes but
+ * does not interpret escapes, so expanding them here is what makes
+ * `write /doc.txt "a\nb"` a two-line file.
+ */
 static inline int cmd_write(int argc, char **argv)
 {
-    if (argc < 3)
+    int append = 0, hex = 0, start = 1, opts_done = 0;
+    while (start < argc && !opts_done && argv[start][0] == '-' && argv[start][1] != '\0')
     {
-        sh_puts("usage: write <file> <text...>\n");
+        if (vfs_strcmp(argv[start], "--") == 0)
+        {
+            opts_done = 1;
+            start++;
+            break;
+        }
+        for (int k = 1; argv[start][k]; k++)
+        {
+            if (argv[start][k] == 'a')
+                append = 1;
+            else if (argv[start][k] == 'x')
+                hex = 1;
+            else
+                return sh_unknown_opt("write", argv[start][k]);
+        }
+        start++;
+    }
+    if (argc < start + 2)
+    {
+        sh_puts("usage: write [-a] [-x] <file> <text...>\n");
         return 2;
     }
     char resolved[VFS_PATH_MAX];
-    vfs_resolve_path(sh_cwd, argv[1], resolved, sizeof(resolved));
+    vfs_resolve_path(sh_cwd, argv[start], resolved, sizeof(resolved));
 
     int idx = vfs_find(resolved);
     if (idx < 0)
@@ -860,30 +963,78 @@ static inline int cmd_write(int argc, char **argv)
         if (idx < 0)
         {
             sh_puts("write: cannot create ");
-            sh_puts(argv[1]);
+            sh_puts(argv[start]);
             sh_putc('\n');
             return 1;
         }
     }
+    if (vfs_nodes[idx].is_dir)
+    {
+        sh_file_error("write", argv[start], "Is a directory");
+        return 1;
+    }
 
-    /* Join text arguments */
     char content[VFS_FILE_MAX];
     int pos = 0;
-    for (int i = 2; i < argc; i++)
+    if (hex)
     {
-        const char *s = argv[i];
-        while (*s && pos < VFS_FILE_MAX - 2)
-            content[pos++] = *s++;
-        if (i < argc - 1 && pos < VFS_FILE_MAX - 2)
-            content[pos++] = ' ';
+        for (int i = start + 1; i < argc; i++)
+        {
+            const char *s = argv[i];
+            while (*s)
+            {
+                int hi = sh_hex_digit(s[0]);
+                int lo = s[1] ? sh_hex_digit(s[1]) : -1;
+                if (hi < 0 || lo < 0)
+                {
+                    sh_puts("write: invalid hex payload\n");
+                    return 1;
+                }
+                if (pos < VFS_FILE_MAX - 1)
+                    content[pos++] = (char)((hi << 4) | lo);
+                s += 2;
+            }
+        }
+    }
+    else
+    {
+        /* Join text arguments, expanding \n \t and \\ as they are copied. */
+        for (int i = start + 1; i < argc; i++)
+        {
+            const char *s = argv[i];
+            while (*s && pos < VFS_FILE_MAX - 2)
+            {
+                if (*s == '\\' && s[1] == 'n')
+                {
+                    content[pos++] = '\n';
+                    s += 2;
+                }
+                else if (*s == '\\' && s[1] == 't')
+                {
+                    content[pos++] = '\t';
+                    s += 2;
+                }
+                else if (*s == '\\' && s[1] == '\\')
+                {
+                    content[pos++] = '\\';
+                    s += 2;
+                }
+                else
+                {
+                    content[pos++] = *s++;
+                }
+            }
+            if (i < argc - 1 && pos < VFS_FILE_MAX - 2)
+                content[pos++] = ' ';
+        }
     }
     content[pos] = '\0';
 
-    int w = vfs_write_file(idx, content, pos, 0);
+    int w = vfs_write_file(idx, content, pos, append);
     sh_puts("wrote ");
     sh_print_ulong((unsigned long)(w < 0 ? 0 : w));
     sh_puts(" bytes to ");
-    sh_puts(argv[1]);
+    sh_puts(argv[start]);
     sh_putc('\n');
     return 0;
 }
@@ -2135,6 +2286,28 @@ static inline int cmd_stat(int argc, char **argv)
         int idx = vfs_find(resolved);
         if (idx < 0)
         {
+            /* /bin/<util>: a real executable file, stat'ed from the shared
+             * multi-call image inode rather than from vfs_nodes[]. */
+            const char *applet = vfs_bin_path(resolved);
+            if (applet && vfs_bin_lookup(applet) >= 0)
+            {
+                if (fmt)
+                {
+                    sh_stat_print_fmt(fmt, argv[i], (unsigned long)VFS_BIN_IMAGE_BYTES, 0);
+                    continue;
+                }
+                sh_puts("  File: ");
+                sh_puts(argv[i]);
+                sh_putc('\n');
+                sh_puts("  Size: ");
+                sh_print_ulong(VFS_BIN_IMAGE_BYTES);
+                sh_puts(" bytes    Type: Regular File (rv64 ELF)\n");
+                sh_puts(" Inode: ");
+                sh_print_ulong((unsigned long)VFS_BIN_INODE);
+                sh_puts("    Access: (0755/-rwxr-xr-x)\n");
+                sh_puts(" Applet: multi-call image, initrd slot 1\n");
+                continue;
+            }
             sh_puts("stat: cannot stat '");
             sh_puts(argv[i]);
             sh_puts("': No such file or directory\n");

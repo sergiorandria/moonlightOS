@@ -40,6 +40,15 @@ typedef struct
     uint64_t notify;          /* pending signal bits (OR-accumulate) */
     int wait_kind;            /* V2_WK_* : what this thread is blocked in */
     uint64_t vspace_root_ppn; /* satp value (mode 8 | root PPN); see v2_satp_of */
+    /* ABI personality (kernel/linux_abi.h): 0 = native V2 thread, which is
+     * every shipped service. A non-zero tag means the thread's foreign
+     * syscall numbers are translated instead of skipped. Appended AFTER the
+     * trap-frame fields on purpose: trap.S hardcodes regs[0..31] and sepc at
+     * offset 256, so nothing here may move. */
+    int personality;
+    /* Linux ABI: the program break the loader installed (0 = none). Read and
+     * written only by the personality translator. */
+    unsigned long brk;
 } uctx_t;
 /* trap.S hardcodes sepc at offset 256 (regs[0..31] at i*8, x0 slot unused).
  * Asserted here (not just kernel.h) because this is the live struct every
@@ -61,8 +70,9 @@ _Static_assert(V2_NEP <= NTHREADS, "every endpoint needs an owning thread slot")
 #define PTE_A (1UL << 6)
 #define PTE_D (1UL << 7)
 
-/* Real physical backing for v2 frames: QEMU virt 256M RAM (base 0x80000000),
- * free region above the image. S-only identity map via l0_frames, wired at
+/* Real physical backing for v2 frames: QEMU virt RAM (base 0x80000000;
+ * 32M is the supported floor, see tools/run_qemu.sh MEM), free region above
+ * the image. S-only identity map via l0_frames, wired at
  * l1_t[t][11] (VPN[1] of 0x81600000) in every VSpace. Task 1.1 moved this
  * off VPN[1] 8 (0x81000000), which now holds the private per-thread stacks
  * (kernel/stack_layout.h); PA == VA stays true, only the base moved. */
@@ -95,6 +105,10 @@ _Static_assert(V2_NEP <= NTHREADS, "every endpoint needs an owning thread slot")
 #define V2_POWER 9 /* (action): machine lifecycle; 0 = shutdown, 1 = reset. Only V2_T_INIT may call. */
 #define V2_INV_MINT 1
 #define V2_INV_GRANT 2
+/* GRANT dst sentinel: pick the first free slot in the receiver's table and
+ * return that index instead of a status. Used by every payload handoff so no
+ * sender depends on the receiver's cap-table layout. */
+#define V2_GRANT_ANY 0xFFFFU
 #define V2_INV_MAP 3
 #define V2_INV_UNMAP 4
 #define V2_INV_REVOKE 5
@@ -112,6 +126,15 @@ _Static_assert(V2_NEP <= NTHREADS, "every endpoint needs an owning thread slot")
 #define V2_INV_FRAME_PA 16   /* (vpn,0,0,0): PA of the frame mapped at vpn; reserved!=0 -> INVALID */
 #define V2_INV_DMA_SUBMIT 17 /* (a1=VA of caller v2_dma_desc[], a2=count, a3=ring vpn|vpn1<<16|qidx<<25) -> OK/INVALID */
 #define V2_INV_SYSINFO 18    /* (a1=user buf, a2=sizeof(v2_sysinfo_t)): read-only kernel snapshot; V2_T_INIT only */
+#define V2_INV_PT_FREE 19    /* (slot): drop the CALLER's own cap + mapping to the frame behind
+                              * slot; the frame returns to the pool only when nothing else
+                              * references it. Owner-local counterpart of REVOKE (which is
+                              * system-wide and must never be used on a shared frame: it
+                              * would destroy the server's cap to a reply frame). */
+#define V2_INV_LINUX_SPAWN 20 /* (a1=initrd index, a2/a3 reserved): SPAWN that tags the child with
+                               * LINUX_PERSONALITY (kernel/linux_abi.h) - "run this as a Linux
+                               * program". Same slot/oversight rules as SPAWN; the tag is what makes
+                               * that thread's foreign syscall numbers translate instead of skip. */
 
 /* R1.4 validated DMA submit (V2_INV_DMA_SUBMIT): the caller names each
  * device-visible buffer as a tuple in ITS OWN VSpace - no caller-supplied
@@ -150,19 +173,22 @@ typedef struct
 /* S4d compositor arena: fixed display RAM, NOT pool frames. The display
  * server owns it exactly like the LFB; the kernel only maps it.
  *
- * 4 MB at 0x81800000 (above the frame pool, below any other user window),
- * mapped ONLY into tid 10 as two U-mode 2 MB megapage leaves at
- * l1_t[10][12..13] with VA == PA. Two PTEs cover the whole arena, so this
+ * 6 MB at 0x81800000 (above the frame pool, below any other user window),
+ * mapped ONLY into tid 10 as three U-mode 2 MB megapage leaves at
+ * l1_t[10][12..14] with VA == PA. Three PTEs cover the whole arena, so this
  * costs no frame-pool frames, no cap slots and no map entries.
  * Layout (userspace/gui/surf.h mirrors the offsets):
  *   0x81800000  terminal/desktop surface  GUI_FB_SIZE = 1,920,000 B (469 p)
- *   0x819E0000  window surfaces           4 x 400x300x4 = 1,920,000 B (472 p)
- * The tail 0x81BB4C00..0x81C00000 is unmapped by convention (still mapped
- * by the leaf; the server never touches it). The kernel never reads or
- * writes this RAM. */
+ *   0x819E0000  window surfaces           8 x 400x300x4 + one 240x200x4
+ *                                          = 4,032,000 B in total
+ * The tail 0x81DB8600..0x81E00000 is unused by convention (still mapped by
+ * the leaves; the server never touches it). 0x81E00000 itself is the
+ * read-only Goldfish RTC page (l1_t[10][15], dev_wire.c): the taskbar clock
+ * reads TIME_LOW/HIGH there and a store faults. The kernel never reads or
+ * writes the arena RAM. */
 #define GUI_SURF_PHYS 0x81800000UL
 #define GUI_SURF_VA GUI_SURF_PHYS
-#define GUI_SURF_PAGES 1024 /* 4 MB = two 2 MB l1 leaves */
+#define GUI_SURF_PAGES 1536 /* 6 MB = three 2 MB l1 leaves */
 #define GUI_TERM_VA GUI_SURF_VA
 #define GUI_WIN_VA 0x819E0000UL /* window-surface arena base (surface 0) */
 
@@ -204,7 +230,9 @@ extern uint64_t l0_rngmmio[512];
 extern uint64_t l0_kbdmmio[512];
 extern uint64_t l0_mousemmio[512];
 extern uint64_t l0_uartmmio[512];
+extern uint64_t l0_rtcmmio[512]; /* Goldfish RTC page (read-only) */
 extern uint64_t l0_guifb[512];
+extern uint64_t l0_guifb2[512]; /* S4g back-frame window (page granular) */
 extern uint64_t l0_guiecam[512];
 /* R1.4: the discovered transport page table (v2_dev_leaf_pa) is declared in
  * dev_leaves.h, next to its type and the lookup helpers that consume it. */
@@ -269,6 +297,12 @@ long syscall_info_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3);
 unsigned long v2_tid_reclaim(unsigned long t);
 int frame_alloc(void);
 void frame_free(int f);
+/* Wipe a frame's real page (vm_frames.c). frame_free calls it before the
+ * frame returns to the pool; frame_alloc_slot calls it on the frame it just
+ * took, so "handed out" and "returned" are both covered. */
+void frame_zero(int f);
+/* Where frame_alloc's search starts (read-only; vm_frames.c owns it). */
+int frame_cursor(void);
 void v2_pte_install(unsigned long t, unsigned long vpn, unsigned long frame, unsigned long rights);
 void v2_pte_clear(unsigned long t, unsigned long vpn);
 void v2_sfence_all(void);
@@ -285,9 +319,19 @@ __attribute__((noreturn)) void u_enter(uctx_t *ctx); /* trap.S */
 
 /* ---- Syscalls (syscall.c) ---- */
 void u_copy_in(uint64_t *kd, uintptr_t us, unsigned long len);
+void u_read_bytes(void *kd, uintptr_t us, unsigned long n);
+void u_write_bytes(const void *ks, uintptr_t ud, unsigned long n);
 void u_copy_out(uintptr_t ud, const uint64_t *ks, unsigned long n);
 void u_copy_out_to(unsigned long tid, uintptr_t ud, const uint64_t *ks, unsigned long n);
+/* Byte-granular sibling of u_copy_out_to: the Linux startup stack is a
+ * structure with strings and pointers in it, not an array of words. Same
+ * discipline - switch to the child's satp for exactly n bytes, SIE masked. */
+void u_copy_bytes_to(unsigned long tid, uintptr_t ud, const void *ks, unsigned long n);
+void u_read_bytes_to(unsigned long tid, void *kd, uintptr_t us, unsigned long n);
 int qube_has_qx(unsigned long tid);
+/* IPC handoff predicate with a lazy QX probe (syscall.c): same-qube is
+ * allowed without touching the cap table, cross-qube needs QX on src. */
+int qube_gate(unsigned long src, unsigned long dst);
 void v2_pte_sync(unsigned long t);
 uint64_t v2_satp_of(unsigned long t);
 unsigned long build_child_vspace(unsigned long parent_tid, unsigned long child_tid);
@@ -306,5 +350,8 @@ int elf_loader_spawn(const char *name, unsigned index, unsigned tid, const char 
 
 /* ---- Boot orchestrator (kboot.c) ---- */
 void kboot(void);
+/* Cycle-counted syscall-path probes (kbench.c). Empty unless the image was
+ * built with BENCH=1. */
+void kbench(void);
 
 #endif /* V2_KINTERNAL_H */

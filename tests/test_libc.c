@@ -23,6 +23,7 @@
 #include <locale.h>
 #include <sys/stat.h>
 #include <sys/mman.h>
+#include <malloc.h>
 #include <stdarg.h>
 #include <pthread.h>
 
@@ -375,6 +376,44 @@ int main(void) {
             for (i = 0; i < 64; i += 2) free(v[i]);
             for (i = 1; i < 64; i += 2) free(v[i]);
             CHECK(malloc(4096) != 0, "reuse after free");
+        }
+        {
+            /* R3.2/N9: free() validates the block header (arena range +
+             * magic). A double free is refused rather than linked twice,
+             * so the two allocations that follow stay distinct and
+             * writable instead of overlapping. */
+            char *a = malloc(64);
+            char *b;
+            char *c;
+            CHECK(a != 0, "hdr gate alloc");
+            free(a);
+            errno = 0;
+            free(a);
+            CHECK(errno == EINVAL, "double free refused");
+            b = malloc(64);
+            c = malloc(64);
+            CHECK(b != 0 && c != 0 && b != c,
+                  "distinct blocks after double free");
+            memset(b, 0x5A, 64);
+            memset(c, 0x5A, 64);
+            CHECK(b[0] == 0x5A && c[63] == 0x5A, "blocks usable");
+            /* A pointer that never came from malloc (here: the stack) is
+             * outside the arena, so the range test rejects it before any
+             * dereference and the free list is untouched. */
+            {
+                long on_stack = 0;
+                errno = 0;
+                free(&on_stack);
+                CHECK(errno == EINVAL, "foreign free refused");
+            }
+            free(b);
+            free(c);
+            CHECK(malloc_usable_size(b) == 0, "usable_size on freed block");
+            /* realloc of a freed block must fail closed, not read the
+             * stale header that now belongs to the free list. */
+            errno = 0;
+            CHECK(realloc(b, 128) == 0 && errno == EINVAL,
+                  "realloc of freed block");
         }
         {
             pthread_t th[4];

@@ -10,6 +10,7 @@
 #include "elf.h"
 #include "frames.h"
 #include "initrd.h"
+#include "linux_abi.h" /* the personality tag LINUX_SPAWN installs */
 
 int syscall_proc_handles(uint64_t op)
 {
@@ -20,6 +21,7 @@ int syscall_proc_handles(uint64_t op)
     case V2_INV_ELF_MAP:
         return 1;
     case V2_INV_SPAWN:
+    case V2_INV_LINUX_SPAWN: /* SPAWN + a personality tag on the child */
         return 1;
     case V2_INV_FORK:
         return 1;
@@ -79,6 +81,7 @@ long syscall_proc_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
         }
         break;
     }
+    case V2_INV_LINUX_SPAWN:
     case V2_INV_SPAWN: {
         /* SPAWN (a1=initrd index, a2/a3 reserved):
          * Create a new thread, allocate its VSpace, load an
@@ -160,18 +163,55 @@ long syscall_proc_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
         threads[child].ipc_cap = 0;
         threads[child].notify = 0;
         threads[child].wait_kind = V2_WK_NONE;
+        /* A reused slot is a NATIVE thread until LINUX_SPAWN says otherwise:
+         * a previous life that ran the Linux personality must not leave its
+         * tag (or its break) behind for the next occupant. */
+        threads[child].personality = 0;
+        threads[child].brk = 0;
         /* Fresh registers: no stale-word leak into the new image. */
         for (int r = 0; r < 32; r++)
             threads[child].regs[r] = 0;
         threads[child].state = T_RUNNABLE;
 
-        /* Load ELF into child's VSpace */
-        rc = v2_elf_load(elf_data, (size_t)elf_size, &caps, (unsigned long)child, &entry, &brk);
+        /* Load ELF into child's VSpace. Where it goes is decided by the
+         * image, not by the personality: a static PIE (ET_DYN) is slid to the
+         * Linux image base, above the native frame window, and its own
+         * relocations finish the job; anything else loads in place, which is
+         * what both a native compartment (our linker script) and a pre-PIE
+         * Linux ET_EXEC require. Sliding an ET_EXEC would move addresses its
+         * code already contains - the plan refuses it - so the demo in slot 5
+         * must keep loading at its link-time base. */
+        uint64_t img_base = 0;
+        if (op == V2_INV_LINUX_SPAWN && v2_elf_is_pie(elf_data, (size_t)elf_size))
+            img_base = (uint64_t)LINUX_IMAGE_BASE;
+        rc = v2_elf_load_at(elf_data, (size_t)elf_size, &caps, (unsigned long)child, img_base, &entry,
+                            &brk);
         if (rc == V2_OK && entry != 0)
         {
             v2_pte_sync((unsigned long)child);
             threads[child].regs[2] = u_sp[child];
             threads[child].sepc = entry;
+            /* The loader's break is the heap base a Linux program asks about
+             * (brk(0)); native threads ignore it. */
+            threads[child].brk = (unsigned long)brk;
+            /* A Linux program is entered the way Linux enters one: sp points
+             * at argc/argv/envp/auxv, not at an empty stack. The tag is not
+             * set yet (it is applied after this switch, for the whole
+             * function), so ask by op, not by personality. */
+            if (op == V2_INV_LINUX_SPAWN &&
+                !linux_abi_prepare_startup(child, elf_data, elf_size,
+                                           (a1 < initrd_num_files) ? initrd_files[a1].name : "linux",
+                                           img_base))
+            {
+                /* Without a Linux startup stack the program cannot reach
+                 * main(), so report a failed spawn now instead of handing the
+                 * caller a thread that dies on its first instruction. The
+                 * pages the load installed stay with the slot and are
+                 * reclaimed on reuse (same contract as a faulted thread). */
+                threads[child].state = T_DEAD;
+                rc = V2_ERR_OVERFLOW;
+                break;
+            }
             rc = child; /* return child tid */
         }
         else
@@ -347,6 +387,22 @@ long syscall_proc_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
     default:
         rc = V2_ERR_INVALID;
         break;
+    }
+    /* LINUX_SPAWN is SPAWN plus the tag, applied only AFTER the load
+     * succeeded: a failed spawn leaves no stale personality on a reused
+     * slot (the slot's own reset clears personality, but this keeps the
+     * "tag exists only if the child loaded" invariant local).
+     *
+     * The tag is a plain field write, not a call into the translator: the
+     * personality is a property of the thread, so nothing outside this
+     * struct has to know a Linux program was ever started. That is also why
+     * several tagged threads are fine - there is no "the Linux tid". */
+    if (op == V2_INV_LINUX_SPAWN && rc >= 0)
+    {
+        threads[rc].personality = LINUX_PERSONALITY;
+        kputs("LINUX: personality on tid ");
+        kputdec((unsigned long)rc);
+        kputs("\n");
     }
     return rc;
 }

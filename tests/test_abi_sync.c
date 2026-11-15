@@ -46,6 +46,7 @@ _Static_assert(MOONLIGHT_INV_MAP == V2_INV_MAP, "map op must match");
 _Static_assert(MOONLIGHT_INV_UNMAP == V2_INV_UNMAP, "unmap op must match");
 _Static_assert(MOONLIGHT_INV_REVOKE == V2_INV_REVOKE, "revoke op must match");
 _Static_assert(MOONLIGHT_INV_PT_ALLOC == V2_INV_PT_ALLOC, "pt_alloc op must match");
+_Static_assert(MOONLIGHT_INV_PT_FREE == V2_INV_PT_FREE, "pt_free op must match");
 
 /* IPC wire bound: the lib transfers up to MOONLIGHT_SEND_WORDS leading
  * words (the message's declared length selects the actual count); longer

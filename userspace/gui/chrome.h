@@ -45,22 +45,49 @@
 #define CHROME_START_W 70
 #define CHROME_TASKBTN_W 110
 #define CHROME_TASKBTN_GAP 2
-#define CHROME_TASKBTN_MAX 4
-#define CHROME_TRAY_W 76
+
+/* Notification area: one sunken tray at the right end of the bar, holding
+ * the status widgets, a 1px groove and the time of day - the way a Windows
+ * taskbar ends. The tray is sized around the clock: "12:59 PM" is eight
+ * proportional advances in the 8x16 face (~56 px), and it must fit without
+ * dragging the separator over the widgets. The widgets are the device
+ * indicators (keyboard, mouse), which is what this server actually knows:
+ * it owns those two transports, so the icons can state a fact rather than
+ * imply one (this board has no mixer and the server has no network client
+ * to report on). */
+#define CHROME_TRAY_W 120
+#define CHROME_TRAY_PAD 7            /* inset of the first widget */
+#define CHROME_TRAY_ICON_W 16
+#define CHROME_TRAY_ICON_GAP 4
+#define CHROME_TRAY_SEP_X 49         /* groove between widgets and the time */
+#define CHROME_TRAY_CLOCK_RIGHT 8    /* clock's right edge, from the tray edge */
 
 #define CHROME_PANEL_W 200
-#define CHROME_PANEL_H 192
+#define CHROME_PANEL_H 466 /* head + 12 rows + footer (the 98 menu for this build) */
 #define CHROME_PANEL_HEAD 24
 /* Start menu rows: a grey body under a navy title band. Row i is a
  * full-width band; paint and hit-test both go through chrome_menu_row_y().
- * The last two rows are the machine-lifecycle controls: a desktop user has
- * no other way to reach power, and the shell stays the only thread allowed
- * to issue it (chrome_menu_action() is what turns a row into a request). */
-#define CHROME_MENU_N 4
-#define CHROME_MENU_ACT_COMPUTER 1u /* open My Computer (the explorer) */
-#define CHROME_MENU_ACT_TRASH 2u    /* open the Recycle Bin */
-#define CHROME_MENU_ACT_RESTART 3u  /* reboot the machine */
-#define CHROME_MENU_ACT_OFF 4u      /* power the machine off */
+ * The first two rows open a window, Run opens the modal command box and the
+ * last two are the machine-lifecycle controls: a desktop user has no other
+ * way to reach power, and the shell stays the only thread allowed to issue
+ * it (chrome_menu_action() is what turns a row into a request). */
+#define CHROME_MENU_N 12
+#define CHROME_MENU_ACT_COMPUTER 1u   /* open My Computer (the explorer) */
+#define CHROME_MENU_ACT_TRASH 2u      /* open the Recycle Bin */
+#define CHROME_MENU_ACT_RUN 3u        /* open the Run dialog (text entry) */
+#define CHROME_MENU_ACT_RESTART 4u    /* reboot the machine */
+#define CHROME_MENU_ACT_OFF 5u        /* power the machine off */
+#define CHROME_MENU_ACT_EDITOR 6u     /* open the Text Editor (Notepad) */
+#define CHROME_MENU_ACT_CALC 7u       /* open the Calculator */
+#define CHROME_MENU_ACT_MINES 8u      /* open Minesweeper */
+#define CHROME_MENU_ACT_PAINT 9u      /* open MS Paint */
+#define CHROME_MENU_ACT_SOL 10u       /* open Solitaire */
+#define CHROME_MENU_ACT_CHARMAP 11u   /* open Character Map */
+#define CHROME_MENU_ACT_BROWSER 12u   /* open the Browser (tunnel client) */
+/* Index of the first lifecycle row: the painter puts the 98 hairline just
+ * above it, so the grouping and the actions cannot drift apart. Everything
+ * above it is a program, which is also what draws an icon box in the row. */
+#define CHROME_MENU_LIFE 10
 #define CHROME_MENU_TOP (CHROME_PANEL_HEAD + 6)
 #define CHROME_MENU_ROW_H 34
 #define CHROME_MENU_GLYPH 20
@@ -126,23 +153,43 @@ static inline uint32_t chrome_menu_action(uint32_t i)
     case 0u:
         return CHROME_MENU_ACT_COMPUTER;
     case 1u:
-        return CHROME_MENU_ACT_TRASH;
+        return CHROME_MENU_ACT_BROWSER;
     case 2u:
-        return CHROME_MENU_ACT_RESTART;
+        return CHROME_MENU_ACT_EDITOR;
     case 3u:
+        return CHROME_MENU_ACT_CALC;
+    case 4u:
+        return CHROME_MENU_ACT_MINES;
+    case 5u:
+        return CHROME_MENU_ACT_PAINT;
+    case 6u:
+        return CHROME_MENU_ACT_SOL;
+    case 7u:
+        return CHROME_MENU_ACT_CHARMAP;
+    case 8u:
+        return CHROME_MENU_ACT_TRASH;
+    case 9u:
+        return CHROME_MENU_ACT_RUN;
+    case 10u:
+        return CHROME_MENU_ACT_RESTART;
+    case 11u:
         return CHROME_MENU_ACT_OFF;
     default:
         return 0u;
     }
 }
 
-/* 1 for the two menu rows that open a window (icon box + label), 0 for the
- * machine-lifecycle rows. Paint and hit-test read this, so a row cannot be
- * drawn as an app entry and behave like a power button. */
+/* 1 for the menu rows that open a window (icon box + label), 0 for the
+ * Run row and the machine-lifecycle rows. Paint and hit-test read this, so a
+ * row cannot be drawn as an app entry and behave like a power button. */
 static inline int chrome_menu_is_app(uint32_t i)
 {
     uint32_t a = chrome_menu_action(i);
-    return a == CHROME_MENU_ACT_COMPUTER || a == CHROME_MENU_ACT_TRASH;
+    return a == CHROME_MENU_ACT_COMPUTER || a == CHROME_MENU_ACT_BROWSER ||
+           a == CHROME_MENU_ACT_TRASH || a == CHROME_MENU_ACT_EDITOR ||
+           a == CHROME_MENU_ACT_CALC || a == CHROME_MENU_ACT_MINES ||
+           a == CHROME_MENU_ACT_PAINT || a == CHROME_MENU_ACT_SOL ||
+           a == CHROME_MENU_ACT_CHARMAP;
 }
 
 /* ---- frame geometry ---------------------------------------------------- */
@@ -228,10 +275,44 @@ static inline int chrome_in_start(uint32_t px, uint32_t py)
     return px >= 2u && px < 2u + (uint32_t)CHROME_START_W;
 }
 
-/* Button i of the taskbar's window strip. */
-static inline uint32_t chrome_taskbtn_x(uint32_t index)
+/* Button i of the taskbar's window strip. The strip has a FIXED left edge
+ * and a right edge at the notification area, so the buttons share what is
+ * left: `count` open windows each get `area/count`, capped at the classic
+ * 110 px so a one- or two-window bar does not grow comically wide. Four
+ * windows therefore keep the 98 geometry (110 px at x=76,188,300,412) and
+ * eight still fit before the tray, which is what lets every open window own
+ * a button instead of only the first few. */
+#define CHROME_TASKBTN_MIN_W 40
+
+static inline uint32_t chrome_taskbtn_strip_x(void)
 {
-    return 2u + (uint32_t)CHROME_START_W + 4u + index * ((uint32_t)CHROME_TASKBTN_W + (uint32_t)CHROME_TASKBTN_GAP);
+    return 2u + (uint32_t)CHROME_START_W + 4u;
+}
+
+/* Mirrors chrome_tray_x(): the tray is a function of GUI_W, defined below
+ * because its geometry lives with the notification area. */
+static inline uint32_t chrome_taskbtn_area_w(void)
+{
+    return (uint32_t)GUI_W - (uint32_t)CHROME_TRAY_W - 4u - chrome_taskbtn_strip_x();
+}
+
+static inline uint32_t chrome_taskbtn_w(uint32_t count)
+{
+    uint32_t slot, w;
+    if (count == 0u)
+        return (uint32_t)CHROME_TASKBTN_W;
+    slot = chrome_taskbtn_area_w() / count;
+    w = (slot > (uint32_t)CHROME_TASKBTN_GAP) ? slot - (uint32_t)CHROME_TASKBTN_GAP
+                                              : (uint32_t)CHROME_TASKBTN_MIN_W;
+    if (w > (uint32_t)CHROME_TASKBTN_W)
+        w = (uint32_t)CHROME_TASKBTN_W;
+    return w;
+}
+
+static inline uint32_t chrome_taskbtn_x(uint32_t index, uint32_t count)
+{
+    return chrome_taskbtn_strip_x() +
+           index * (chrome_taskbtn_w(count) + (uint32_t)CHROME_TASKBTN_GAP);
 }
 
 /* Start button contents: flag block then label, both derived from the
@@ -246,19 +327,20 @@ static inline uint32_t chrome_start_text_x(uint32_t sx)
     return sx + 24u;
 }
 
-/* Index of the task button containing px, or -1 (the caller bounds it by
- * the number of open windows). */
-static inline int chrome_taskbtn_hit(uint32_t px, uint32_t py)
+/* Index of the task button containing px, or -1. `count` is the number of
+ * open windows; the caller maps the index to a window id. */
+static inline int chrome_taskbtn_hit(uint32_t px, uint32_t py, uint32_t count)
 {
-    uint32_t i;
+    uint32_t i, w;
     if (!chrome_in_taskbar(py))
         return -1;
-    if (2u + (uint32_t)CHROME_START_W > px)
+    if (chrome_taskbtn_strip_x() > px)
         return -1;
-    for (i = 0; i < (uint32_t)CHROME_TASKBTN_MAX; i++)
+    w = chrome_taskbtn_w(count);
+    for (i = 0; i < count; i++) /* bound: WM_N */
     {
-        uint32_t bx = chrome_taskbtn_x(i);
-        if (px >= bx && px < bx + (uint32_t)CHROME_TASKBTN_W)
+        uint32_t bx = chrome_taskbtn_x(i, count);
+        if (px >= bx && px < bx + w)
             return (int)i;
     }
     return -1;
@@ -267,6 +349,22 @@ static inline int chrome_taskbtn_hit(uint32_t px, uint32_t py)
 static inline uint32_t chrome_tray_x(void)
 {
     return (uint32_t)GUI_W - (uint32_t)CHROME_TRAY_W;
+}
+
+/* Left edge of status widget i inside the tray. Paint-only geometry: no
+ * press is routed to the notification area (Windows opens the clock's
+ * calendar there; this build shows the time and nothing else). */
+static inline uint32_t chrome_tray_icon_x(uint32_t i)
+{
+    return chrome_tray_x() + (uint32_t)CHROME_TRAY_PAD +
+           i * ((uint32_t)CHROME_TRAY_ICON_W + (uint32_t)CHROME_TRAY_ICON_GAP);
+}
+
+/* Right edge of the time string: the clock is right-aligned so a change from
+ * "9:05" to "10:05" grows to the left and the tray edge never moves. */
+static inline uint32_t chrome_tray_clock_right(void)
+{
+    return chrome_tray_x() + (uint32_t)CHROME_TRAY_W - (uint32_t)CHROME_TRAY_CLOCK_RIGHT;
 }
 
 /* Start panel sits on the taskbar's left edge, flush with it: the menu and
@@ -310,6 +408,88 @@ static inline int chrome_menu_hit(uint32_t px, uint32_t py)
             return (int)i;
     }
     return -1;
+}
+
+/* ---- Run dialog (Start > Run...) --------------------------------------- *
+ * A modal, server-owned text box. While it is open the display server keeps
+ * the keyboard, so nothing typed into it can reach the TTY mid-word, and
+ * present() paints it after every window so no client can cover it. Its
+ * rectangles live here for the same reason as the menu's: the painter and
+ * the hit test must read one set of numbers. */
+#define CHROME_RUN_W 340
+#define CHROME_RUN_H 128
+#define CHROME_RUN_TEXT_MAX 38 /* typed characters, excluding the NUL */
+#define CHROME_RUN_BTN_W 66
+#define CHROME_RUN_BTN_H 22
+#define CHROME_RUN_BTN_OK 0
+#define CHROME_RUN_BTN_CANCEL 1
+#define CHROME_RUN_BTN_COUNT 2
+
+static inline uint32_t chrome_run_x(void)
+{
+    return ((uint32_t)GUI_W - (uint32_t)CHROME_RUN_W) / 2u;
+}
+
+static inline uint32_t chrome_run_y(void)
+{
+    return ((uint32_t)CHROME_WORK_H - (uint32_t)CHROME_RUN_H) / 2u;
+}
+
+/* One sunken edit field across the dialog body. */
+static inline uint32_t chrome_run_field_x(void)
+{
+    return chrome_run_x() + 12u;
+}
+
+static inline uint32_t chrome_run_field_y(void)
+{
+    return chrome_run_y() + 50u;
+}
+
+static inline uint32_t chrome_run_field_w(void)
+{
+    return (uint32_t)CHROME_RUN_W - 24u;
+}
+
+static inline uint32_t chrome_run_field_h(void)
+{
+    return 22u;
+}
+
+static inline uint32_t chrome_run_btn_y(void)
+{
+    return chrome_run_y() + (uint32_t)CHROME_RUN_H - 10u - (uint32_t)CHROME_RUN_BTN_H;
+}
+
+/* Buttons right-aligned, OK left of Cancel (98's order). */
+static inline uint32_t chrome_run_btn_x(uint32_t i)
+{
+    uint32_t right = chrome_run_x() + (uint32_t)CHROME_RUN_W - 12u;
+    return right - ((uint32_t)CHROME_RUN_BTN_COUNT - i) * (uint32_t)CHROME_RUN_BTN_W -
+           ((uint32_t)CHROME_RUN_BTN_COUNT - 1u - i) * 8u;
+}
+
+/* CHROME_RUN_BTN_OK / _CANCEL under the pointer, or -1. */
+static inline int chrome_run_btn_hit(uint32_t px, uint32_t py)
+{
+    uint32_t y = chrome_run_btn_y();
+    uint32_t i;
+    if (py < y || py >= y + (uint32_t)CHROME_RUN_BTN_H)
+        return -1;
+    for (i = 0; i < (uint32_t)CHROME_RUN_BTN_COUNT; i++) /* bound: 2 */
+    {
+        uint32_t x = chrome_run_btn_x(i);
+        if (px >= x && px < x + (uint32_t)CHROME_RUN_BTN_W)
+            return (int)i;
+    }
+    return -1;
+}
+
+/* 1 when the pointer is anywhere on the dialog. A press outside cancels. */
+static inline int chrome_run_in_dialog(uint32_t px, uint32_t py)
+{
+    return px >= chrome_run_x() && px < chrome_run_x() + (uint32_t)CHROME_RUN_W &&
+           py >= chrome_run_y() && py < chrome_run_y() + (uint32_t)CHROME_RUN_H;
 }
 
 #endif /* GUI_CHROME_H */

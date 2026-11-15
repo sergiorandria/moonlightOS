@@ -80,8 +80,8 @@ static void v2_elf_rollback(v2_caps_t *caps, unsigned long tid, const v2_elf_pag
     }
 }
 
-int v2_elf_load(const uint8_t *elf_data, size_t elf_size, v2_caps_t *caps, unsigned long cur_tid, uint64_t *out_entry,
-                uint64_t *out_brk)
+int v2_elf_load_at(const uint8_t *elf_data, size_t elf_size, v2_caps_t *caps, unsigned long cur_tid,
+                   uint64_t image_base, uint64_t *out_entry, uint64_t *out_brk)
 {
     v2_elf_plan_t plan;
     /* Non-reentrant by design: function-static scratch (32x24 B = 768 B
@@ -98,7 +98,7 @@ int v2_elf_load(const uint8_t *elf_data, size_t elf_size, v2_caps_t *caps, unsig
 
     if (!caps || !out_entry || !out_brk || !v2_cap_holder_ok(caps, cur_tid))
         return V2_ERR_INVALID;
-    rc = v2_elf_plan(elf_data, elf_size, &plan);
+    rc = v2_elf_plan_at(elf_data, elf_size, image_base, &plan);
     if (rc != V2_OK)
         return rc;
 
@@ -139,4 +139,11 @@ int v2_elf_load(const uint8_t *elf_data, size_t elf_size, v2_caps_t *caps, unsig
     *out_entry = plan.entry;
     *out_brk = plan.brk;
     return V2_OK;
+}
+
+/* In-place load: the native path, unchanged. */
+int v2_elf_load(const uint8_t *elf_data, size_t elf_size, v2_caps_t *caps, unsigned long cur_tid,
+                uint64_t *out_entry, uint64_t *out_brk)
+{
+    return v2_elf_load_at(elf_data, elf_size, caps, cur_tid, 0, out_entry, out_brk);
 }

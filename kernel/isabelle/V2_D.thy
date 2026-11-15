@@ -17,7 +17,7 @@ begin
    Zero axioms. *)
 
 definition max_frames :: nat where
-  "max_frames = 128"
+  "max_frames = 256"
 
 definition max_slots :: nat where
   "max_slots = 64"

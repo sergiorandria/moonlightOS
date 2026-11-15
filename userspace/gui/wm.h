@@ -17,12 +17,13 @@
 #include "rect.h"
 #include "surf.h"
 
-#define WM_N 4
+#define WM_N 9 /* ids 0..8: Calculator, Editor, My Computer, Recycle Bin, Minesweeper,
+                * Paint, Solitaire, Character Map, Browser */
 #define WM_TITLE_H CHROME_H
 #define WM_TITLE_MAX 16 /* bytes, NUL-terminated */
 #define WM_MIN_W (2u * CHROME_BORDER + 8u)               /* border + one title cell */
 #define WM_MIN_H ((uint32_t)CHROME_H + (uint32_t)CHROME_BORDER + 16u) /* one client row */
-#define WM_MAX_W (SURF_MAX_W + 2u * CHROME_BORDER)       /* the surface is the cap */
+#define WM_MAX_W (SURF_MAX_W + 2u * CHROME_BORDER) /* the surface is the cap */
 #define WM_MAX_H (SURF_MAX_H + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER)
 
 _Static_assert(WM_N <= SURF_N, "window count must fit the surface arena");

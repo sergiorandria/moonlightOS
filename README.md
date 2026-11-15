@@ -49,11 +49,22 @@ tools/run_qemu.sh --gdb  # GDB on :1234
   entry point (host unit tests, production gates, Isabelle, kernel build,
   QEMU smoke).
 - `docs/` - `V2_DESIGN.md` (the live design + staged roadmap),
-  `ARCHITECTURE.md`, `BUILD.md`, `PRODUCTION_READINESS.md`. The v1-era docs
-  (`CAPABILITIES.md`, `LINUX.md`, `PRODUCTION.md`, `REPRODUCIBLE.md`,
-  `SECURITY.md`, `SYSCALLS.md`, `THREAT_MODEL.md`, `USAGE.md`) describe the
-  removed v1 M-mode kernel and are kept as historical reference; their
-  `kernel/src`/`kernel/include` paths no longer exist.
+  `ARCHITECTURE.md`, `BUILD.md`, `DEVICE_ABSTRACTION.md`,
+  `PRODUCTION_READINESS.md`, `QUBES_ISOLATION_PLAN.md`, `TCP_DESIGN.md`.
+  Everything else (the v1-era `CAPABILITIES.md`/`LINUX.md`/`USAGE.md`/
+  `SECURITY.md` set, the sprint status reports, and the dated
+  `docs/superpowers/specs/` notes) was removed with the v1 kernel it
+  described.
+
+## Memory budget
+
+The shipped system runs in **32 MB of guest RAM**, which is the supported
+floor (`tools/run_qemu.sh`, override with `MEM=64M` if needed). The physical
+map is fixed: kernel image at `0x80000000`, per-thread stacks at
+`0x81000000` (2 MB region), the 128×4 KiB frame pool at `0x81600000`, and the
+4 MB compositor arena at `0x81800000` — the highest mapped byte is
+`0x81C00000`, leaving 4 MB of the 32 MB spare. The LFB is device VRAM
+(`0x40000000`), not guest RAM.
 
 ## What boots
 
@@ -74,6 +85,27 @@ Transcript markers the smoke asserts include `satp Sv39 on`,
 `Services: mem+console+tty+vault+cryptblk+gui up`, `GUI: desktop ready`,
 `GUI: composed ok`, `CRYPT: rw ok`, `SHELL: moonsh prompt up`, and
 `POWER: shutdown requested`.
+
+## Packages
+
+`moonsh` has a package manager (`pkg`) over the VFS. A package is one text
+file in `/repo` (`<name>.pkg`) with a header (`NAME`/`VERSION`/`DESC`) and one
+or more `FILE <path>` body sections; installing writes those files (payload
+paths are confined to `/pkg/`, and a manifest that tries to escape is
+rejected before anything is written) and records them in `/pkg/db`.
+
+```
+pkg avail              # packages in /repo
+pkg info hello         # name, version, description, files, size
+pkg install hello      # copy the payload into /pkg/...
+hello                  # installed commands run (a script in /pkg/bin)
+pkg list | pkg files   # installed packages and their files
+pkg remove hello
+```
+
+An installed command is a shell script, so running it sources it — no process
+is created. SPAWN takes an initrd index only (`kernel/syscall_proc.c`), so
+native ELF packages need a path-based loader before `pkg` can ship binaries.
 
 ## Verification (one door)
 

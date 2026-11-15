@@ -158,6 +158,26 @@ int main(void) {
     CHECK(EX_CLIENT_H + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER <= CHROME_WORK_H);
     CHECK(TR_CLIENT_H + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER <= CHROME_WORK_H);
 
+    /* Keyboard navigation: clamp at both ends (no wrap), Up/Down with no
+     * selection selects the first row, Home/End jump, and an empty list has
+     * nothing to navigate. This is what the focused window runs per key. */
+    CHECK(ex_nav_step(-1, 3u, EX_NAV_DOWN) == 0);
+    CHECK(ex_nav_step(-1, 3u, EX_NAV_UP) == 0);
+    CHECK(ex_nav_step(-1, 3u, EX_NAV_END) == 2);
+    CHECK(ex_nav_step(-1, 3u, EX_NAV_HOME) == 0);
+    CHECK(ex_nav_step(0, 3u, EX_NAV_UP) == 0);      /* top stays put */
+    CHECK(ex_nav_step(1, 3u, EX_NAV_UP) == 0);
+    CHECK(ex_nav_step(1, 3u, EX_NAV_DOWN) == 2);
+    CHECK(ex_nav_step(2, 3u, EX_NAV_DOWN) == 2);    /* bottom stays put */
+    CHECK(ex_nav_step(2, 3u, EX_NAV_HOME) == 0);
+    CHECK(ex_nav_step(0, 3u, EX_NAV_END) == 2);
+    CHECK(ex_nav_step(0, 0u, EX_NAV_DOWN) == -1);   /* empty list */
+    CHECK(ex_nav_step(5, 3u, EX_NAV_DOWN) == 0);    /* stale selection: as if none */
+    CHECK(ex_nav_step(5, 3u, EX_NAV_UP) == 0);
+    CHECK(ex_nav_step(5, 3u, 99u) == -1);            /* stale + unknown stays unselected */
+    CHECK(ex_nav_step(1, 3u, 99u) == 1);            /* unknown action: unchanged */
+    CHECK(ex_nav_step(-1, 3u, 99u) == -1);
+
     printf("PASS: test_explorer\n");
     return 0;
 }

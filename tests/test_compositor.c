@@ -66,9 +66,9 @@ int main(void)
     CHECK(wm_create(3, 0, 560, 40, 48) == -1, "taskbar band rejected");
     CHECK(wm_create(3, 0, 20, 0, 48) == -1, "zero width rejected");
     CHECK(wm_create(3, 790, 20, 40, 48) == -1, "off-frame rejected");
-    CHECK(wm_create(4, 0, 20, 40, 48) == -1, "id out of range");
+    CHECK(wm_create(WM_N, 0, 20, 40, 48) == -1, "id out of range");
     CHECK(wm_destroy(3) == -1, "destroy unused");
-    CHECK(wm_destroy(9) == -1, "destroy bad id");
+    CHECK(wm_destroy(WM_N + 2) == -1, "destroy bad id");
 
     /* wm_get copies the stored outer rect. */
     reset();
@@ -145,6 +145,32 @@ int main(void)
     CHECK(wm_active() == 1, "restored window is active");
     CHECK(wm_minimize(9) == -1, "minimize bad id");
     CHECK(wm_restore(9) == -1, "restore bad id");
+
+    /* Focus: the keyboard owner, separate from z-order. A new window takes
+     * it, a click can move it to a window that is NOT on top, an invalid id
+     * is refused, and a window that goes away or is minimized hands focus to
+     * the next topmost window (never to a dead slot). */
+    reset();
+    CHECK(wm_create(0, 0, 20, 40, 48) == 0, "focus create 0");
+    CHECK(wm_focused() == 0, "new window takes focus");
+    CHECK(wm_create(1, 10, 30, 40, 48) == 0, "focus create 1");
+    CHECK(wm_focused() == 1 && wm_active() == 1, "second window focuses");
+    CHECK(wm_set_focus(0) == 0, "focus a lower window");
+    CHECK(wm_focused() == 0, "focus moved off the top window");
+    CHECK(wm_active() == 1, "z-order did NOT change with focus");
+    CHECK(wm_set_focus(2) == -1, "focus an unused slot is refused");
+    CHECK(wm_set_focus(9) == -1 && wm_focused() == 0, "focus out of range keeps the old owner");
+    CHECK(wm_minimize(0) == 0, "minimize the focused window");
+    CHECK(wm_focused() == 1, "focus falls to the next window");
+    CHECK(wm_destroy(1) == 0, "destroy the focused window");
+    CHECK(wm_focused() == -1, "no windows left: the desktop owns the keyboard");
+    CHECK(wm_set_focus(-1) == 0 && wm_focused() == -1, "clearing focus is idempotent");
+    /* A minimized window cannot be focused without being restored: the
+     * caption band and the key path must never point at something invisible. */
+    CHECK(wm_create(2, 0, 20, 40, 48) == 0, "focus create 2");
+    CHECK(wm_minimize(2) == 0 && wm_focused() == -1, "minimized window holds no focus");
+    CHECK(wm_set_focus(2) == 0 && wm_focused() == 2 && wm_minimized(2) == 0,
+          "focusing restores");
 
     if (failures == 0)
         printf("PASS: compositor\n");

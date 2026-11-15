@@ -1,0 +1,300 @@
+# Windows 98 SE as the GUI reference model
+
+This document records what the shipped Windows 98 Second Edition image
+actually contains, measured with REA, and how MoonlightOS maps that
+architecture onto its own display server. It is a design reference, not a
+compatibility claim: nothing here says MoonlightOS runs Win32 binaries.
+
+The source artifact is `/home/sergio/Downloads/Windows 98 Second Edition.iso`
+(ISO 9660, `WIN98 SE`, 1999-04-23). The ISO's `win98/*.CAB` volumes were
+unpacked with `7z` (6,427 files, 328,591,864 bytes), and the PE images below
+were opened with REA (exports, imports and the class-name string tables).
+
+## 1. The layered stack the image ships
+
+The 32-bit DLLs are **not** the window manager. They are the Win32 API
+surface over the 16-bit `USER`/`GDI` resident modules, which is why their
+import tables are dominated by 16→32 thunk helpers:
+
+| Module | Format | Role observed |
+|---|---|---|
+| `krnl386.exe` | NE (16-bit) | KERNEL resident: memory, modules, DOS/BIOS glue |
+| `user.exe` | NE (16-bit) | USER resident: window manager, classes, message queue, input, menus, clipboard |
+| `gdi.exe` | NE (16-bit) | GDI resident: DCs, GDI objects, rasteriser, bitmaps |
+| `user32.dll` | PE32 | Win32 USER API over `user.exe` |
+| `gdi32.dll` | PE32 | Win32 GDI API over `gdi.exe` |
+| `comctl32.dll` | PE32 | Common controls, built **on** USER/GDI |
+| `comdlg32.dll` | PE32 | Common dialogs, built on USER/COMCTL/SHELL |
+| `shell32.dll` | PE32 | Shell namespace + shell windows |
+| `explorer.exe` | PE32 GUI | The shell process: a pure USER32 client |
+| `shlwapi.dll` | PE32 | Path/string/registry/stream utility library |
+| `shdocvw.dll` | PE32 | Shell view / browser control, favorites, URLs |
+
+REA rejects `user.exe`, `gdi.exe` and `krnl386.exe` with
+`unsupported NE executable in MZ image`, so the 16-bit internals are not
+disassembled here. The PE layer is enough to establish the architecture: it
+shows what the Win32 surface is made of and which module owns which job.
+
+| File | SHA-256 |
+|---|---|
+| `user.exe` | `fe4bedde380982f81e12d73de6a87d65fb21e9dba76f714c74bbd4d4e8bfad53` |
+| `gdi.exe` | `cc6c5c227108e7ace5ce72b42f810f718ce8c2413acda9edfe5a6c946678a16f` |
+| `krnl386.exe` | `fd48ebe1cc8c6558ab26c1c0e7b5492aa8f3a0dc54a2da801ec82ef093a662e7` |
+| `user32.dll` | `cf868d4cb683e68e8797ec53b2d9a5c7047d022301f9e71631b0d69e71c314a7` |
+| `gdi32.dll` | `8d19211138ad53f473bd276832af1d75289f074a2428f5f814c2ae53fe0bbe21` |
+| `comctl32.dll` | `2b2f3147fd6c95d939b01b50390732a359866322c4feaaeeccaa8c70c12f8aae` |
+| `comdlg32.dll` | `aa6bdfbd7d86814001f318be0d7d952fd4df4575c319a09b7d6c9a7c6d7a7c83` |
+| `shell32.dll` | `533c5809a9b6bdb236cce17a14c03ff251c4ca4d00790ea8e8034ee5d14d7f61` |
+| `explorer.exe` | `3884c936c6973cf97c00d4f09d69ef4af98278a545ce061e42d5d417d0f632d5` |
+| `shlwapi.dll` | `731b1ffdcb821a87e8ef1aa92fc956a0c385eaa6b8f4ad20c89db8b923f1aeae` |
+| `shdocvw.dll` | `128c0df32fb5e688597ed7233cd9f883cebaf766ea643a7e01c15b393df3a687` |
+
+## 2. Measured evidence
+
+### 2.1 `user32.dll` — the Win32 USER surface (648 exports)
+
+The export names are the canonical USER object model:
+
+- **Window classes and creation** — `CreateWindowExA/W`, `RegisterClass`
+  (through `GetClassInfo`/`GetClassName` in clients), `DefWindowProcA/W`,
+  `CallWindowProcA/W`, `AdjustWindowRectEx`.
+- **Message loop** — `GetMessageA/W`, `PeekMessageA/W`, `DispatchMessageA/W`,
+  `PostMessageA/W`, `SendMessageA/W` (+ `SendMessageTimeout`,
+  `SendMessageCallback`, `PostThreadMessage`, `WaitMessage`,
+  `ReplyMessage`, `InSendMessage`).
+- **Painting / non-client** — `BeginPaint`, `EndPaint`, `GetDCEx`,
+  `GetWindowDC`, `InvalidateRect`, `ValidateRect`, `UpdateWindow`,
+  `SetWindowPos`, `GetClientRect`, `GetWindowRect`, `MapWindowPoints`,
+  `ScreenToClient`, `ClientToScreen`.
+- **Child windows** — `GetParent`, `SetParent`, `GetWindow`, `GetTopWindow`,
+  `ChildWindowFromPoint`, `SetWindowLongA/W` (`GWLP_WNDPROC`,
+  `GWLP_USERDATA`, `GWLP_ID`), `EnableWindow`, `IsWindowEnabled`.
+- **Dialogs** — `DialogBoxParamA/W`, `DialogBoxIndirectParam`,
+  `CreateDialogParam`, `EndDialog`, `GetDlgItem`, `SetDlgItemText`,
+  `CheckDlgButton`, `CheckRadioButton`, `IsDlgButtonChecked`,
+  `GetNextDlgTabItem`, `MapDialogRect`.
+- **Menus** — `CreateMenu`, `CreatePopupMenu`, `AppendMenuA/W`,
+  `TrackPopupMenu`, `SetMenu`, `GetSystemMenu`, `EnableMenuItem`,
+  `CheckMenuItem`, `SetMenuDefaultItem`.
+- **Input** — `GetMessagePos`, `GetCursorPos`, `SetCapture`,
+  `ReleaseCapture`, `GetCapture`, `SetFocus`, `GetFocus`, `SetTimer`,
+  `KillTimer`, `RegisterHotKey`, `GetKeyState`, `GetAsyncKeyState`.
+- **Clipboard** — `OpenClipboard`, `CloseClipboard`, `EmptyClipboard`,
+  `GetClipboardData`, `SetClipboardData`, `EnumClipboardFormats`,
+  `CountClipboardFormats`, `ChangeClipboardChain`, `SetClipboardViewer`.
+- **Desktop objects** — `CreateWindowStation`, `CreateDesktop`,
+  `SwitchDesktop`, `CloseDesktop`, `GetThreadDesktop`.
+- **MDI, hooks, carets, accelerators, DDE** — `CreateMDIWindow`,
+  `SetWindowsHookEx`, `CallNextHookEx`, `CreateCaret`, `ShowCaret`,
+  `CreateAcceleratorTable`, `TranslateAccelerator`, the `Dde*` family.
+
+Its imports are the proof of the thunk layer: 93 `KERNEL32` thunk helpers
+(`FT_Thunk`, `FT_Exit*`, `SMapLS*`, `MapSL`, `MapHInstLS_PN`), 5
+`GDI32` metafile/charset calls, and 4 `ADVAPI32` registry calls. There is
+no `GDI32` drawing import and no `KERNEL32!CreateWindow*`: `user32.dll`
+forwards the window manager to 16-bit `USER`.
+
+### 2.2 `gdi32.dll` — the Win32 GDI surface (339 exports)
+
+The same thunk shape (109 `KERNEL32` thunk imports, 5 registry calls) over
+a complete graphics object model:
+
+- **DC lifecycle** — `CreateDCA/W`, `CreateCompatibleDC`, `DeleteDC`,
+  `SaveDC`, `RestoreDC`, `GetDC`/`ReleaseDC` are USER's; GDI owns the
+  drawing context contents.
+- **Objects** — `CreatePen`, `CreateSolidBrush`, `CreateFontIndirect`,
+  `CreatePalette`, `CreateBitmap`, `CreateDIBSection`, `SelectObject`,
+  `DeleteObject`, `GetObject`.
+- **Raster** — `BitBlt`, `StretchBlt`, `PatBlt`, `SetPixelV`, `GetPixel`,
+  `StretchDIBits`, `SetDIBitsToDevice`.
+- **Regions and clipping** — `CreateRectRgn`, `CreateEllipticRgn`,
+  `CombineRgn`, `SelectClipRgn`, `ExtSelectClipRgn`, `IntersectClipRect`,
+  `ExcludeClipRect`, `GetClipBox`, `PtInRegion`.
+- **Paths and shapes** — `BeginPath`, `EndPath`, `FillPath`, `StrokePath`,
+  `Polygon`, `Polyline`, `Ellipse`, `RoundRect`, `Arc`, `Chord`, `Pie`.
+- **Text** — `TextOutA/W`, `ExtTextOutA/W`, `DrawTextA/W` (USER),
+  `GetTextExtentPoint32`, `GetTextMetrics`, `EnumFontFamiliesEx`.
+- **Coordinate spaces** — `SetMapMode`, `SetWindowExtEx`,
+  `SetViewportExtEx`, `SetWindowOrgEx`, `LPtoDP`, `DPtoLP`,
+  `SetWorldTransform` (through the NT-style extensions).
+- **Metafiles** — `CreateMetaFile`, `PlayMetaFile`, `CreateEnhMetaFile`.
+
+### 2.3 `comctl32.dll` — controls are USER window classes (179 exports)
+
+This is the most important architectural lesson. `comctl32.dll` exports
+**entry points and helpers, not control procedures**: `InitCommonControlsEx`,
+`CreateToolbarEx`, `CreateStatusWindowA/W`, `CreateUpDownControl`,
+`CreatePropertySheetPage`, `PropertySheetA/W`, `ImageList_*`, `FlatSB_*`,
+`MakeDragList`, `_TrackMouseEvent`, `DrawStatusTextA`, `MenuHelp`.
+
+Its import table shows what it does with them:
+
+- `USER32.dll` (170 imports) including `RegisterClassA`,
+  `CreateWindowExA`, `DefWindowProcA`, `SetWindowLongA`, `SendMessageA`,
+  `BeginPaint`, `EndPaint`, `GetDC`, `InvalidateRect`, `SetWindowPos`.
+- `GDI32.dll` (83 imports): `CreateDIBSection`, `StretchDIBits`,
+  `SelectPalette`, `CreateSolidBrush`, regions and text metrics.
+- `KERNEL32.dll` (95 imports): critical sections, threads, resources.
+
+So a list view is the registered class `SysListView32`, a tree view is
+`SysTreeView32`, a status bar is `msctls_statusbar32`, and a tab control
+is `SysTabControl32`; `InitCommonControlsEx` registers the classes and the
+client creates them with `CreateWindowEx`. The shell's own binaries carry
+those class names: `shell32.dll` contains `SysListView32`, `SysAnimate32`,
+`CabinetWClass`, `Progman`, `Shell_TrayWnd`; `explorer.exe` contains
+`SysTabControl32`, `CabinetWClass`, `ExploreWClass`, `Shell_TrayWnd`.
+
+Consequences for a clone: the control library must sit **above** the
+window manager, share its window/child hierarchy, receive its messages,
+and paint through GDI. A widget toolkit with its own event loop or its own
+tree would be an architectural regression.
+
+### 2.4 `comdlg32.dll` — dialogs are compositions, not new subsystems (24 exports)
+
+`ChooseColor`, `ChooseFont`, `FindText`, `ReplaceText`, `GetOpenFileName`,
+`GetSaveFileName`, `PrintDlg`, `PageSetupDlg`, `CommDlgExtendedError`.
+These are ordinary dialogs built from existing pieces: the imports are
+USER32 (104; `DialogBoxIndirectParamA`, `CreateDialogIndirectParamA`,
+`GetDlgItem`, `SetWindowLongA`, `BeginPaint`), COMCTL32 (9; toolbar and
+image-list), SHELL32 (35; `SHGetFileInfoA`, `SHGetSpecialFolderPathA`,
+`SHGetPathFromIDListA`, `SHAddToRecentDocs`) and SHLWAPI (12; path
+manipulation). The file dialog is shell policy, not a kernel feature.
+
+### 2.5 `shell32.dll` — a COM namespace plus shell windows (365 exports)
+
+Most exports are ordinals; the named ones include
+`CommandLineToArgvW`, `Control_RunDLL`, `SHExitWindowsEx`,
+`DllGetClassObject`, `DllGetVersion`. `DllGetClassObject` is the visible
+sign of the COM-based shell namespace (desktop folder, shell folders,
+extensions), and the import table shows USER32 window classes,
+GDI32 drawing, SHLWAPI helpers and COMCTL32 views. The string table adds
+the window classes the shell registers (`Progman`, `Shell_TrayWnd`,
+`CabinetWClass`, `FakeDesktopWClass`) and the registry paths behind
+desktop/taskbar policy.
+
+### 2.6 `explorer.exe` — the shell is a client process (0 exports)
+
+`explorer.exe` exports nothing and imports USER32 145 times
+(`CreateWindowExA`, `DefWindowProcA`, `SetWindowLongA`, `PostMessageA`,
+`GetMessage*`, `GetSystemMetrics`, `SetTimer`, `GetMenuState`,
+`EnableMenuItem`), KERNEL32 63, GDI32 14, COMCTL32 26, SHLWAPI 17 and
+ADVAPI32 9 (`RegEnumValueA`, `RegQueryInfoKeyA`, `GetUserNameA`).
+
+This settles the layering: the desktop, taskbar and Start menu are not
+kernel or USER internals. They are one more USER32 client that registers
+its window classes and draws with GDI, exactly like any application.
+Taskbar state is registry-backed policy.
+
+### 2.7 `shlwapi.dll` and `shdocvw.dll` — utility and view layers
+
+`shlwapi.dll` has 710 exports, almost all path/string/registry/stream
+policy: `PathCombine`, `PathCanonicalize`, `PathFindFileName`,
+`PathMatchSpec`, `PathRelativePathTo`, `StrCmpNIA`, `StrTrimA`,
+`SHGetValueA`, `SHCreateStreamOnFileA`, `AssocQueryStringA`,
+`ColorHLSToRGB`. It imports KERNEL32 185, USER32 202, GDI32 46, ADVAPI32
+33: a library, not a service.
+
+`shdocvw.dll` (117 exports) is the shell view/browser: `DllGetClassObject`,
+`DllRegisterWindowClasses`, favorites (`AddUrlToFavorites`,
+`DoOrganizeFavDlg`), URL handling (`URLQualify`, `OpenURL`), and the
+`IWebBrowser`-style embedding surface. Its imports are dominated by
+SHLWAPI (344), USER32 (112) and COMCTL32 (46) with SHELL32 (52).
+
+## 3. The architecture distilled
+
+1. **One window manager, many clients.** USER owns the class registry,
+   the message queue, the window tree (parent/child), input capture,
+   focus, non-client hit-testing, menus and dialogs. Every visible thing
+   above the desktop, including the shell and the taskbar, is a client.
+2. **Controls are child windows.** `comctl32` proves it: it registers
+   classes and creates windows through USER, paints through GDI, and the
+   parent receives `WM_COMMAND` by control id.
+3. **Dialogs are compositions.** A common dialog is a dialog template, a
+   few child controls, shell data sources and path helpers.
+4. **The shell is policy, not mechanism.** `explorer.exe` is a USER32
+   client; its state (which folder, which taskbar buttons) lives in the
+   registry, not in the window manager.
+5. **GDI is a drawing model, not a framebuffer API.** DCs, selected
+   objects, regions and clip boxes are how a window paints only its
+   damage; there is no per-window offscreen surface in the contract.
+6. **Non-client geometry is the manager's.** `AdjustWindowRectEx`,
+   `BeginPaint`'s clip box, `WM_NCCALCSIZE`/`WM_NCHITTEST` keep caption,
+   border and client consistent in one place.
+
+## 4. Mapping onto MoonlightOS today
+
+MoonlightOS is a microkernel with a userspace display server (`gui.elf`,
+tid 10) that owns the LFB, the compositor arena and all chrome. The
+Windows 98 stack maps like this:
+
+| Win98 concept | MoonlightOS equivalent | Status |
+|---|---|---|
+| USER window manager | `userspace/gui/compositor.c` + `wm.h` (id-keyed windows, z-order, focus, minimize, drag, occlusion) | built, single-process |
+| Window class registry | none for clients: window ids are fixed slots (`WM_N` 8) and each maps to a server-side app module | **absent** as a public class API |
+| Message queue / `WndProc` | none: the event loop calls per-app handlers directly (`desktop_window_key`, `gui_mouse_press`) | **absent** |
+| Child controls / `WM_COMMAND` | `userspace/gui/ctrl.h` (`ctrl_list_t`: type, id, rect, state, Tab order, hit test, activation) used by Calculator | **built** (model + one consumer) |
+| Non-client frame | `chrome.h` (24 px caption, 3 px border, Close/Minimize buttons, title), painted by `gui_hw.c` | built; no resize/maximize |
+| Menus | `chrome.h` Start menu model (11 rows, hover, keyboard); no per-window menu bar | partial |
+| Dialogs | modal Run dialog (server-owned text field + OK/Cancel); no common dialog library | partial |
+| Common controls | `surf_button`, `surf_bevel`, `surf_text_grid` are painting primitives, not control objects | partial (now with `ctrl.h`) |
+| `explorer.exe` shell + taskbar | in-server desktop/Explorer/Recycle Bin/taskbar/Start menu; one button per open window | built, in-process |
+| Shell namespace (COM) | fixed `ex_nodes[12]` model with delete/restore LIFO | simplified |
+| Clipboard | none (Character Map types glyphs into the console as its "Copy") | **absent** |
+| Drag and drop | none | **absent** |
+| GDI DC + objects + regions | `surf.h` surfaces + `surf_fill_rect`/`surf_line`/`surf_ellipse` + `rect.h` clip checks | simplified |
+| Offscreen window surfaces | per-slot arena surfaces (400×300, one 240×200) | built; fixed size |
+| Direct-to-screen painting with a clip box | none: windows paint into their own surface and the compositor copies | **absent** |
+| Window stations / desktops | one qube 0 desktop per display server | absent |
+| Hooks / accelerators / MDI | none; Alt+Tab and Alt+F4 are hard-coded in `gui_hw.c` | partial |
+
+## 5. What this reference changed in the code
+
+Two increments were driven by the Win98 evidence rather than by taste:
+
+1. **Child controls (`gui/ctrl.h`).** The calculator's 23 key buttons are now
+   control records with class, id, rectangle, state and Tab order. Painting
+   walks the list, hit-testing asks the list, and Tab/Shift+Tab/Space follow
+   the dialog keyboard model. This is the `comctl32`-above-USER shape at the
+   scale of this desktop: the control layer owns geometry and state, the
+   server owns pixels. Pinned by `tests/test_ctrl.c`.
+2. **One taskbar button per open window.** The button strip now divides the
+   fixed space between the Start button and the notification area by the
+   number of open windows (capped at the classic 110 px), so all eight
+   windows are reachable instead of only the first four. Geometry lives in
+   `chrome.h` and is pinned by `tests/test_gui.c`.
+
+## 6. What is deliberately not copied
+
+- **The 16-bit/32-bit thunk split.** It was a migration artifact, not a
+  design goal. MoonlightOS keeps one 64-bit userspace.
+- **Per-window offscreen surfaces are a MoonlightOS choice.** Win98 paints
+  through a DC into the screen with a clip box; this server keeps a fixed
+  arena because it makes occlusion and damage exact and lets the desktop
+  retain pixels under windows. The cost is the fixed 400×300 cap and no
+  resize. Removing the cap requires a DC/region model plus `WM_SIZE`-aware
+  layouts in every app, which is the next architectural step, not a flag.
+- **Registry-backed shell policy.** MoonlightOS has no registry; the shell
+  model is compiled in (`chrome.h`, `explorer.h`). That is honest for the
+  current feature set but is the reason per-user folders/settings do not
+  exist.
+- **COM.** The shell namespace is a small fixed table, not `IShellFolder`.
+  A real namespace needs a VFS-backed enumerator and a stable object model.
+
+## 7. Next steps this reference argues for
+
+1. **A window-class registry for server-hosted windows** (open/paint/key/
+   click ops keyed by id) so adding a window is data, not another branch in
+   `gui_mouse_press`.
+2. **Message-shaped app callbacks** (`WM_PAINT`, `WM_SIZE`, `WM_KEYDOWN`,
+   `WM_COMMAND`) over the existing handlers, so controls can notify parents
+   by id the way `WM_COMMAND` does.
+3. **Dynamic layout** (`WM_SIZE` in every app) before any resize/maximize
+   feature; without it a larger client area has nothing to show.
+4. **A clipboard service** in the display server (text first, then a
+   format list) so Character Map, Editor and Paint share data instead of
+   typing into the console.
+5. **Common dialogs** (message box, file open/save) as compositions of
+   `ctrl.h`, the shell model and the VFS.
+
+Each of these is a separate, testable increment; none of them requires
+changing the microkernel's display invariant (one LFB writer, tid 10).

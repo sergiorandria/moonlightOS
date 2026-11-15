@@ -80,7 +80,7 @@ int main(void)
     run_check("help", "busybox");
     run_check("help echo", "echo [-n]");
     run_check("help calc", "integer arithmetic");
-    run_check("busybox", "moonsh builtins:");
+    run_check("busybox", "BusyBox multi-call applets in /bin");
     run_exact("echo hello world", "hello world\n");
     run_exact("echo -n hello", "hello");
     run_exact("echo -e hello\\tworld\\n", "hello\tworld\n\n");
@@ -89,8 +89,10 @@ int main(void)
     run_check("yield", "yielded OK");
     run_exact("true", "");
     run_exact("false", "");
-    run_check("which echo", "shell builtin");
-    run_check("which sort", "shell builtin");
+    /* Linux-style: every utility is also a file, so `which` reports the
+     * /bin path instead of a private "shell builtin" tag. */
+    run_check("which echo", "/bin/echo");
+    run_check("which sort", "/bin/sort");
     run_check("which nosuchcmd", "not found");
     run_check("help printf", "formatted print");
     run_check("help sort", "sort lines");
@@ -429,7 +431,113 @@ int main(void)
         printf("PASS: all %d builtins documented\n", n);
     }
 
-    /* 15. VFS node budget discipline (VFS_MAX_NODES=32): the suite must
+    /* 15. /bin is a real directory of executables (shell_binfs.h).
+     *
+     * Linux philosophy: a utility is a file you can list, stat and name,
+     * not a private keyword. Every builtin therefore has a /bin entry, the
+     * entries share one multi-call image inode, and a /bin path resolves to
+     * the same applet as the bare name. A builtin added without a /bin file
+     * would be invisible here, which is the point of deriving the catalog
+     * from shell_builtins[] rather than from a second hand-written list. */
+    {
+        shell_bin_sync();
+        int missing = 0, rows = 0, notfile = 0;
+        for (int i = 0; shell_builtins[i].name; i++)
+        {
+            rows++;
+            if (!vfs_bin_name_ok(shell_builtins[i].name))
+            {
+                /* `.` is the POSIX shorthand, not a file name; Linux has no
+                 * /bin/. either, so only that spelling may be absent. */
+                if (strcmp(shell_builtins[i].name, ".") != 0)
+                {
+                    printf("FAIL: builtin '%s' is not a legal file name\n", shell_builtins[i].name);
+                    missing++;
+                }
+                notfile++;
+                continue;
+            }
+            if (vfs_bin_lookup(shell_builtins[i].name) < 0)
+            {
+                printf("FAIL: builtin '%s' has no /bin entry\n", shell_builtins[i].name);
+                missing++;
+            }
+        }
+        if (missing)
+            assert(0);
+        if (notfile != 1)
+        {
+            printf("FAIL: expected exactly one non-file builtin (.); got %d\n", notfile);
+            assert(0);
+        }
+        if (vfs_bin_count() < 40)
+        {
+            printf("FAIL: /bin catalog too small (%d)\n", vfs_bin_count());
+            assert(0);
+        }
+        /* Every entry is a hard link to the one image inode. */
+        for (int i = 0; i < vfs_bin_count(); i++)
+            if (vfs_bin[i].inode != VFS_BIN_INODE)
+            {
+                printf("FAIL: '%s' does not share the multi-call inode\n", vfs_bin_name(i));
+                assert(0);
+            }
+        printf("PASS: %d builtins all have /bin entries (%d files)\n", rows, vfs_bin_count());
+    }
+
+    /* 16. /bin path resolution: one spelling per utility, no surprises. */
+    {
+        assert(vfs_bin_path("/bin/ls") && strcmp(vfs_bin_path("/bin/ls"), "ls") == 0);
+        assert(vfs_bin_path("/bin") == NULL);
+        assert(vfs_bin_path("/bin/") == NULL);
+        assert(vfs_bin_path("/bin/a/b") == NULL);
+        assert(vfs_bin_path("/tmp/ls") == NULL);
+        assert(vfs_bin_path("/bin/nosuchapplet") != NULL); /* spelled right, unknown */
+        assert(vfs_bin_lookup("/bin/nosuchapplet") < 0);
+        /* Registration is idempotent: the table aliases commands (hex/hd/
+         * hexdump/xxd share one impl) and a re-sync must not duplicate. */
+        int slot = vfs_bin_lookup("echo");
+        assert(slot >= 0);
+        assert(vfs_bin_register("echo") == slot);
+        int n = vfs_bin_count();
+        assert(vfs_bin_register("echo") == slot && vfs_bin_count() == n);
+        /* Illegal names never enter /bin. */
+        assert(vfs_bin_register("a/b") < 0);
+        assert(vfs_bin_register(".") < 0);
+        assert(vfs_bin_register("") < 0);
+        printf("PASS: /bin path resolution + registration rules\n");
+    }
+
+    /* 17. /bin is browsable and the entries look executable. */
+    {
+        run_check("ls /bin", "ls");
+        run_check("ls /bin", "hexdump"); /* alias row, own /bin file */
+        run_check("ls -l /bin", "-rwxr-xr-x");
+        run_check("ls -l /bin/ls", "-rwxr-xr-x");
+        run_check("ls -l /bin/ls", "ls\n");
+        run_check("stat /bin/ls", "rv64 ELF");
+        run_check("stat /bin/ls", "0755");
+        if (strstr(test_out, "No such file"))
+        {
+            printf("FAIL: ls/stat rejected a /bin operand: %s\n", test_out);
+            assert(0);
+        }
+        /* A name that is not in the catalog still fails like Linux. */
+        run_check("ls /bin/nosuchapplet", "No such file or directory");
+        printf("PASS: /bin listings and metadata\n");
+    }
+
+    /* 18. A /bin path runs the same applet as the bare name. */
+    {
+        run_exact("/bin/echo hi", "hi\n");
+        run_exact("./../bin/echo hi", "hi\n"); /* canonicalized, not textual */
+        run_exact("busybox echo hi", "hi\n");
+        run_check("/bin/which echo", "/bin/echo");
+        run_check("/bin/nosuchapplet", "unknown command");
+        printf("PASS: /bin paths dispatch their applet\n");
+    }
+
+    /* 19. VFS node budget discipline (VFS_MAX_NODES=32): the suite must
      * clean up its scratch dirs (rm -r /sortt etc.) so later tests keep
      * headroom. Baseline image + legitimate leftovers sit near ~23. */
     {

@@ -21,9 +21,16 @@ CFLAGS_K = --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64 \
 # -fwrapv: Signed integer overflow wraps (predictable behavior)
 # -fno-strict-aliasing: Disable type-based alias analysis (safety-critical)
 # -fno-strict-overflow: Don't optimize on signed overflow assumptions
+# Microbenchmark switch (tools/bench_kernel.sh): `make BENCH=1` compiles the
+# cycle-counted probes in kbench.c and prints BENCH: lines at boot. Default
+# off, so the normal image has an empty kbench() and prints nothing.
+ifneq ($(BENCH),)
+CFLAGS_K += -DV2_KERNEL_BENCH=1
+endif
+
 LDFLAGS_K = --target=riscv64-unknown-elf -fuse-ld=lld -nostdlib -T linker.ld
 
-SRC_C = kboot.c user.c elf.c initrd.c initrd_data.c irq.c device.c dev_wire.c dma_window.c sched.c syscall.c elf_loader.c console.c power.c vm.c syscall_ipc.c syscall_asend.c syscall_cap.c syscall_mem.c syscall_proc.c syscall_qube.c syscall_info.c ipc_monitor.c ipc_deadlock.c kernel_monitor.c
+SRC_C = kboot.c user.c elf.c initrd.c initrd_data.c irq.c device.c dev_wire.c dma_window.c sched.c syscall.c elf_loader.c console.c power.c vm.c vm_frames.c syscall_ipc.c syscall_asend.c syscall_cap.c syscall_mem.c syscall_proc.c syscall_qube.c syscall_info.c ipc_monitor.c ipc_deadlock.c kernel_monitor.c linux_abi.c kbench.c
 SRC_S = start.S trap.S
 
 all: build/moonlight.elf

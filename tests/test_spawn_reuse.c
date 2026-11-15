@@ -10,6 +10,7 @@
  * vm-only loop makes the cap-only assertions fail. */
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "../kernel/kinternal.h"
 #include "../kernel/syscall_proc.c"
@@ -25,6 +26,19 @@
     } while (0)
 
 /* ---- kernel globals owned by other TUs (stubs for host) ---- */
+/* Console: the LINUX_SPAWN tag prints one line (kernel/console.c in the real
+ * build). This test owns the frame-teardown contract, not the log, so the
+ * line is dropped; nothing here depends on it. */
+void kputs(const char *s)
+{
+    (void)s;
+}
+
+void kputdec(unsigned long v)
+{
+    (void)v;
+}
+
 uctx_t threads[NTHREADS];
 v2_caps_t caps;
 uint8_t qube_of[NTHREADS];
@@ -63,6 +77,41 @@ int v2_elf_load(const uint8_t *a, size_t b, v2_caps_t *c, unsigned long d, uint6
     (void)f;
     *e = 0x80800010UL; /* entry != 0 so SPAWN reports success */
     return V2_OK;
+}
+/* SPAWN always loads through the sliding loader - for a native image the
+ * base is 0, which is exactly the in-place behaviour. A nonzero base here
+ * would mean a native compartment was slid above the frame window, so this
+ * stub asserts it (the Linux case never runs in this test). */
+int v2_elf_load_at(const uint8_t *a, size_t b, v2_caps_t *c, unsigned long d,
+                   uint64_t base, uint64_t *e, uint64_t *f)
+{
+    (void)a;
+    (void)b;
+    (void)c;
+    (void)d;
+    (void)f;
+    if (base != 0) {
+        printf("test_spawn_reuse: native SPAWN must not slide the image\n");
+        exit(2);
+    }
+    *e = 0x80800010UL;
+    return V2_OK;
+}
+
+/* Reached only by LINUX_SPAWN, which this test does not issue. It exists so
+ * the linker resolves syscall_proc.c's reference; aborting keeps a future
+ * Linux case from silently passing without a real startup stack. */
+
+int linux_abi_prepare_startup(int tid, const uint8_t *elf, uint32_t elf_size,
+                              const char *prog, uint64_t image_base)
+{
+    (void)tid;
+    (void)elf;
+    (void)elf_size;
+    (void)prog;
+    (void)image_base;
+    printf("test_spawn_reuse: LINUX_SPAWN is not part of this test\n");
+    exit(2);
 }
 void v2_cow_write_protect(unsigned long a, unsigned long b)
 {

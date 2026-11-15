@@ -62,6 +62,7 @@
 #define V2_INV_MAP 3
 #define V2_INV_UNMAP 4
 #define V2_INV_REVOKE 5
+#define V2_INV_PT_FREE 19
 
 static long u_ecall3(long sys, long a0, long a1, long a2)
 {
@@ -625,7 +626,13 @@ __attribute__((section(".utext"), noinline)) void test_cap_thread(void)
  * kernel asserts that at boot. Every other array is page-aligned in .ustack
  * so each tid's window can be mapped on its own. */
 static uint8_t ustack_a[4096] __attribute__((section(".ustack_anchor"), aligned(4096)));
-static uint8_t ustack_b[4096] __attribute__((section(".ustack"), aligned(4096)));
+/* tid 1 is the shell: the deepest userspace stack in the image. Its applets
+ * (pkg parsing, sort/uniq buffers, the demo scripts) are written to keep big
+ * buffers static, but a few frames deep plus a script recursion still needs
+ * more than the 4 KB broker stacks: "pkg avail" faulted at tid=1 with the
+ * old size. 16 KB is the shell's own window (V2_STACK_REGION has room for
+ * every thread at this size). */
+static uint8_t ustack_b[16384] __attribute__((section(".ustack"), aligned(4096)));
 static uint8_t ustack_m[4096] __attribute__((section(".ustack"), aligned(4096)));
 static uint8_t ustack_cap[4096] __attribute__((section(".ustack"), aligned(4096)));
 /* S2 broker stacks: qrexec holds a v2_qpolicy_t (~4.1KB) plus its service

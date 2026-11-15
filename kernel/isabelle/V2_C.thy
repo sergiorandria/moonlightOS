@@ -1084,16 +1084,32 @@ lemma pci_scan_reach_exact:
    (max off = (31*8 + 7)*4096 = 0xFF000 < 0x100000 = 1MB). *)
 lemma pci_bus0_covers:
   "pci_slot_ok d f \<Longrightarrow> pci_cfg_off 0 d f < pci_bus0_window"
-  unfolding pci_slot_ok_def pci_cfg_off_def pci_ndev_def pci_nfn_def
-            pci_bus0_window_def
-  by arith
+proof -
+  assume ok: "pci_slot_ok d f"
+  have d: "d < 32" and f: "f < 8"
+    using ok unfolding pci_slot_ok_def pci_ndev_def pci_nfn_def by simp_all
+  (* Bound the slot, then the offset, in two steps of ordinary inequality
+     reasoning. Deliberately NOT `arith`: the offset's coefficients (4096 and
+     1048576) drive Cooper's algorithm to a coefficient lcm of 2^20, and the
+     decision procedure then runs for minutes on this goal - it was the one
+     step that stalled a full verification run. Every number below is small
+     enough for `simp`'s numeral evaluation, so the proof is also fast. *)
+  have df: "d * 8 + f \<le> 31 * 8 + 7"
+    using d f by (intro add_le_mono mult_le_mono1) simp_all
+  have le: "(d * 8 + f) * 4096 \<le> (31 * 8 + 7) * 4096"
+    using df by (rule mult_le_mono1)
+  have big: "(31 * 8 + 7) * 4096 < (1048576::nat)" by simp
+  have mid: "(d * 8 + f) * 4096 < 1048576" using le big by (rule order_le_less_trans)
+  show "pci_cfg_off 0 d f < pci_bus0_window"
+    unfolding pci_cfg_off_def pci_bus0_window_def using mid by simp
+qed
 
 (* Bus-1 devices are unreachable by construction: the kernel maps only the
    display function's page in the bus-0 region, and every bus-1 offset lies
    at or above the whole bus-0 window (min bus-1 off = 1MB). *)
 lemma pci_bus1_invisible:
   "pci_bus0_window \<le> pci_cfg_off 1 d f"
-  unfolding pci_cfg_off_def pci_bus0_window_def by arith
+  unfolding pci_cfg_off_def pci_bus0_window_def by simp
 
 (* Bochs-display IDs (QEMU pci.h 0x1234 / bochs-display.c 0x1111). *)
 definition pci_bochs_ven :: nat where

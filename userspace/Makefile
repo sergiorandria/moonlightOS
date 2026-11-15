@@ -58,7 +58,33 @@ CFLAGS_V2 = --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64 \
             -MMD -MP
 LDFLAGS_V2 = --target=riscv64-unknown-elf -fuse-ld=lld -nostdlib -T v2_user.ld
 
-all: build/hello.elf build/moonsh.elf build/linux_demo.elf build/ls.elf build/cat.elf build/echo.elf build/mem_server.elf build/console.elf build/tty.elf build/net.elf build/vault.elf build/cryptblk.elf build/gui.elf drivers libc
+all: build/hello.elf build/moonsh.elf build/linux_demo.elf build/ls.elf build/cat.elf build/echo.elf build/mem_server.elf build/console.elf build/tty.elf build/net.elf build/vault.elf build/cryptblk.elf build/gui.elf build/linuxdemo.elf build/native.elf drivers libc
+
+# Linux ABI demo: a program written against Linux syscall numbers only
+# (initrd index 5, spawned by the shell's `linux` builtin with
+# V2_INV_LINUX_SPAWN). Its own start.S because the entry exits through
+# Linux exit(2), not a MoonlightOS park.
+build/linuxdemo.elf: linuxdemo/main.c linuxdemo/start.S v2_user.ld
+	@mkdir -p build
+	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -o $@ linuxdemo/main.c linuxdemo/start.S
+	ls -lh $@
+
+# An UNMODIFIED Linux program (initrd index 11, `linux 11`). Built by a
+# Linux cross toolchain, not by this Makefile's flags: nothing here knows
+# the kernel. -static-pie because the image is loaded above the 2 GiB
+# boundary a medlow rv64 binary can address (kernel/elf.h, linux_abi.h).
+#
+# zig is optional: a machine without it still builds the OS, and mkinitrd
+# keeps index 11 as an empty (rejected) slot, so `linux 11` fails cleanly
+# instead of booting the wrong image.
+ZIG ?= $(shell command -v zig 2>/dev/null)
+build/native.elf: native/hello.c
+	@mkdir -p build
+	@if [ -z "$(ZIG)" ]; then \
+		echo "  (skipping native.elf: zig not installed)"; \
+	else \
+		$(ZIG) cc -target riscv64-linux-musl -static-pie -O2 -fPIE -s -o $@ $< && ls -lh $@; \
+	fi
 
 build/mem_server.elf: mem_server/v2_main.c lib/v2_start.S v2_user.ld
 	@mkdir -p build
@@ -80,7 +106,14 @@ build/firewall.elf: firewall/v2_main.c firewall/firewall_start.S v2_user.ld
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ firewall/v2_main.c firewall/firewall_start.S
 	ls -lh $@
 
-build/net.elf: net/v2_main.c net/net_start.S v2_user.ld
+# v2_main.c is a unity build (includes stack.c/sock.c/arp_cache.c/dns.c/
+# dhcp.c), so name those translation units and their headers as deps or a
+# stack fix silently links the previous ELF.
+build/net.elf: net/v2_main.c net/net_start.S v2_user.ld net/stack.c net/sock.c \
+               net/arp_cache.c net/dns.c net/dhcp.c net/arp.h net/arp_cache.h \
+               net/cksum.h net/dhcp.h net/dns.h net/eth.h net/icmp.h net/ip.h \
+               net/ipv6.h net/sock.h net/stack.h net/tcp.h net/udp.h \
+               ../kernel/qube.h
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ net/v2_main.c net/net_start.S
 	ls -lh $@
@@ -105,11 +138,15 @@ build/cryptblk.elf: cryptblk/v2_main.c cryptblk/cryptblk_start.S v2_user.ld cryp
 # compile+link invocation records only the LAST input's depfile (it named
 # v2_start.S alone), so a header edit left the old shell binary in place and
 # the boot silently ran stale code. Globs are cheap and cannot go stale.
-SHELL_HDRS := $(wildcard sh/*.h) $(wildcard lib/*.h) $(wildcard include/services/*.h)
+# sh/applets/*.h is where the builtins live (shell_pkg.h, shell_file.h): without
+# it, editing an applet left the old moonsh.elf in place and the booted shell
+# silently predated the change (found when `pkg` ran a stale binary).
+SHELL_HDRS := $(wildcard sh/*.h) $(wildcard sh/applets/*.h) $(wildcard lib/*.h) \
+              $(wildcard include/services/*.h)
 
-build/moonsh.elf: sh/shell_tty.c sh/shell_power.c lib/ipc_helpers.c $(LIB) lib/v2_start.S v2_user.ld $(SHELL_HDRS)
+build/moonsh.elf: sh/shell_tty.c sh/shell_power.c sh/shell_invoke.c lib/ipc_helpers.c $(LIB) lib/v2_start.S v2_user.ld $(SHELL_HDRS)
 	@mkdir -p build
-	$(CC) $(CFLAGS_V2) -Os $(LDFLAGS_V2) -Wl,--no-undefined -o $@ sh/shell_tty.c sh/shell_power.c lib/ipc_helpers.c $(LIB) lib/v2_start.S
+	$(CC) $(CFLAGS_V2) -Os $(LDFLAGS_V2) -Wl,--no-undefined -o $@ sh/shell_tty.c sh/shell_power.c sh/shell_invoke.c lib/ipc_helpers.c $(LIB) lib/v2_start.S
 	ls -lh $@
 
 build/console.elf: console/main.c console/console.c lib/ipc_helpers.c $(LIB) lib/v2_start.S v2_user.ld
@@ -122,7 +159,7 @@ build/tty.elf: tty/main.c tty/tty.c lib/ipc_helpers.c $(LIB) lib/v2_start.S v2_u
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ tty/main.c tty/tty.c lib/ipc_helpers.c $(LIB) lib/v2_start.S
 	ls -lh $@
 
-build/gui.elf: gui/gui_hw.c gui/compositor.c gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c lib/moonlight.c v2_user.ld gui/rect.h gui/pci.h gui/virtio_input.h gui/input.h gui/surf.h gui/wm.h gui/compositor.h gui/chrome.h gui/display.h gui/cursor.h gui/icons.h
+build/gui.elf: gui/gui_hw.c gui/compositor.c gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c lib/moonlight.c v2_user.ld gui/rect.h gui/pci.h gui/virtio_input.h gui/input.h gui/surf.h gui/wm.h gui/compositor.h gui/chrome.h gui/display.h gui/cursor.h gui/icons.h gui/calc.h gui/mines.h gui/browser.h gui/moon_wall.h crypt/aead.h ../kernel/qube.h
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) -I gui $(LDFLAGS_V2) -Wl,--no-undefined -o $@ gui/gui_hw.c gui/compositor.c gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c lib/moonlight.c
 	ls -lh $@
