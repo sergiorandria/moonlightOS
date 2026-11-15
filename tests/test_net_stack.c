@@ -1483,16 +1483,39 @@ int main(void)
             CHECK(ackf[45] == (uint8_t)t->rcv_nxt);
             net_tcp_ack_clear_for(8080);
         }
-        /* Oversize (> MSS 536) segment: fail-closed, no advance. */
-        flen = t3_mk_tcp(fr, gwmac, rip, 80u, 8080u, t->rcv_nxt, snd0, (uint8_t)(TCP_PSH | TCP_ACK), big, sizeof(big));
-        CHECK(net_stack_rx(fr, flen) == NET_CLASS_TCP);
-        CHECK(t->rcv_nxt == rcv0 + sizeof(hello));
-        CHECK(net_tcp_recv_from(8080, buf, sizeof(buf), &sip, &sport, &trunc) == -(NET_ERR_EMPTY));
+        /* Wider-than-MSS segment (a peer may ignore our advertised 536B
+         * MSS): spooled across slots in order, bytes intact, one ACK for
+         * the whole segment. */
+        {
+            uint32_t base = t->rcv_nxt;
+            unsigned long alen = 0;
+            const uint8_t *ackf;
+            int n1;
+            flen = t3_mk_tcp(fr, gwmac, rip, 80u, 8080u, base, snd0, (uint8_t)(TCP_PSH | TCP_ACK), big, sizeof(big));
+            CHECK(net_stack_rx(fr, flen) == NET_CLASS_TCP);
+            CHECK(t->rcv_nxt == base + (uint32_t)sizeof(big));
+            n1 = net_tcp_recv_from(8080, buf, sizeof(buf), &sip, &sport, &trunc);
+            CHECK(n1 == (int)TCP_MSS_DEFAULT);
+            CHECK(trunc == 0);
+            {
+                int k;
+                for (k = 0; k < n1; k++) /* bound: 536 */
+                    CHECK(buf[k] == 0x41u);
+            }
+            n1 = net_tcp_recv_from(8080, buf, sizeof(buf), &sip, &sport, &trunc);
+            CHECK(n1 == (int)(sizeof(big) - TCP_MSS_DEFAULT));
+            CHECK(buf[0] == 0x41u);
+            CHECK(net_tcp_recv_from(8080, buf, sizeof(buf), &sip, &sport, &trunc) == -(NET_ERR_EMPTY));
+            ackf = net_tcp_ack_tx_for(8080, &alen);
+            CHECK(ackf != 0 && alen == 14u + 20u + 20u);
+            CHECK(ackf[42] == (uint8_t)(t->rcv_nxt >> 24) && ackf[45] == (uint8_t)t->rcv_nxt);
+            net_tcp_ack_clear_for(8080);
+        }
         /* Unbound dport: classified TCP, never queued. */
         flen = t3_mk_tcp(fr, gwmac, rip, 80u, 9999u, rcv0, snd0, (uint8_t)(TCP_PSH | TCP_ACK), hello, sizeof(hello));
         CHECK(net_stack_rx(fr, flen) == NET_CLASS_TCP);
         CHECK(net_tcp_recv_from(9999, buf, sizeof(buf), &sip, &sport, &trunc) == -(NET_ERR_EMPTY));
-        CHECK(t->rcv_nxt == rcv0 + sizeof(hello));
+        CHECK(t->rcv_nxt == rcv0 + sizeof(hello) + sizeof(big)); /* spool advanced it */
         /* Expiry fires once (fake ticks); post-expiry RX wakes nothing
          * (data still queues for a later poll, but no waiter fires). */
         CHECK(net_waiter_arm(a, 1, 2000, 50) == 0);

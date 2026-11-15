@@ -19,6 +19,7 @@
 #define TCP_ACK 0x10u
 #define TCP_OPT_MSS 2u
 #define TCP_MSS_DEFAULT 536u
+#define TCP_RX_SEG_MAX 1460u /* largest in-order RX payload spooled (1500B MTU) */
 #define TCP_SYN_HDR_OPT 4u /* MSS kind+len+value */
 
 #define NET_TCP_CLOSED 0
@@ -454,7 +455,7 @@ static inline int net_tcp_input_at(struct net_tcp_conn *c, const uint8_t *f, uns
                                     : 0ul;
             seq = (uint32_t)(((uint32_t)f[off + 4] << 24) | ((uint32_t)f[off + 5] << 16) |
                              ((uint32_t)f[off + 6] << 8) | (uint32_t)f[off + 7]);
-            if (tpl > (unsigned long)TCP_MSS_DEFAULT || seq + (uint32_t)tpl != c->rcv_nxt)
+            if (tpl > (unsigned long)TCP_RX_SEG_MAX || seq + (uint32_t)tpl != c->rcv_nxt)
                 return 0;
         }
         c->rcv_nxt += 1u;

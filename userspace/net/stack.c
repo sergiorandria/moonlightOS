@@ -37,16 +37,18 @@ static unsigned s_qcount;
  * ESTABLISHED, no control flag the seam owns is set (SYN/RST/FIN), and
  * the peer (sport/sip) matches the open. Anything else returns
  * NET_CLASS_TCP without queueing: silent drop, same as the UDP carve.
- * In-order PSH/ACK (seq == rcv_nxt, payload <= TCP_MSS_DEFAULT 536)
+ * In-order PSH/ACK (seq == rcv_nxt, payload <= TCP_RX_SEG_MAX 1460)
  * enqueues, advances rcv_nxt, and parks a pure ACK (seq = snd_nxt,
- * ack = new rcv_nxt). OOO, duplicate, oversize, and queue-full arrivals
- * queue a piggyback FIN's payload (stack advances past it; the seam
- * completes the close), drop anything else's payload but still park
- * the duplicate ACK (current rcv_nxt),
- * prompting the peer's retransmit. No reassembly buffer in this slice:
- * a dropped segment stalls until the peer retransmits. snd_nxt advances
- * on TX only (RFC 793: RX advances rcv_nxt; the Task 2 send seam owns
- * snd_nxt); pure ACKs (no payload) are accepted with no queue change. */
+ * ack = new rcv_nxt). A segment wider than one 536-byte slot is spooled
+ * across consecutive slots in order (peers may ignore our advertised
+ * MSS), so the queue stays a byte stream. OOO, duplicate, oversize, and
+ * queue-full arrivals queue a piggyback FIN's payload (stack advances
+ * past it; the seam completes the close), drop anything else's payload
+ * but still park the duplicate ACK (current rcv_nxt), prompting the
+ * peer's retransmit. No reassembly buffer: a dropped segment stalls
+ * until the peer retransmits. snd_nxt advances on TX only (RFC 793: RX
+ * advances rcv_nxt; the Task 2 send seam owns snd_nxt); pure ACKs (no
+ * payload) are accepted with no queue change. */
 #define NET_TCP_QDEPTH 4u
 
 struct tcp_slot
@@ -279,35 +281,54 @@ static int tcp_rx_demux(const uint8_t *f, unsigned long len)
     plen = seglen - (unsigned long)doff;
     if (plen == 0)
         return NET_CLASS_TCP; /* pure ACK or header-only FIN: seam owns */
-    if ((flags & (unsigned)TCP_FIN) && plen > (unsigned long)TCP_MSS_DEFAULT)
+    if ((flags & (unsigned)TCP_FIN) && plen > (unsigned long)TCP_RX_SEG_MAX)
         return NET_CLASS_TCP; /* jumbo FIN: close wins over pathological bytes (legacy) */
-    if (seq != t->rcv_nxt || plen > (unsigned long)TCP_MSS_DEFAULT)
+    if (seq != t->rcv_nxt || plen > (unsigned long)TCP_RX_SEG_MAX)
     {
         tcp_ack_build(t, f, dport); /* OOO/dup/oversize: duplicate ACK */
         return NET_CLASS_TCP;
     }
-    if (s_tqcount >= NET_TCP_QDEPTH)
+    /* Spool in MSS-sized slots. A peer may ignore our advertised 536-byte
+     * MSS (slirp forwards a whole write as one segment), so an in-order
+     * segment larger than one slot is split across consecutive slots
+     * instead of dropped. The queue is a byte stream: net_tcp_recv_from
+     * hands out one slot per call and consumers reassemble by length, so
+     * the split is invisible above this function. Atomicity: reserve all
+     * slots first (a partial spool would reorder bytes), else duplicate-
+     * ACK and let the peer retransmit unchanged. */
     {
-        tcp_ack_build(t, f, dport); /* full: drop newest, still ACK */
-        if (flags & (unsigned)TCP_FIN)
-            return NET_CLASS_DROP; /* no room for FIN bytes: whole segment
-                                    * waits for retransmit (never close
-                                    * without its data) */
-        return NET_CLASS_TCP;
+        unsigned long seg_off = 0;
+        unsigned long need = (plen + TCP_MSS_DEFAULT - 1u) / TCP_MSS_DEFAULT;
+        if (need > (unsigned long)NET_TCP_QDEPTH - (unsigned long)s_tqcount)
+        {
+            tcp_ack_build(t, f, dport); /* no room: drop newest, still ACK */
+            if (flags & (unsigned)TCP_FIN)
+                return NET_CLASS_DROP; /* no room for FIN bytes: whole segment
+                                        * waits for retransmit (never close
+                                        * without its data) */
+            return NET_CLASS_TCP;
+        }
+        while (seg_off < plen)
+        {
+            unsigned long chunk = plen - seg_off;
+            if (chunk > (unsigned long)TCP_MSS_DEFAULT)
+                chunk = (unsigned long)TCP_MSS_DEFAULT;
+            idx = (s_tqhead + s_tqcount) % NET_TCP_QDEPTH;
+            /* Fill slot atomically before incrementing count (same
+             * defense-in-depth as the UDP path). */
+            s_tq[idx].src_ip = sip;
+            s_tq[idx].src_port = sport;
+            s_tq[idx].dst_port = dport;
+            s_tq[idx].len = chunk;
+            for (i = 0; i < (unsigned)chunk; i++) /* bound: 536 */
+                s_tq[idx].payload[i] = f[off + doff + seg_off + i];
+            /* Memory barrier to ensure slot is visible before count increment */
+            __asm__ volatile("" ::: "memory");
+            s_tqcount++;
+            seg_off += chunk;
+            t->rcv_nxt += (uint32_t)chunk;
+        }
     }
-    idx = (s_tqhead + s_tqcount) % NET_TCP_QDEPTH;
-    /* Fill slot atomically before incrementing count (same
-     * defense-in-depth as the UDP path). */
-    s_tq[idx].src_ip = sip;
-    s_tq[idx].src_port = sport;
-    s_tq[idx].dst_port = dport;
-    s_tq[idx].len = plen;
-    for (i = 0; i < (unsigned)plen; i++) /* bound: 536 */
-        s_tq[idx].payload[i] = f[off + doff + i];
-    /* Memory barrier to ensure slot is visible before count increment */
-    __asm__ volatile("" ::: "memory");
-    s_tqcount++;
-    t->rcv_nxt += (uint32_t)plen;
     if (flags & (unsigned)TCP_FIN)
         return NET_CLASS_TCP; /* piggyback queued: the seam's CLOSE_WAIT
                                * entry ACK (ack = rcv + 1) covers payload
