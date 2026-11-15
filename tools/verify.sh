@@ -238,6 +238,9 @@ run_test test_gui bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_gui tests/test
 # D5/D6: pin the kernel display windows against the userspace BAR/VBE policy.
 run_test test_gui_pci bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_gui_pci tests/test_gui_pci.c 2>&1 && /tmp/test_gui_pci"
 run_test test_explorer bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_explorer tests/test_explorer.c 2>&1 && /tmp/test_explorer"
+# Child controls: the USER window-tree model (userspace/gui/ctrl.h) that
+# the calculator's buttons and any future dialog use.
+run_test test_ctrl bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_ctrl tests/test_ctrl.c 2>&1 && /tmp/test_ctrl"
 run_test test_compositor bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_compositor tests/test_compositor.c 2>&1 && /tmp/test_compositor"
 run_test test_irq bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_irq tests/test_irq.c 2>&1 && /tmp/test_irq"
 run_test test_dev_leaves bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_dev_leaves tests/test_dev_leaves.c 2>&1 && /tmp/test_dev_leaves"
