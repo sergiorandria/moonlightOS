@@ -638,8 +638,11 @@ typedef struct
 
 /* One row per app: the launch entry point is the initrd index, and the
  * taskbar/caption name is the title the app sends in WM_TITLE. */
+#define APP_CALC 0
+#define APP_MINES 1
 static app_slot_t app_slots[] = {
-    {12, 0, APP_WIN_NONE}, /* Calculator */
+    {12, 0, APP_WIN_NONE}, /* Calculator (initrd 12) */
+    {13, 0, APP_WIN_NONE}, /* Minesweeper (initrd 13) */
 };
 #define APP_N ((int)(sizeof(app_slots) / sizeof(app_slots[0])))
 
@@ -2132,9 +2135,10 @@ static void mines_fill(void)
             surf_bevel(sid, px, py, MS_CELL, MS_CELL, 1);
             if (mines_state.flag[y][x])
                 mines_flag(sid, px + 4u, py + 4u);
-            /* On a loss the original shows a flagged mine as a cross and
-             * every unflagged mine as a mine; the model already flags them
-             * all on a win, so nothing else is needed here. */
+            /* This hosted fallback only draws flags; the app
+             * (apps/mines/main.c) is what reveals the mines and marks a
+             * wrong flag on a loss. The fallback goes when every image
+             * ships build/mines.elf. */
         }
     }
 }
@@ -3941,7 +3945,7 @@ static void desktop_open_trash(void)
  * it used to. Once every image ships the ELF the fallback can go. */
 static void desktop_open_calc(void)
 {
-    if (app_launch(&app_slots[0]) == 0)
+    if (app_launch(&app_slots[APP_CALC]) == 0)
         return;
     desktop_open_panel(CALC_WIN_ID, CALC_WIN_X, CALC_WIN_Y, (uint32_t)CALC_WIN_W,
                        (uint32_t)CALC_WIN_H, "Calculator", calc_fill);
@@ -3949,6 +3953,10 @@ static void desktop_open_calc(void)
 
 static void desktop_open_mines(void)
 {
+    /* Standalone app (apps/mines); the hosted panel is the fallback for an
+     * image built without build/mines.elf, same as the Calculator. */
+    if (app_launch(&app_slots[APP_MINES]) == 0)
+        return;
     desktop_open_panel(MINES_WIN_ID, MINES_WIN_X, MINES_WIN_Y, (uint32_t)MINES_WIN_W,
                        (uint32_t)MINES_WIN_H, "Minesweeper", mines_fill);
 }

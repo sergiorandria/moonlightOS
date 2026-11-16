@@ -2,7 +2,7 @@
  * tools/mkinitrd.sh ELFS order (single source of truth, production
  * microkernel layout):
  *   0 mem_server, 1 moonsh, 2 UNUSED, 3 console, 4 tty, 5-9 UNUSED, 10 gui,
- *   11 native, 12 calc.
+ *   11 native, 12 calc, 13 mines.
  * A stale table executes the WRONG image (isolation violation), so any
  * mkinitrd.sh reorder must update shell_programs.h + this test together.
  *
@@ -14,8 +14,8 @@
 
 /* Strong initrd TOC for the host test: the header's weak symbols resolve
  * to these, exercising shell_get_program_size()'s real lookup path. */
-const uint32_t initrd_num_files = 13;
-const initrd_file_entry_t initrd_files[13] = {
+const uint32_t initrd_num_files = 14;
+const initrd_file_entry_t initrd_files[14] = {
     {0, 4096},     /* 0 mem_server */
     {4096, 8192},  /* 1 moonsh */
     {0, 0},        /* 2 UNUSED */
@@ -25,6 +25,7 @@ const initrd_file_entry_t initrd_files[13] = {
     {15360, 16384}, /* 10 gui */
     {31744, 0},     /* 11 native (optional) */
     {31744, 26624}, /* 12 calc (Calculator app) */
+    {58368, 18152}, /* 13 mines (Minesweeper app) */
 };
 
 #define CHECK(c)                                                                                                       \
@@ -46,6 +47,7 @@ int main(void)
     CHECK(shell_lookup_program("tty") == 4);
     CHECK(shell_lookup_program("gui") == 10);
     CHECK(shell_lookup_program("calc") == 12);
+    CHECK(shell_lookup_program("mines") == 13);
     /* Unpacked names + UNUSED holes must not resolve (no wrong-image). */
     CHECK(shell_lookup_program("qrexec") == -1);
     CHECK(shell_lookup_program("adminvm") == -1);
@@ -67,6 +69,7 @@ int main(void)
     CHECK(shell_get_program_size("tty") == 1024);
     CHECK(shell_get_program_size("gui") == 16384);
     CHECK(shell_get_program_size("calc") == 26624);
+    CHECK(shell_get_program_size("mines") == 18152);
     CHECK(shell_get_program_size("cat") == 0); /* unpacked */
     CHECK(shell_get_program_size("") == 0);
 

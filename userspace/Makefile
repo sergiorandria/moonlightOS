@@ -58,7 +58,7 @@ CFLAGS_V2 = --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64 \
             -MMD -MP
 LDFLAGS_V2 = --target=riscv64-unknown-elf -fuse-ld=lld -nostdlib -T v2_user.ld
 
-all: build/hello.elf build/moonsh.elf build/linux_demo.elf build/ls.elf build/cat.elf build/echo.elf build/mem_server.elf build/console.elf build/tty.elf build/net.elf build/vault.elf build/cryptblk.elf build/gui.elf build/linuxdemo.elf build/native.elf build/calc.elf drivers libc
+all: build/hello.elf build/moonsh.elf build/linux_demo.elf build/ls.elf build/cat.elf build/echo.elf build/mem_server.elf build/console.elf build/tty.elf build/net.elf build/vault.elf build/cryptblk.elf build/gui.elf build/linuxdemo.elf build/native.elf build/calc.elf build/mines.elf drivers libc
 
 # Linux ABI demo: a program written against Linux syscall numbers only
 # (initrd index 5, spawned by the shell's `linux` builtin with
@@ -101,6 +101,12 @@ build/calc.elf: ../apps/calc/main.c ../apps/start.S v2_user.ld $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) -I . $(LDFLAGS_V2) -Wl,--no-undefined -o $@ \
 	    ../apps/calc/main.c ../apps/start.S
+	ls -lh $@
+
+build/mines.elf: ../apps/mines/main.c ../apps/start.S v2_user.ld $(APP_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS_V2) -I . $(LDFLAGS_V2) -Wl,--no-undefined -o $@ \
+	    ../apps/mines/main.c ../apps/start.S
 	ls -lh $@
 
 build/mem_server.elf: mem_server/v2_main.c lib/v2_start.S v2_user.ld

@@ -623,9 +623,13 @@ fallback panel.
 Adding an app is four edits: a rule in `userspace/Makefile`, an entry in
 `tools/mkinitrd.sh` (which regenerates `kernel/initrd_data.c`), a
 `shell_programs.h` row pinned by `tests/test_shell_programs.c`, and an
-`app_slots[]` row. Calculator (initrd 12) is migrated; a build without
-`build/calc.elf` still gets the old server-hosted panel, so the fallback
-is what remains to remove once every image ships the ELF.
+`app_slots[]` row. Calculator (initrd 12) and Minesweeper (initrd 13) are
+migrated; a build without `build/calc.elf` or `build/mines.elf` still gets
+the old server-hosted panel, so those fallbacks are what remains to remove
+once every image ships the ELFs. The Minesweeper app also does two things
+the hosted panel did not: its smiley reads pressed while held and only
+restarts on a release over it, and a lost board reveals every mine and
+marks a wrong flag with a red cross.
 
 ### Browser and the encrypted tunnel (built)
 
@@ -741,9 +745,9 @@ nodes; restore clears the mark, so a restored folder brings its children
 back because nothing was ever copied. The server still hosts the windows
 it owns (ids 0..8: Editor 1, Explorer 2, Trash 3, Minesweeper 4, Paint 5,
 Solitaire 6, Character Map 7, Browser 8), opened from the Start menu and
-painted the same way — id 0 is the Calculator's fallback panel only. The
-Calculator itself is the first standalone app (above). Icon cells are
-redrawn through `desktop_icon_redraw` when a selection changes.
+painted the same way — ids 0 and 4 are now only the Calculator's and
+Minesweeper's fallback panels. Both are standalone apps (above). Icon cells
+are redrawn through `desktop_icon_redraw` when a selection changes.
 
 The boot demo (`kernel/user.c`, immediates only, no literals, no globals)
 creates two overlapping windows, fills and labels both client areas, calls
