@@ -30,10 +30,14 @@ int wm_alloc_id(void);
 /* Owning tid, WM_OWNER_SERVER for a server window, or WM_OWNER_NONE when
  * the id is unused/out of range. */
 int wm_owner(uint32_t id);
-/* Destroy every window owned by `owner`; returns how many were destroyed.
- * A spawned tid may recycle a slot whose previous app died without closing,
- * so the launch path reaps before the new app can claim the screen. */
+/* Destroy every window owned by `owner`; returns how many were destroyed. */
 int wm_destroy_owned(uint8_t owner);
+/* Same, but keep `keep` (a window id, or WM_N for none). A spawned tid may
+ * recycle a slot whose previous app died without closing its window, and the
+ * child can create its own window before the launch call returns: reaping by
+ * tid after SPAWN would race that create. The WM_CREATE path instead keeps
+ * the window being created and drops the tid's older ones. */
+int wm_destroy_owned_except(uint8_t owner, uint32_t keep);
 int wm_destroy(uint32_t id);
 int wm_raise(uint32_t id);
 /* Copy the window record. 0 on success, -1 when unused/out of range. */

@@ -13,6 +13,7 @@
 #include "../userspace/gui/explorer.h"
 #include "../userspace/gui/editor.h"
 #include "../userspace/gui/font_8x16.h"
+#include "../userspace/gui/font_ui.h"
 #include "../userspace/gui/text.h"
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (0)
@@ -368,7 +369,15 @@ int main(void) {
     CHECK(GUI_RPC_COMPOSE == 9u && GUI_RPC_WM_FILL == 10u);
     CHECK(GUI_RPC_WM_TEXT == 11u && GUI_RPC_WM_RAISE == 12u);
     CHECK(GUI_RPC_WM_TITLE == 13u && GUI_RPC_WM_COLOR == 14u);
-    CHECK(GUI_RPC_WM_RECT == 15u);
+    CHECK(GUI_RPC_WM_RECT == 15u && GUI_RPC_WM_PAINT == 16u);
+    CHECK(GUI_RPC_WM_TEXT_RGB == 17u);
+    /* Silent paint rides a tag bit, so masking it must give the tag back and
+     * leave the id in word 0 untouched: an app batches calls by ASEND with
+     * this flag and the server still routes them by (tag, id). */
+    CHECK(GUI_RPC_SILENT == 0x80000000u);
+    CHECK((GUI_RPC_TAG(GUI_RPC_W0(GUI_RPC_WM_PAINT | GUI_RPC_SILENT, 5u)) &
+           ~GUI_RPC_SILENT) == GUI_RPC_WM_PAINT);
+    CHECK(GUI_RPC_ID(GUI_RPC_W0(GUI_RPC_WM_PAINT | GUI_RPC_SILENT, 5u)) == 5u);
     /* The id lives in word 0's high half, so it no longer steals bits from
      * a coordinate: every window id round-trips. */
     CHECK(GUI_RPC_TAG(GUI_RPC_W0(GUI_RPC_WM_TEXT, 8u)) == GUI_RPC_WM_TEXT);
@@ -414,6 +423,22 @@ int main(void) {
         CHECK(w <= (uint32_t)ICON_CELL_W);
         CHECK(text_adv('i', font_8x16['i']) < text_adv('M', font_8x16['M']));
         CHECK(text_adv(' ', font_8x16[' ']) == TEXT_SPACE_W);
+    }
+    /* The UI face is shared with the apps (gui/font_ui.h): the server and a
+     * client must advance by the same widths or a run lands off its cell. */
+    {
+        const char *s = "Calculator";
+        uint32_t w = 0, n;
+        for (n = 0; s[n] != '\0'; n++)
+        {
+            uint32_t a = text_adv(s[n], gui_font8x16[(unsigned char)s[n]]);
+            CHECK(a >= 1u && a <= TEXT_GLYPH_W);
+            w += a;
+        }
+        CHECK(w < n * TEXT_GLYPH_W);
+        CHECK(text_adv('i', gui_font8x16['i']) < text_adv('M', gui_font8x16['M']));
+        CHECK(text_adv(' ', gui_font8x16[' ']) == TEXT_SPACE_W);
+        CHECK(gui_font8x16['A'][0] == 0u && gui_font8x16['A'][3] != 0u);
     }
     CHECK(cursor_clamp_x(-3) == 0);
     CHECK(cursor_clamp_x(900) == 799);

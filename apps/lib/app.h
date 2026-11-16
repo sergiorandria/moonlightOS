@@ -1,0 +1,370 @@
+/* apps/lib/app.h - the client side of the display-server window ABI.
+ *
+ * An app is a standalone ELF spawned into an app compartment (tid 11..19).
+ * It owns a window by asking the display server for one, paints its client
+ * area through the RPC tags in gui/display.h, and receives input as events on
+ * its own endpoint. All of the window management - caption, frame, close and
+ * minimize buttons, z-order, taskbar - stays in the server, so an app is a
+ * client area plus a model.
+ *
+ * Painting is batched. Paint calls go out with ASEND (never block) and the
+ * GUI_RPC_SILENT flag, so the server applies them without a reply and holds
+ * the composite; app_sync() sends the blocking COMPOSE that ends the batch.
+ * IPC preserves per-sender order, so the COMPOSE is the barrier: when its
+ * reply arrives every earlier paint is already in the surface.
+ *
+ * Header-only and stdint-only: the app build has no libc. The font and the
+ * advance table are the server's own (gui/font_ui.h, gui/text.h), so a client
+ * positions runs exactly where the server inks them.
+ */
+#ifndef APP_H
+#define APP_H
+
+#include <stdint.h>
+
+#include "gui/chrome.h"
+#include "gui/display.h"
+#include "gui/font_ui.h"
+#include "gui/text.h"
+#include "services/v2_uabi.h"
+
+/* The display server's endpoint (kernel/services.h T_GUI, initrd 10). */
+#define APP_GUI_TID 10u
+/* A repaint is split into batches of this many silent calls, which keeps the
+ * server's 32-slot endpoint queue from overflowing while it drains. */
+#define APP_BATCH 8u
+/* Events buffered while a call waits for its reply. Input is advisory: a
+ * full queue drops the newest event rather than blocking the app. */
+#define APP_EVQ 16u
+
+typedef struct
+{
+    uint64_t w[4];
+} app_event_t;
+
+typedef struct
+{
+    unsigned long tid; /* own tid, from V2_INV_SELF: the RECV endpoint */
+    uint32_t win;      /* allocated window id, or APP_NO_WIN */
+    uint32_t cw, ch;   /* client size the app paints */
+    uint8_t closed;    /* the server closed the window */
+    uint8_t npen;      /* silent calls since the last barrier */
+    uint8_t head;      /* event ring */
+    uint8_t qn;
+    app_event_t q[APP_EVQ];
+} app_t;
+
+#define APP_NO_WIN 0xFFFFFFFFu
+#define APP_ERR (-1L)
+
+/* ---- plumbing ---------------------------------------------------------- */
+
+static inline void app_queue(app_t *a, const uint64_t *in)
+{
+    uint32_t slot;
+    if (a->qn >= (uint8_t)APP_EVQ)
+        return; /* drop the newest: the app was too slow, not the server */
+    slot = (uint32_t)(a->head + a->qn) % APP_EVQ;
+    a->q[slot].w[0] = in[0];
+    a->q[slot].w[1] = in[1];
+    a->q[slot].w[2] = in[2];
+    a->q[slot].w[3] = in[3];
+    a->qn++;
+}
+
+static inline int app_is_event(const uint64_t *w, long nwords)
+{
+    return nwords > 1 && (uint32_t)w[0] >= GUI_EV_MOUSE_DOWN;
+}
+
+/* One blocking request/reply call. Events that arrive while waiting are
+ * queued, so app_poll() still sees input that landed between paints. */
+static inline long app_call(app_t *a, const uint64_t *m)
+{
+    uint64_t in[4];
+    unsigned long sender = 0;
+
+    if (u_send(APP_GUI_TID, m, 4u) < 0)
+        return APP_ERR;
+    for (;;) /* bound: one reply; events are queued and the loop continues */
+    {
+        long rc = u_recv(a->tid, in, 4u, &sender, 0, 0);
+        if (rc <= 0)
+            return APP_ERR;
+        if (sender != APP_GUI_TID)
+            continue;
+        if (app_is_event(in, rc))
+        {
+            app_queue(a, in);
+            continue;
+        }
+        return (long)in[0];
+    }
+}
+
+/* A paint call with no reply. ASEND never blocks; if the server's queue is
+ * momentarily full, sync first (a barrier drains it) and retry once. */
+static inline void app_paint(app_t *a, uint32_t tag, uint32_t id, uint64_t w1, uint64_t w2, uint64_t w3)
+{
+    uint64_t m[4];
+    m[0] = GUI_RPC_W0(tag | GUI_RPC_SILENT, id);
+    m[1] = w1;
+    m[2] = w2;
+    m[3] = w3;
+    if (u_asend(APP_GUI_TID, m, 4u) < 0)
+    {
+        uint64_t sync[4];
+        sync[0] = GUI_RPC_W0(GUI_RPC_COMPOSE, 0);
+        sync[1] = sync[2] = sync[3] = 0;
+        (void)app_call(a, sync);
+        a->npen = 0;
+        (void)u_asend(APP_GUI_TID, m, 4u);
+    }
+    if (++a->npen >= (uint8_t)APP_BATCH)
+    {
+        uint64_t sync[4];
+        sync[0] = GUI_RPC_W0(GUI_RPC_COMPOSE, 0);
+        sync[1] = sync[2] = sync[3] = 0;
+        (void)app_call(a, sync);
+        a->npen = 0;
+    }
+}
+
+/* End a batch: the COMPOSE reply means every earlier paint is visible. */
+static inline void app_sync(app_t *a)
+{
+    uint64_t m[4];
+    if (a->npen == 0)
+        return;
+    m[0] = GUI_RPC_W0(GUI_RPC_COMPOSE, 0);
+    m[1] = m[2] = m[3] = 0;
+    (void)app_call(a, m);
+    a->npen = 0;
+}
+
+/* ---- window ------------------------------------------------------------ */
+
+static inline void app_title(app_t *a, const char *title)
+{
+    uint32_t off = 0;
+    while (title[off] != '\0') /* bound: APP_TITLE bytes */
+    {
+        uint64_t m[4];
+        uint64_t chars = 0;
+        uint32_t i;
+        for (i = 0; i < 4u && title[off + i] != '\0'; i++) /* bound: 4 */
+            chars |= (uint64_t)(uint8_t)title[off + i] << (8u * i);
+        m[0] = GUI_RPC_W0(GUI_RPC_WM_TITLE, a->win);
+        m[1] = off;
+        m[2] = chars;
+        m[3] = 0;
+        (void)app_call(a, m);
+        off += i;
+    }
+}
+
+/* Create the window centred in the desktop's work area and title it. The
+ * server picks the id (GUI_WM_ANY_ID) and replies with it, so an app never
+ * depends on a slot number that another app may already own. */
+static inline int app_open(app_t *a, uint32_t cw, uint32_t ch, const char *title)
+{
+    uint64_t m[4];
+    long id;
+    uint32_t ow = cw + 2u * (uint32_t)CHROME_BORDER;
+    uint32_t oh = ch + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER;
+    uint32_t x, y;
+
+    a->win = APP_NO_WIN;
+    a->cw = cw;
+    a->ch = ch;
+    a->npen = 0;
+    a->qn = 0;
+    a->head = 0;
+    a->closed = 0;
+    a->tid = (unsigned long)u_self();
+    if ((long)a->tid <= 0)
+        return -1;
+
+    x = ow < (uint32_t)GUI_W ? ((uint32_t)GUI_W - ow) / 2u : 0u;
+    y = oh < (uint32_t)CHROME_WORK_H ? ((uint32_t)CHROME_WORK_H - oh) / 2u : 0u;
+
+    m[0] = GUI_RPC_W0(GUI_RPC_WM_CREATE, GUI_WM_ANY_ID);
+    m[1] = ((uint64_t)x << 16) | y;
+    m[2] = ((uint64_t)ow << 16) | oh;
+    m[3] = 0;
+    id = app_call(a, m);
+    if (id < 0 || (uint32_t)id == GUI_WM_ANY_ID)
+        return -1;
+    a->win = (uint32_t)id;
+    app_title(a, title);
+    return 0;
+}
+
+/* ---- paint primitives -------------------------------------------------- */
+
+/* One exact-colour rectangle (client-local). */
+static inline void app_fill(app_t *a, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgb)
+{
+    if (w == 0u || h == 0u)
+        return;
+    app_paint(a, GUI_RPC_WM_PAINT, a->win, ((uint64_t)x << 16) | y, ((uint64_t)w << 16) | h, rgb & 0x00FFFFFFu);
+}
+
+/* The 98 relief: a 1px highlight on the top/left, shadow on bottom/right. */
+static inline void app_bevel(app_t *a, uint32_t x, uint32_t y, uint32_t w, uint32_t h, int raised)
+{
+    uint32_t hi = raised ? WIN98_HI : WIN98_SHADOW;
+    uint32_t lo = raised ? WIN98_SHADOW : WIN98_HI;
+    if (w < 2u || h < 2u)
+        return;
+    app_fill(a, x, y, w, 1u, hi);
+    app_fill(a, x, y, 1u, h, hi);
+    app_fill(a, x, y + h - 1u, w, 1u, lo);
+    app_fill(a, x + w - 1u, y, 1u, h, lo);
+}
+
+static inline uint32_t app_glyph_adv(char c)
+{
+    unsigned idx = (unsigned)(unsigned char)c;
+    if (idx >= 128u)
+        idx = 0u;
+    return text_adv(c, gui_font8x16[idx]);
+}
+
+static inline uint32_t app_text_w(const char *s)
+{
+    uint32_t w = 0;
+    while (*s != '\0') /* bound: NUL-terminated */
+    {
+        w += app_glyph_adv(*s);
+        s++;
+    }
+    return w;
+}
+
+/* Text in the UI font, clipped to `maxw` client pixels. The server inks up
+ * to four glyphs per call with the same proportional advances, so runs are
+ * cut at four cells and positioned by the app. `fg` is 24-bit RGB and the
+ * background is whatever the caller already painted - a client fills the
+ * cell (button face, display field) first. */
+static inline void app_text(app_t *a, uint32_t x, uint32_t y, const char *s, uint32_t maxw, uint32_t fg)
+{
+    uint32_t used = 0;
+    while (*s != '\0') /* bound: NUL-terminated */
+    {
+        char run[4];
+        uint32_t n = 0, rcw = 0;
+        while (n < 4u && s[n] != '\0') /* bound: 4 */
+        {
+            uint32_t adv = app_glyph_adv(s[n]);
+            if (used + rcw + adv > maxw)
+                break;
+            rcw += adv;
+            n++;
+        }
+        if (n == 0u)
+            return;
+        for (uint32_t i = 0; i < n; i++) /* bound: 4 */
+            run[i] = s[i];
+        {
+            uint32_t chars = 0;
+            for (uint32_t i = 0; i < n; i++) /* bound: 4 */
+                chars |= (uint32_t)(uint8_t)run[i] << (8u * i);
+            app_paint(a, GUI_RPC_WM_TEXT_RGB, a->win, ((uint64_t)(x + used) << 16) | y,
+                      ((uint64_t)n << 24) | (fg & 0x00FFFFFFu), chars);
+        }
+        used += rcw;
+        s += n;
+    }
+}
+
+/* One push button: face, raised relief and a centred label, clipped so a
+ * long caption never paints outside the control. */
+static inline void app_button(app_t *a, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const char *label, int enabled)
+{
+    uint32_t lw, tx, ty;
+    if (w < 2u || h < 2u)
+        return;
+    app_fill(a, x, y, w, h, WIN98_FACE);
+    app_bevel(a, x, y, w, h, 1);
+    if (!enabled)
+    {
+        app_fill(a, x + 1u, y + 1u, w - 2u, h - 2u, WIN98_FACE);
+        app_fill(a, x, y, w, 1u, WIN98_LT);
+        app_fill(a, x, y, 1u, h, WIN98_LT);
+        app_fill(a, x, y + h - 1u, w, 1u, WIN98_SHADOW);
+        app_fill(a, x + w - 1u, y, 1u, h, WIN98_SHADOW);
+    }
+    lw = app_text_w(label);
+    if (lw + 4u > w)
+        lw = w > 4u ? w - 4u : 0u;
+    tx = x + (w - lw) / 2u;
+    ty = y + (h - TEXT_GLYPH_H) / 2u + 2u;
+    app_text(a, tx, ty, label, lw, enabled ? WIN98_TEXT : WIN98_TEXT_DIS);
+}
+
+/* ---- input ------------------------------------------------------------- */
+
+/* Next event, or 0 when the window was closed. Blocks when the queue is
+ * empty. A close event belongs to this window only: the server addresses
+ * events to the owner, but the id check keeps two windows in one app from
+ * confusing each other. */
+static inline int app_next(app_t *a, app_event_t *out)
+{
+    for (;;) /* bound: blocks until an event or close */
+    {
+        if (a->qn > 0u)
+        {
+            *out = a->q[a->head];
+            a->head = (uint8_t)((a->head + 1u) % APP_EVQ);
+            a->qn--;
+            return 1;
+        }
+        {
+            uint64_t in[4];
+            unsigned long sender = 0;
+            long rc = u_recv(a->tid, in, 4u, &sender, 0, 0);
+            if (rc <= 0)
+                return 0;
+            if (sender != APP_GUI_TID || !app_is_event(in, rc))
+                continue; /* stray reply from a call that already returned */
+            if ((uint32_t)in[0] == GUI_EV_CLOSE && (uint32_t)in[1] == a->win)
+            {
+                a->closed = 1;
+                return 0;
+            }
+            out->w[0] = in[0];
+            out->w[1] = in[1];
+            out->w[2] = in[2];
+            out->w[3] = in[3];
+            return 1;
+        }
+    }
+}
+
+/* Non-blocking dequeue for apps that poll between paints. */
+static inline int app_poll(app_t *a, app_event_t *out)
+{
+    if (a->qn == 0u)
+        return 0;
+    *out = a->q[a->head];
+    a->head = (uint8_t)((a->head + 1u) % APP_EVQ);
+    a->qn--;
+    return 1;
+}
+
+/* Event decoders: x/y are client-local, button is 1 (left) or 2 (right). */
+static inline uint32_t app_ev_x(const app_event_t *e)
+{
+    return (uint32_t)(e->w[2] >> 16);
+}
+static inline uint32_t app_ev_y(const app_event_t *e)
+{
+    return (uint32_t)(e->w[2] & 0xFFFFu);
+}
+static inline uint32_t app_ev_button(const app_event_t *e)
+{
+    return (uint32_t)e->w[3] & 0xFFFFu;
+}
+
+#endif /* APP_H */

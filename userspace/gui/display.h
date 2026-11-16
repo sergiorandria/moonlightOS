@@ -23,6 +23,18 @@
  *   WM_TITLE   [13,                         offset,   chars]
  *   WM_COLOR   [14,                         rgb24]
  *   WM_RECT    [15,                         xy,       wh]     current colour
+ *   WM_PAINT   [16,                         xy,       wh,     rgb24]
+ *   WM_TEXT_RGB[17,                         xy,       len|fg, chars]
+ *
+ * WM_PAINT is the app-friendly primitive: one call, one exact colour, no
+ * WM_COLOR state to interleave. Geometry fields are 16 bits each, which is
+ * every client surface (the largest is 400x300).
+ *
+ * WM_TEXT_RGB is the app text primitive: w2 = len<<24 | fg (24-bit RGB) and
+ * the glyphs are inked with no background (the client fills the cell first).
+ * The 16-colour WM_TEXT cannot put black text on the 98 face 0xC0C0C0 -
+ * no palette index is that colour - and a palette cell behind every glyph
+ * would draw visible boxes on every button.
  * xy = x<<16|y in the low half of its word; lenpal = len<<16|bg<<8|fg with
  * len <= 4 and VGA palette indices. WM_FILL keeps its 12-bit RGB (4
  * bits/channel, expanded x17) because a rectangle and its geometry still
@@ -54,9 +66,19 @@
 #define GUI_RPC_WM_TITLE 13u
 #define GUI_RPC_WM_COLOR 14u
 #define GUI_RPC_WM_RECT 15u
+#define GUI_RPC_WM_PAINT 16u
+#define GUI_RPC_WM_TEXT_RGB 17u
 
 #define GUI_R_OK 0
 #define GUI_R_DENY (-1)
+
+/* Tag-bit flag: the call paints but gets no reply. A client sends these with
+ * ASEND (never blocks) and ends the swap with a blocking COMPOSE, whose
+ * reply orders every earlier paint because one endpoint's queue is FIFO.
+ * Silent paint is a status-free fast path: the client already validated the
+ * geometry against its own client size, and the server still bounds-checks
+ * every rect. Only the paint subset (FILL..WM_PAINT) accepts the flag. */
+#define GUI_RPC_SILENT 0x80000000u
 
 /* WM_CREATE id sentinel: let the server choose the first free window. */
 #define GUI_WM_ANY_ID 0xFFFFFFFFu

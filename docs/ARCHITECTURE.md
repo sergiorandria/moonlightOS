@@ -347,7 +347,7 @@ gets `R_DENY`), reseeding its DRBG per service.
 | L0 address mechanics | kernel (`kernel/kinternal.h`/`kernel/vm.c`) | maps LFB + ECAM + compositor-arena leaves ONLY into tid-10 tables, no display code | none |
 | L1 display server | gui ELF tid 10 / qube 0 (`userspace/gui/gui_hw.c` → `userspace/build/gui.elf`, initrd 10) | binds bochs-display via bus-0 PCI scan, owns the LFB leaf and the RAM compositor arena | console render tags (fire-and-forget) + client WM RPCs on EP10, replies R_OK/R_DENY |
 | L2 client demo | thread A qube 0 (`kernel/user.c`) | NONE — pixels only via server | WM_CREATE/WM_FILL/WM_TEXT/WM_COLOR/WM_RECT/COMPOSE on EP10, reply on EP0 |
-| L2 client apps | app compartments tid 11..19 (spawned ELFs) | NONE — pixels only via server | same client calls, plus ASEND input events on the app's own endpoint |
+| L2 client apps | app compartments tid 11..19 (standalone ELFs in `apps/`, spawned on demand) | NONE — pixels only via server | `apps/lib/app.h`: window calls on EP10 (paints by ASEND, `COMPOSE` as the barrier), input events on the app's own endpoint |
 
 The display server has three fixed windows, all tid-10-only: the LFB
 (`GUI_LFB_UVA 0x80C00000` = `l1_t[10][6]`, one l0 table = 2 MB ≥
@@ -424,6 +424,23 @@ render text in window 5 or above.
 | 13 `WM_TITLE` | `[13\|id<<32, off, 4 chars]` | write up to four title bytes at `off` |
 | 14 `WM_COLOR` | `[14\|id<<32, rgb]` | set the window's current paint colour (32-bit) |
 | 15 `WM_RECT` | `[15\|id<<32, xy, wh]` | fill a client rect with the current colour |
+| 16 `WM_PAINT` | `[16\|id<<32, xy, wh, rgb24]` | fill a client rect with one exact colour |
+| 17 `WM_TEXT_RGB` | `[17\|id<<32, xy, (len<<24)\|fg_rgb24, chars]` | up to four glyphs inked with no background |
+
+Tags 16 and 17 are the app primitives. `WM_PAINT` carries its own exact
+24-bit colour, so a client never interleaves `WM_COLOR` state into a
+repaint; `WM_TEXT_RGB` inks glyphs over whatever the client already
+painted, which is the only way to draw black text on the 98 face
+`0xC0C0C0` (the 16-colour `WM_TEXT` palette has no index for it, and a
+palette cell behind every glyph would show as a box on each button). The
+tag-word bit `GUI_RPC_SILENT 0x80000000` marks a paint the client sends
+with `ASEND` and does not expect a reply for; only tags 10..17 accept it.
+The server applies such calls without a reply and holds the composite
+until the client's next replying call (its `COMPOSE` barrier), so a whole
+window repaint becomes one frame instead of one frame per rectangle. IPC
+keeps per-sender order, so the `COMPOSE` reply proves every earlier paint
+of that batch is already in the surface; a batch whose app dies mid-paint
+is released by a 64-tick watchdog.
 
 `xy = x<<16|y` everywhere. A window is an OUTER rectangle: the
 compositor paints an opaque frame, a `CHROME_H` 24 px title band and the
@@ -570,6 +587,46 @@ same errors. While it is open the display server keeps the keyboard
 cannot leak into the TTY, and a press outside cancels without also reaching
 the icon or window under the pointer.
 
+### Application compartments (built)
+
+An application is a standalone ELF under `apps/<name>/`, not code inside
+the display server. The desktop keeps one registry row per app
+(`app_slots[]` in `gui_hw.c`): the initrd index it launches, the
+compartment tid it got (0 while not running) and the window it created
+(`APP_WIN_NONE` when none). The window title stays the app's own
+`WM_TITLE`, so the taskbar and caption need no second name. Launching goes through `V2_INV_SPAWN` into the
+first `T_DEAD` slot of tid 11..19; the app then creates its own window
+with `WM_CREATE` and the server records it against the sending tid.
+Launching a running app raises its live window instead of starting a
+second copy, and when that window goes away the registry row clears so the
+next launch spawns again. `SPAWN` may hand back a recycled slot whose
+previous occupant died without closing its window, and the child can create
+its own window before the spawn call returns, so the reaping happens on the
+`WM_CREATE` instead: the server keeps the window being created and destroys
+every other window that tid still owns (`wm_destroy_owned_except`). An app
+that finishes returns from `app_main`, which enters `u_exit()` (`T_DEAD`),
+and its compartment is available to the next launch.
+
+`apps/lib/app.h` is the entire client library: header-only, `stdint.h`
+only, no libc. It packs the window calls and buffers input events that
+arrive while a call waits for its reply. Paints go out with `ASEND` and
+`GUI_RPC_SILENT`; the library flushes every eight calls and at `app_sync`
+(the blocking `COMPOSE` barrier), which keeps the server's 32-slot endpoint
+queue from overflowing and gives one composite per repaint.
+`apps/start.S` is the entry: it sets `gp`, calls `app_main` and parks if
+`app_main` returns. The font and its advance table are the server's own
+(`gui/font_ui.h`, `gui/text.h`), so a client positions a text run exactly
+where the server inks it; `gui/calc.h` keeps the Calculator model and
+geometry (including `calc_key_name`) shared by the app and the server's
+fallback panel.
+
+Adding an app is four edits: a rule in `userspace/Makefile`, an entry in
+`tools/mkinitrd.sh` (which regenerates `kernel/initrd_data.c`), a
+`shell_programs.h` row pinned by `tests/test_shell_programs.c`, and an
+`app_slots[]` row. Calculator (initrd 12) is migrated; a build without
+`build/calc.elf` still gets the old server-hosted panel, so the fallback
+is what remains to remove once every image ships the ELF.
+
 ### Browser and the encrypted tunnel (built)
 
 The browser is another server-hosted window (window id 8, 400×300 client,
@@ -681,10 +738,12 @@ because this kernel has an initrd and a vault rather than a general VFS.
 The view is honest about that: a drive letter would describe a namespace the
 machine does not have. Deleting marks a node and Trash lists the marked
 nodes; restore clears the mark, so a restored folder brings its children
-back because nothing was ever copied. The other seven slots are the
-server's own application windows (ids 0, 1, 4..8), opened from the Start
-menu and painted the same way — the browser is id 8. Icon cells are redrawn
-through `desktop_icon_redraw` when a selection changes.
+back because nothing was ever copied. The server still hosts the windows
+it owns (ids 0..8: Editor 1, Explorer 2, Trash 3, Minesweeper 4, Paint 5,
+Solitaire 6, Character Map 7, Browser 8), opened from the Start menu and
+painted the same way — id 0 is the Calculator's fallback panel only. The
+Calculator itself is the first standalone app (above). Icon cells are
+redrawn through `desktop_icon_redraw` when a selection changes.
 
 The boot demo (`kernel/user.c`, immediates only, no literals, no globals)
 creates two overlapping windows, fills and labels both client areas, calls

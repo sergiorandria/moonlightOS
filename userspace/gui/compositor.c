@@ -242,11 +242,13 @@ int wm_destroy(uint32_t id)
     return 0;
 }
 
-int wm_destroy_owned(uint8_t owner)
+int wm_destroy_owned_except(uint8_t owner, uint32_t keep)
 {
     int n = 0;
     for (uint32_t id = 0; id < (uint32_t)WM_N; id++)
     { /* bound: WM_N */
+        if (id == keep)
+            continue;
         if (wm_win[id].used && wm_win[id].owner == owner)
         {
             if (wm_destroy(id) == 0)
@@ -254,6 +256,11 @@ int wm_destroy_owned(uint8_t owner)
         }
     }
     return n;
+}
+
+int wm_destroy_owned(uint8_t owner)
+{
+    return wm_destroy_owned_except(owner, (uint32_t)WM_N);
 }
 
 int wm_raise(uint32_t id)

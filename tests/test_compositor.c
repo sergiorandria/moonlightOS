@@ -200,6 +200,15 @@ int main(void)
     CHECK(wm_destroy_owned(11) == 1 && wm_owner(0) == (int)WM_OWNER_NONE,
           "reap by owner removes only that tid's windows");
     CHECK(wm_owner(1) == 0, "another owner survives the reap");
+    /* A recycled compartment creates its new window before the spawn call
+     * returns, so the create path reaps by owner *except* the new window
+     * instead of destroying by tid and racing the child. */
+    reset();
+    CHECK(wm_create_owned(0, 0, 20, 40, 48, 11) == 0, "stale client window");
+    CHECK(wm_create_owned(2, 10, 20, 40, 48, 11) == 0, "new window, same tid");
+    CHECK(wm_destroy_owned_except(11, 2) == 1 && wm_owner(0) == (int)WM_OWNER_NONE,
+          "create reaps the recycled tid's older window");
+    CHECK(wm_owner(2) == 11, "the window being created survives the reap");
     /* Every surface slot taken: no client id left, and the console (which
      * has no surface) is never handed to an app. */
     reset();

@@ -32,6 +32,8 @@
  *   [4] tty.elf        (-> tid 4, line discipline)
  *   [5..9] UNUSED holes (sparse slots, lookup rejects)
  *   [10] gui.elf       (-> tid 10, hardware driver)
+ *   [11] native.elf    (optional; `linux 11`)
+ *   [12] calc.elf      (Calculator app, spawned on demand by the server)
  * qrexec/adminvm/firewall/net/vault/cryptblk/ls/cat/echo/hello are NOT
  * packed (no entry): lookup returns -1 so nothing executes a wrong image.
  * Holes keep indices pinned (mkinitrd emits size-0 sparse slots). */
@@ -53,6 +55,9 @@ static const shell_program_t shell_programs[] = {
     {"console", 3, 0},
     {"tty", 4, 0},
     {"gui", 10, 0},
+
+    /* Applications (standalone ELFs, spawned on demand by the desktop) */
+    {"calc", 12, 0},
 
     /* End marker */
     {NULL, 0, 0},

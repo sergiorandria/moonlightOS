@@ -58,7 +58,7 @@ CFLAGS_V2 = --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64 \
             -MMD -MP
 LDFLAGS_V2 = --target=riscv64-unknown-elf -fuse-ld=lld -nostdlib -T v2_user.ld
 
-all: build/hello.elf build/moonsh.elf build/linux_demo.elf build/ls.elf build/cat.elf build/echo.elf build/mem_server.elf build/console.elf build/tty.elf build/net.elf build/vault.elf build/cryptblk.elf build/gui.elf build/linuxdemo.elf build/native.elf drivers libc
+all: build/hello.elf build/moonsh.elf build/linux_demo.elf build/ls.elf build/cat.elf build/echo.elf build/mem_server.elf build/console.elf build/tty.elf build/net.elf build/vault.elf build/cryptblk.elf build/gui.elf build/linuxdemo.elf build/native.elf build/calc.elf drivers libc
 
 # Linux ABI demo: a program written against Linux syscall numbers only
 # (initrd index 5, spawned by the shell's `linux` builtin with
@@ -86,6 +86,22 @@ build/native.elf: native/hello.c
 	else \
 		$(ZIG) cc -target riscv64-linux-musl -static-pie -O2 -fPIE -s -o $@ $< && ls -lh $@; \
 	fi
+
+# ---- Standalone apps -----------------------------------------------------
+# One ELF per application, spawned on demand by the display server into an
+# app compartment (kernel T_APP_FIRST..T_APP_LAST). An app links only the
+# client side: apps/lib/app.h speaks the display RPCs and owns no hardware.
+# The shared headers are prerequisites because a geometry or font change in
+# gui/ must rebuild every app that paints with it.
+APP_HDRS := ../apps/lib/app.h gui/display.h gui/chrome.h gui/text.h \
+            gui/font_ui.h gui/calc.h gui/input.h include/services/v2_uabi.h \
+            include/services/ipc_protocol.h
+
+build/calc.elf: ../apps/calc/main.c ../apps/start.S v2_user.ld $(APP_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS_V2) -I . $(LDFLAGS_V2) -Wl,--no-undefined -o $@ \
+	    ../apps/calc/main.c ../apps/start.S
+	ls -lh $@
 
 build/mem_server.elf: mem_server/v2_main.c lib/v2_start.S v2_user.ld
 	@mkdir -p build

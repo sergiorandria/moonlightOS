@@ -1,7 +1,8 @@
 /* tests/test_shell_programs.c — pins userspace/shell_programs.h to the
  * tools/mkinitrd.sh ELFS order (single source of truth, production
  * microkernel layout):
- *   0 mem_server, 1 moonsh, 2 UNUSED, 3 console, 4 tty, 5-9 UNUSED, 10 gui.
+ *   0 mem_server, 1 moonsh, 2 UNUSED, 3 console, 4 tty, 5-9 UNUSED, 10 gui,
+ *   11 native, 12 calc.
  * A stale table executes the WRONG image (isolation violation), so any
  * mkinitrd.sh reorder must update shell_programs.h + this test together.
  *
@@ -13,8 +14,8 @@
 
 /* Strong initrd TOC for the host test: the header's weak symbols resolve
  * to these, exercising shell_get_program_size()'s real lookup path. */
-const uint32_t initrd_num_files = 11;
-const initrd_file_entry_t initrd_files[11] = {
+const uint32_t initrd_num_files = 13;
+const initrd_file_entry_t initrd_files[13] = {
     {0, 4096},     /* 0 mem_server */
     {4096, 8192},  /* 1 moonsh */
     {0, 0},        /* 2 UNUSED */
@@ -22,6 +23,8 @@ const initrd_file_entry_t initrd_files[11] = {
     {14336, 1024}, /* 4 tty */
     {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, /* 5..9 UNUSED */
     {15360, 16384}, /* 10 gui */
+    {31744, 0},     /* 11 native (optional) */
+    {31744, 26624}, /* 12 calc (Calculator app) */
 };
 
 #define CHECK(c)                                                                                                       \
@@ -42,6 +45,7 @@ int main(void)
     CHECK(shell_lookup_program("console") == 3);
     CHECK(shell_lookup_program("tty") == 4);
     CHECK(shell_lookup_program("gui") == 10);
+    CHECK(shell_lookup_program("calc") == 12);
     /* Unpacked names + UNUSED holes must not resolve (no wrong-image). */
     CHECK(shell_lookup_program("qrexec") == -1);
     CHECK(shell_lookup_program("adminvm") == -1);
@@ -62,6 +66,7 @@ int main(void)
     CHECK(shell_get_program_size("console") == 2048);
     CHECK(shell_get_program_size("tty") == 1024);
     CHECK(shell_get_program_size("gui") == 16384);
+    CHECK(shell_get_program_size("calc") == 26624);
     CHECK(shell_get_program_size("cat") == 0); /* unpacked */
     CHECK(shell_get_program_size("") == 0);
 

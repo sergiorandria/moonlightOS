@@ -31,6 +31,8 @@ ELF_DIR="userspace/build"
 #   Index 8  → tid 8 (vault service - FDE key management)
 #   Index 9  → tid 9 (cryptblk driver - FDE block storage)
 #   Index 10 → tid 10 (gui service - hardware driver)
+#   Index 11 → the unmodified Linux program (`linux 11`), optional
+#   Index 12 → Calculator app (spawned on demand by the display server)
 ELFS=(
     "mem_server.elf"      # 0 → tid 2
     "moonsh.elf"          # 1 → tid 1 (shell application)
@@ -50,6 +52,10 @@ ELFS=(
                           #    on demand: `linux 11`. Optional: without zig
                           #    the slot stays empty and the command fails
                           #    cleanly instead of booting the wrong image.
+    "calc.elf"            # 12 Calculator app: a standalone ELF the display
+                          #    server spawns into an app compartment (11..19)
+                          #    on demand. Apps own a window through the client
+                          #    ABI; none of their code lives in the server.
 )
 REQUIRED="mem_server.elf"
 
