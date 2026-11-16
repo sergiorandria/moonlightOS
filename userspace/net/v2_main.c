@@ -303,6 +303,14 @@ _Static_assert(sizeof(struct net_dma_desc) == 16u, "net_dma_desc must mirror v2_
 /* ~2s @10MHz timebase + iteration backstop (the time bound fires first). */
 #define NET_IRQ_TIMEOUT_TICKS 20000000UL
 #define NET_POLL_BOUND 2000000
+/* The two boot probes that leave the guest's own subnet - DHCP and DNS -
+ * run under a longer ceiling. DHCP is answered by slirp itself, but DNS is
+ * forwarded to the HOST resolver, and a cold lookup on a distant or busy
+ * resolver can easily outlive the in-guest 2 s round-trip budget while the
+ * answer is still on its way; a timed-out probe is a hard verify failure,
+ * not a retry. Both probes return the moment a usable answer lands, so the
+ * longer limit costs nothing on the common path. */
+#define NET_BOOT_PROBE_TICKS 60000000UL /* ~6s @10MHz */
 
 /* Used ring, written by the DEVICE at NET_USED_OFF inside our ring frame
  * (the kernel writes desc[16] @0 and avail @256; kernel/dma_window.h owns the
@@ -972,7 +980,7 @@ static void net_boot_dns(struct net_wire *w, uint8_t *tmp, unsigned long tcap, u
             return;
         }
         u_yield();
-        if (u_rdtime() - t0 > (uint64_t)NET_IRQ_TIMEOUT_TICKS)
+        if (u_rdtime() - t0 > (uint64_t)NET_BOOT_PROBE_TICKS)
             break;
     }
     /* Deadline with nothing usable: report, clean up, fall through to
@@ -1069,7 +1077,7 @@ static void net_boot_dhcp(struct net_wire *w, uint8_t *tmp, unsigned long tcap, 
             (void)net_rx_post(w);
         }
         u_yield();
-        if (u_rdtime() - t0 > (uint64_t)NET_IRQ_TIMEOUT_TICKS)
+        if (u_rdtime() - t0 > (uint64_t)NET_BOOT_PROBE_TICKS)
             break;
     }
     if (!got_offer)
@@ -1138,7 +1146,7 @@ static void net_boot_dhcp(struct net_wire *w, uint8_t *tmp, unsigned long tcap, 
             (void)net_rx_post(w);
         }
         u_yield();
-        if (u_rdtime() - t0 > (uint64_t)NET_IRQ_TIMEOUT_TICKS)
+        if (u_rdtime() - t0 > (uint64_t)NET_BOOT_PROBE_TICKS)
             break;
     }
     if (!got_ack)

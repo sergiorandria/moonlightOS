@@ -235,11 +235,15 @@ owner: it brings up the queue pair through the kernel DMA window, then runs
 a live stack (`userspace/net/*.h`: Ethernet/ARP/IPv4/ICMP/UDP/TCP codecs,
 `stack.c` classification, `arp_cache.c` table, `dhcp.c`, `dns.c`,
 `sock.c` socket table) and boots one self-test per layer, each a real
-round-trip with a ~2s `rdtime` deadline: link-status bit → `NET: link up`,
+round-trip with a `rdtime` deadline: link-status bit → `NET: link up`,
 60B gratuitous ARP → `NET: tx ok`, DHCP DISCOVER/OFFER/REQUEST/ACK →
 `NET: dhcp <ip>`, an `example.com` A query → `NET: dns <ip>`, one ICMP echo
 to the gateway → `NET: ping <ms>ms`, and an active open to the gateway's
 port 80 → `NET: tcp open` (silent timeout on backends that refuse it). The
+in-guest probes use ~2 s; DHCP and DNS get ~6 s (`NET_BOOT_PROBE_TICKS`)
+because slirp forwards DNS to the host resolver, where a cold lookup on a
+distant or busy resolver can outlive 2 s while the answer is still coming —
+and a timed-out boot probe is a hard verify failure, not a retry. The
 RX window keeps exactly one chain in flight, so every probe re-posts the
 chain on the way out — including its success path; a probe that returned
 early without re-posting would silently deafen the NIC (that bug is what
