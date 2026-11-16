@@ -1,9 +1,9 @@
 /* tests/test_explorer.c - KATs for userspace/gui/explorer.h.
  *
- * The model is the interesting part of My Computer and the Recycle Bin:
- * which entries a folder lists, what a delete hides, what a restore brings
- * back and what an emptied bin must never resurrect. It is pure, so it is
- * checked here instead of on a framebuffer.
+ * The model is the interesting part of File System and Trash: which entries
+ * a directory lists, what a delete hides, what a restore brings back and what
+ * an emptied bin must never resurrect. It is pure, so it is checked here
+ * instead of on a framebuffer.
  */
 #include <stdio.h>
 #include <string.h>
@@ -21,23 +21,24 @@ int main(void) {
     ex_init(&st);
     CHECK(st.folder == 0u && st.trash_n == 0u && st.hist_n == 0u);
     CHECK(ex_live(&st, 0) && ex_live(&st, 7));
-    CHECK(ex_child_count(&st, 0) == 3);
-    CHECK(ex_child_nth(&st, 0, 0) == 1);   /* Local Disk (C:) */
-    CHECK(ex_child_nth(&st, 0, 1) == 2);   /* Shared Documents */
-    CHECK(ex_child_nth(&st, 0, 2) == 3);   /* CD Drive (D:) */
-    CHECK(ex_child_nth(&st, 0, 3) == (uint32_t)EX_NONE);
-    CHECK(strcmp(ex_name(1), "Local Disk (C:)") == 0);
+    CHECK(ex_child_count(&st, 0) == 6);
+    CHECK(ex_child_nth(&st, 0, 0) == 1);   /* bin */
+    CHECK(ex_child_nth(&st, 0, 1) == 2);   /* etc */
+    CHECK(ex_child_nth(&st, 0, 5) == 6);   /* usr */
+    CHECK(ex_child_nth(&st, 0, 6) == (uint32_t)EX_NONE);
+    CHECK(strcmp(ex_name(1), "bin") == 0);
+    CHECK(ex_kind(0) == (uint8_t)EX_KIND_ROOT);
 
-    /* Path spelling: root first, backslash between levels. */
-    CHECK(ex_path(&st, path, sizeof(path)) == 11u);
-    CHECK(strcmp(path, "My Computer") == 0);
+    /* Path spelling is the Linux one: "/" at the root, "/bin" below it. */
+    CHECK(ex_path(&st, path, sizeof(path)) == 1u);
+    CHECK(strcmp(path, "/") == 0);
     ex_goto(&st, 1);
     CHECK(st.folder == 1u && st.hist_n == 1u);
-    ex_path(&st, path, sizeof(path));
-    CHECK(strcmp(path, "My Computer\\Local Disk (C:)") == 0);
-    CHECK(ex_child_count(&st, 1) == 5);
-    CHECK(strcmp(ex_name(ex_child_nth(&st, 1, 0)), "Documents and Settings") == 0);
-    /* A file is not a folder: navigating into one is refused. */
+    CHECK(ex_path(&st, path, sizeof(path)) == 4u);
+    CHECK(strcmp(path, "/bin") == 0);
+    CHECK(ex_child_count(&st, 1) == 2);
+    CHECK(strcmp(ex_name(ex_child_nth(&st, 1, 0)), "moonsh") == 0);
+    /* A file is not a directory: navigating into one is refused. */
     ex_goto(&st, 7);
     CHECK(st.folder == 1u && st.hist_n == 1u);
 
@@ -53,11 +54,11 @@ int main(void) {
     ex_up(&st);
     CHECK(st.folder == 0u);
 
-    /* Delete a file: it leaves the folder listing and enters the bin. */
+    /* Delete a file: it leaves the directory listing and enters the bin. */
     ex_goto(&st, 1);
     CHECK(ex_delete(&st, 7) == 1);
     CHECK(!ex_live(&st, 7));
-    CHECK(ex_child_count(&st, 1) == 4);
+    CHECK(ex_child_count(&st, 1) == 1);
     CHECK(ex_trash_count(&st) == 1u && ex_trash_at(&st, 0) == 7u);
     /* Deleting it twice is a no-op, not a duplicate entry. */
     CHECK(ex_delete(&st, 7) == 0);
@@ -66,50 +67,51 @@ int main(void) {
     /* Restore returns it to the same row order. */
     CHECK(ex_restore(&st, 0) == 7u);
     CHECK(ex_live(&st, 7) && ex_trash_count(&st) == 0u);
-    CHECK(ex_child_count(&st, 1) == 5);
-    CHECK(ex_child_nth(&st, 1, 3) == 7u);
+    CHECK(ex_child_count(&st, 1) == 2);
+    CHECK(ex_child_nth(&st, 1, 0) == 7u);
 
-    /* Deleting a FOLDER hides its whole subtree without walking it. */
-    CHECK(ex_delete(&st, 6) == 1); /* WINDOWS */
-    CHECK(!ex_live(&st, 6));
-    CHECK(!ex_live(&st, 9) && !ex_live(&st, 10)); /* moonsh, gui */
-    CHECK(ex_child_count(&st, 1) == 4);
-    /* Restoring the folder brings the children back with it. */
-    CHECK(ex_restore(&st, 0) == 6u);
+    /* Deleting a DIRECTORY hides its whole subtree without walking it. */
+    ex_goto(&st, 0);
+    CHECK(ex_delete(&st, 2) == 1); /* etc */
+    CHECK(!ex_live(&st, 2));
+    CHECK(!ex_live(&st, 9) && !ex_live(&st, 10)); /* passwd, motd */
+    CHECK(ex_child_count(&st, 0) == 5);
+    /* Restoring the directory brings the children back with it. */
+    CHECK(ex_restore(&st, 0) == 2u);
     CHECK(ex_live(&st, 9) && ex_live(&st, 10));
 
-    /* A drive and the root are not deletable: the explorer would have
-     * nowhere to stand. */
+    /* The root is not deletable: the explorer would have nowhere to stand.
+     * Unlike the old drive-letter model, every non-root directory is a real
+     * directory here, so bin/etc are deletable like any other. */
     CHECK(ex_delete(&st, 0) == 0);
-    CHECK(ex_delete(&st, 1) == 0);
     CHECK(ex_delete(&st, 99) == 0);
     CHECK(ex_trash_count(&st) == 0u);
 
     /* Emptying the bin purges: restore can never bring a purged node back,
      * and the listing stays short. */
-    CHECK(ex_delete(&st, 8) == 1); /* moonlight.log */
+    CHECK(ex_delete(&st, 8) == 1); /* ls */
     ex_empty_trash(&st);
     CHECK(ex_trash_count(&st) == 0u);
     CHECK(ex_purged(&st, 8) && !ex_live(&st, 8));
     CHECK(ex_restore(&st, 0) == (uint32_t)EX_NONE);
-    CHECK(ex_child_count(&st, 1) == 4);
+    CHECK(ex_child_count(&st, 1) == 1);
 
     /* A second bin session starts clean. */
     ex_init(&st);
     CHECK(ex_live(&st, 8) && !ex_purged(&st, 8));
 
     /* Delete greys out where the model refuses the node: the toolbar and
-     * ex_delete() read one predicate, so a drive can never offer a Delete
+     * ex_delete() read one predicate, so the root can never offer a Delete
      * that silently does nothing. */
     {
         ex_state_t d;
         ex_init(&d);
         CHECK(ex_deletable(0u) == 0); /* the root */
-        CHECK(ex_deletable(1u) == 0); /* a drive */
-        CHECK(ex_deletable(2u) == 1); /* a folder */
+        CHECK(ex_deletable(1u) == 1); /* a directory */
+        CHECK(ex_deletable(2u) == 1); /* a directory */
         CHECK(ex_deletable(7u) == 1); /* a file */
         CHECK(ex_deletable((uint32_t)EX_NODES) == 0);
-        CHECK(ex_delete(&d, 1u) == 0 && ex_trash_count(&d) == 0u);
+        CHECK(ex_delete(&d, 0u) == 0 && ex_trash_count(&d) == 0u);
     }
 
     /* ---- geometry ---------------------------------------------------- *

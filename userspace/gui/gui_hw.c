@@ -1400,7 +1400,7 @@ static void desktop_console_frame(void)
  * caption, not a tinted glyph) and a second click activates, which is the
  * whole of "double-click" without needing a clock. */
 static int icon_selected = -1;
-static const char *const icon_labels[ICON_N] = {"My Computer", "Recycle Bin"};
+static const char *const icon_labels[ICON_N] = {"File System", "Trash"};
 
 static void desktop_icon_paint(uint32_t i)
 {
@@ -1552,15 +1552,15 @@ static void surf_button(uint32_t sid, uint32_t x, uint32_t y, uint32_t w, uint32
 }
 
 /* Explorer type column, derived from the node name so the node table stays
- * the single source of truth for what an entry is. */
+ * the single source of truth for what an entry is. "Directory" is the Linux
+ * word for a folder; there is no drive type here because the tree starts at
+ * the filesystem root rather than at a drive letter. */
 static const char *ex_type_name(uint32_t id)
 {
     const char *s = ex_name(id);
     uint32_t n = 0;
-    if (ex_kind(id) == (uint8_t)EX_KIND_DRIVE)
-        return "Local Disk";
-    if (ex_kind(id) == (uint8_t)EX_KIND_FOLDER)
-        return "File Folder";
+    if (ex_kind(id) == (uint8_t)EX_KIND_FOLDER || ex_kind(id) == (uint8_t)EX_KIND_ROOT)
+        return "Directory";
     while (s[n] != '\0' && n < 64u) /* bound: 64 */
         n++;
     if (n >= 4u && s[n - 4u] == '.' && s[n - 1u] == 't')
@@ -1572,9 +1572,7 @@ static const char *ex_type_name(uint32_t id)
 
 static const char *const *ex_icon_art(uint32_t id)
 {
-    if (ex_kind(id) == (uint8_t)EX_KIND_DRIVE)
-        return icon_drive;
-    if (ex_kind(id) == (uint8_t)EX_KIND_FOLDER)
+    if (ex_kind(id) == (uint8_t)EX_KIND_FOLDER || ex_kind(id) == (uint8_t)EX_KIND_ROOT)
         return icon_folder;
     return icon_file;
 }
@@ -2725,7 +2723,7 @@ static int charmap_key(uint16_t code)
     return 1;
 }
 
-/* ---- My Computer (window id 2) --------------------------------------- */
+/* ---- File System (window id 2) --------------------------------------- */
 #define EXPLORER_WIN_ID 2u
 #define EXPLORER_WIN_X 296u
 #define EXPLORER_WIN_Y 132u
@@ -2864,7 +2862,7 @@ static void explorer_click(uint32_t lx, uint32_t ly)
     frame_dirty = 1;
 }
 
-/* ---- Recycle Bin (window id 3) --------------------------------------- */
+/* ---- Trash (window id 3) --------------------------------------------- */
 #define TRASH_WIN_ID 3u
 #define TRASH_WIN_X 88u
 #define TRASH_WIN_Y 156u
@@ -2883,7 +2881,7 @@ static void trash_fill(void)
     uint32_t r, n = ex_trash_count(&ex);
     char line[24];
 
-    /* Same command band and header as My Computer: the two windows are one
+    /* Same command band and header as File System: the two windows are one
      * application, so they must not use two different toolbars. */
     surf_fill_rect(sid, 0, 0, TR_CLIENT_W, EX_TOOLBAR_H, WIN98_FACE);
     surf_fill_rect(sid, 0, EX_TOOLBAR_H - 1u, TR_CLIENT_W, 1u, WIN98_SHADOW);
@@ -2914,7 +2912,7 @@ static void trash_fill(void)
     surf_fill_rect(sid, 0, TR_STATUS_Y, TR_CLIENT_W, 1u, WIN98_SHADOW);
     surf_fill_rect(sid, 0, TR_STATUS_Y + 1u, TR_CLIENT_W, EX_STATUS_H - 1u, WIN98_FACE);
     if (n == 0u)
-        surf_text(sid, 6u, TR_STATUS_Y + 3u, "The Recycle Bin is empty", WIN98_TEXT_DIS, WIN98_FACE);
+        surf_text(sid, 6u, TR_STATUS_Y + 3u, "Trash is empty", WIN98_TEXT_DIS, WIN98_FACE);
     else
     {
         status_line(n, n == 1u ? "item" : "items", line, (uint32_t)sizeof(line));
@@ -3703,13 +3701,13 @@ static void desktop_open_panel(uint32_t id, uint32_t x, uint32_t y, uint32_t w, 
 static void desktop_open_explorer(void)
 {
     desktop_open_panel(EXPLORER_WIN_ID, EXPLORER_WIN_X, EXPLORER_WIN_Y, EXPLORER_WIN_W, EXPLORER_WIN_H,
-                       "My Computer", explorer_fill);
+                       "File System", explorer_fill);
 }
 
 static void desktop_open_trash(void)
 {
     desktop_open_panel(TRASH_WIN_ID, TRASH_WIN_X, TRASH_WIN_Y, TRASH_WIN_W, TRASH_WIN_H,
-                       "Recycle Bin", trash_fill);
+                       "Trash", trash_fill);
 }
 
 /* Calculator and Minesweeper open the same way every server window does; the
@@ -4156,7 +4154,7 @@ static void lfb_taskbar(void)
     }
 }
 
-/* Menu entry glyphs: a monitor for My Computer, a blue help tile for
+/* Menu entry glyphs: a monitor for File System, a blue help tile for
  * Help and Support. Both are painted inside a CHROME_MENU_GLYPH box, so
  * the label column never shifts between rows. */
 static void menu_glyph(uint32_t gx, uint32_t gy, int which)
@@ -4249,8 +4247,8 @@ static void lfb_start_panel(int hover)
     uint32_t px = 2u, py = chrome_panel_y();
     uint32_t r;
     static const char *const labels[CHROME_MENU_N] = {
-        "My Computer", "Browser", "Text Editor", "Calculator", "Minesweeper",
-        "Paint", "Solitaire", "Character Map", "Recycle Bin", "Run...",
+        "File System", "Browser", "Text Editor", "Calculator", "Minesweeper",
+        "Paint", "Solitaire", "Character Map", "Trash", "Run...",
         "Restart", "Turn Off Computer"};
 
     lfb_fill(px, py, (uint32_t)CHROME_PANEL_W, (uint32_t)CHROME_PANEL_H, WIN98_FACE);
@@ -4383,7 +4381,8 @@ static void run_submit(void)
             cmd[i] = (char)(cmd[i] + 32);
     run_close();
 
-    if (run_eq(cmd, "explorer") || run_eq(cmd, "computer") || run_eq(cmd, "my computer"))
+    if (run_eq(cmd, "explorer") || run_eq(cmd, "computer") || run_eq(cmd, "my computer") ||
+        run_eq(cmd, "files") || run_eq(cmd, "file system"))
         desktop_open_explorer();
     else if (run_eq(cmd, "edit") || run_eq(cmd, "editor") || run_eq(cmd, "notepad"))
         desktop_open_editor();

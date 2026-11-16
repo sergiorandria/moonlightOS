@@ -17,7 +17,7 @@
 #include "rect.h"
 #include "surf.h"
 
-#define WM_N 9 /* ids 0..8: Calculator, Editor, My Computer, Recycle Bin, Minesweeper,
+#define WM_N 9 /* ids 0..8: Calculator, Editor, File System, Trash, Minesweeper,
                 * Paint, Solitaire, Character Map, Browser */
 #define WM_TITLE_H CHROME_H
 #define WM_TITLE_MAX 16 /* bytes, NUL-terminated */

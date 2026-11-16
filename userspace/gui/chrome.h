@@ -72,8 +72,8 @@
  * way to reach power, and the shell stays the only thread allowed to issue
  * it (chrome_menu_action() is what turns a row into a request). */
 #define CHROME_MENU_N 12
-#define CHROME_MENU_ACT_COMPUTER 1u   /* open My Computer (the explorer) */
-#define CHROME_MENU_ACT_TRASH 2u      /* open the Recycle Bin */
+#define CHROME_MENU_ACT_COMPUTER 1u   /* open File System (the explorer) */
+#define CHROME_MENU_ACT_TRASH 2u      /* open Trash */
 #define CHROME_MENU_ACT_RUN 3u        /* open the Run dialog (text entry) */
 #define CHROME_MENU_ACT_RESTART 4u    /* reboot the machine */
 #define CHROME_MENU_ACT_OFF 5u        /* power the machine off */

@@ -384,7 +384,7 @@ int main(void) {
      * whole point) without collapsing, and a narrow letter must not be given
      * a whole cell. */
     {
-        const char *s = "My Computer";
+        const char *s = "File System";
         uint32_t w = 0, n;
         for (n = 0; s[n] != '\0'; n++)
         {

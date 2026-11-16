@@ -1,17 +1,19 @@
-/* userspace/gui/explorer.h - My Computer + Recycle Bin: model and geometry.
+/* userspace/gui/explorer.h - File System + Trash: model and geometry.
  *
  * The display server hosts these two windows in its own address space (it is
  * a userspace ELF, tid 10) exactly like the console frame: no client may
- * paint chrome, and the WM's four surfaces are the whole budget. The model
- * here is deliberately tiny and pure so the interesting behaviour - which
- * entries a folder shows, what a delete does, what a restore re-shows - is
+ * paint chrome, and the WM's surfaces are the whole budget. The model here
+ * is deliberately tiny and pure so the interesting behaviour - which entries
+ * a folder shows, what a delete does, what a restore re-shows - is
  * host-testable without a framebuffer (tests/test_explorer.c).
  *
- * The "file system" is a fixed table of nodes: this kernel has an initrd and
- * a vault, not a general VFS, so inventing a tree is the honest way to demo
- * an explorer. Deletion marks a node; the Recycle Bin lists the marked
- * nodes; restore clears the mark. Nothing is copied, so a restored folder
- * brings its children back with it.
+ * The tree is the Linux one, not a Windows drive letter: `/` is the root and
+ * its children are the directories a Linux user actually looks at. It is
+ * still a fixed table - this kernel has an initrd and a vault, not a general
+ * VFS - so the display is a faithful *view* of a small namespace rather than
+ * a drive enumeration that does not exist. Deletion marks a node; Trash
+ * lists the marked nodes; restore clears the mark. Nothing is copied, so a
+ * restored folder brings its children back with it.
  *
  * Portable C99, stdint.h only, no allocation, no host calls.
  */
@@ -22,9 +24,8 @@
 
 /* ---- node kinds -------------------------------------------------------- */
 #define EX_KIND_ROOT 0
-#define EX_KIND_DRIVE 1
-#define EX_KIND_FOLDER 2
-#define EX_KIND_FILE 3
+#define EX_KIND_FOLDER 1
+#define EX_KIND_FILE 2
 
 #define EX_NODES 12
 #define EX_NONE 0xFFu
@@ -37,20 +38,23 @@ typedef struct
 } ex_node_t;
 
 /* Table order is display order inside a folder, and a node id is its index,
- * so the same entry always appears in the same row. */
+ * so the same entry always appears in the same row. The root is "/" and the
+ * six directories under it are the ones this image actually uses: binaries,
+ * configuration, homes, devices, scratch space and the read-only tree. A
+ * drive letter (C:) would describe a namespace this machine does not have. */
 static const ex_node_t ex_nodes[EX_NODES] = {
-    {"My Computer", EX_KIND_ROOT, EX_NONE},
-    {"Local Disk (C:)", EX_KIND_DRIVE, 0u},
-    {"Shared Documents", EX_KIND_FOLDER, 0u},
-    {"CD Drive (D:)", EX_KIND_DRIVE, 0u},
-    {"Documents and Settings", EX_KIND_FOLDER, 1u},
-    {"Program Files", EX_KIND_FOLDER, 1u},
-    {"WINDOWS", EX_KIND_FOLDER, 1u},
-    {"readme.txt", EX_KIND_FILE, 1u},
-    {"moonlight.log", EX_KIND_FILE, 1u},
-    {"moonsh", EX_KIND_FILE, 6u},
-    {"gui", EX_KIND_FILE, 6u},
-    {"trust.txt", EX_KIND_FILE, 2u},
+    {"/", EX_KIND_ROOT, EX_NONE},
+    {"bin", EX_KIND_FOLDER, 0u},
+    {"etc", EX_KIND_FOLDER, 0u},
+    {"home", EX_KIND_FOLDER, 0u},
+    {"dev", EX_KIND_FOLDER, 0u},
+    {"tmp", EX_KIND_FOLDER, 0u},
+    {"usr", EX_KIND_FOLDER, 0u},
+    {"moonsh", EX_KIND_FILE, 1u},
+    {"ls", EX_KIND_FILE, 1u},
+    {"passwd", EX_KIND_FILE, 2u},
+    {"motd", EX_KIND_FILE, 2u},
+    {"null", EX_KIND_FILE, 4u},
 };
 
 /* Working state: one delete bit per node plus a LIFO of deleted nodes.
@@ -60,7 +64,7 @@ typedef struct
     uint8_t deleted[EX_NODES];
     uint8_t trash[EX_NODES];
     uint8_t trash_n;
-    uint8_t folder; /* the folder My Computer is showing */
+    uint8_t folder; /* the directory File System is showing */
     uint8_t hist[EX_NODES]; /* Back stack: previous folders, most recent last */
     uint8_t hist_n;
 } ex_state_t;
@@ -142,25 +146,36 @@ static inline uint32_t ex_child_nth(const ex_state_t *st, uint32_t folder, uint3
     return (uint32_t)EX_NONE;
 }
 
-/* Path shown in the address bar: "My Computer\Local Disk (C:)". Built into a
- * caller buffer so the painter never allocates. Returns the length written
- * (excluding the NUL), truncated to cap-1. */
+/* Path shown in the address bar: "/" at the root, "/bin", "/etc/..." below
+ * it. Built into a caller buffer so the painter never allocates. Returns the
+ * length written (excluding the NUL), truncated to cap-1. */
 static inline uint32_t ex_path(const ex_state_t *st, char *buf, uint32_t cap)
 {
     uint32_t chain[8], depth = 0, id = st->folder, len = 0, i;
     if (!ex_id_ok(id) || cap == 0u)
         return 0u;
-    chain[depth++] = id;
-    while (ex_nodes[id].parent != (uint8_t)EX_NONE && depth < 8u)
+    buf[len++] = '/';
+    if (id == 0u /* the root */)
     {
-        id = ex_nodes[id].parent;
+        if (len < cap)
+            buf[len] = '\0';
+        return (len < cap) ? len : cap - 1u;
+    }
+    /* Walk up to (but not including) the root: the root's own name is the
+     * leading slash already written above. */
+    while (id != 0u && ex_nodes[id].parent != (uint8_t)EX_NONE && depth < 8u)
+    {
         chain[depth++] = id;
+        id = ex_nodes[id].parent;
     }
     while (depth-- > 0u)
     {
         const char *s = ex_nodes[chain[depth]].name;
-        if (depth + 1u < (uint32_t)8 && len != 0u && len + 1u < cap)
-            buf[len++] = '\\';
+        if (depth != 0u || len != 1u)
+        {
+            if (len + 1u < cap)
+                buf[len++] = '/';
+        }
         for (i = 0; s[i] != '\0' && len + 1u < cap; i++) /* bound: cap */
             buf[len++] = s[i];
     }
@@ -239,15 +254,14 @@ static inline int ex_nav_step(int sel, uint32_t count, uint32_t action)
     }
 }
 
-/* ---- Recycle Bin ------------------------------------------------------- */
+/* ---- Trash ------------------------------------------------------------- */
 
-/* Only files and folders can be deleted: a drive or the root would leave the
- * explorer nowhere to stand. The toolbar reads this to grey Delete out, so
- * the button and the model can never disagree about what is deletable. */
+/* Only files and folders can be deleted: the root would leave the explorer
+ * nowhere to stand. The toolbar reads this to grey Delete out, so the button
+ * and the model can never disagree about what is deletable. */
 static inline int ex_deletable(uint32_t id)
 {
-    uint8_t k = ex_kind(id);
-    return ex_id_ok(id) && k != (uint8_t)EX_KIND_ROOT && k != (uint8_t)EX_KIND_DRIVE;
+    return ex_id_ok(id) && ex_kind(id) != (uint8_t)EX_KIND_ROOT;
 }
 
 /* Put a node in the bin. A node already in the bin is a no-op rather than a
@@ -362,7 +376,7 @@ static inline int ex_row_at(uint32_t ly)
     return (int)((ly - EX_ROWS_Y) / EX_ROW_H);
 }
 
-/* ---- Recycle Bin geometry ---------------------------------------------- *
+/* ---- Trash geometry ---------------------------------------------------- *
  * Same top strip, but the toolbar holds Restore + Empty. */
 #define TR_CLIENT_W 314u
 #define TR_CLIENT_H 173u
