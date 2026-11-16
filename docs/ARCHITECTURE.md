@@ -522,10 +522,10 @@ re-reads the RTC and composites only if the visible minute changed, so an
 idle desktop costs one MMIO read per second and no frame.
 
 `gui/icons.h` lays out the desktop icon column (one cell, right of the
-console frame) with the same paint/hit-test sharing. An icon's first
+console window) with the same paint/hit-test sharing. An icon's first
 click selects it (painted caption box), a click on the selected icon
 activates it — no timer, so "double-click" needs no clock. Activating
-"My Computer" opens the explorer (window id 2) and "Recycle Bin" opens
+"File System" opens the explorer (window id 2) and "Trash" opens
 the bin (id 3). The demo client creates only ids 0 and 1, so both are the
 server's own surfaces: it owns their pixels and paints the normal WM
 chrome, task button, Close and drag for them. Closing destroys the
@@ -534,8 +534,8 @@ window; the icon recreates it on the next activation.
 The Start button opens a real menu, not a status card: `chrome.h` owns
 the row bands (`chrome_menu_row_y`/`chrome_menu_hit`), so the blue
 highlight the painter draws is exactly the band a press activates. Twelve
-rows exist (`CHROME_MENU_N`): My Computer, Browser, Text Editor, Calculator,
-Minesweeper, Paint, Solitaire, Character Map and Recycle Bin each open a
+rows exist (`CHROME_MENU_N`): File System, Browser, Text Editor, Calculator,
+Minesweeper, Paint, Solitaire, Character Map and Trash each open a
 window, "Run..." opens the command box below, and the last two type the
 matching shell command (`desktop_power_request`) — the display server is
 unprivileged and never issues `V2_POWER` itself, so the shell remains the
@@ -638,9 +638,16 @@ from the same source, so a window drag never smears it. The oversized
 pixels are the point: it reads as a moon at 800×600 while costing 60 KB
 instead of the 1.9 MB a true-colour wallpaper would need. The two windows
 the desktop icons open are the explorer (`gui/explorer.h`, window id 2) and
-the Recycle Bin (window id 3); both paint through `surf_bevel`/`surf_button`,
+the Trash bin (window id 3); both paint through `surf_bevel`/`surf_button`,
 so their toolbars, headers, list selection (`WIN98_SELECT`) and status bars
-use the same relief as the frame around them. The other seven slots are the
+use the same relief as the frame around them. File System shows the Linux
+tree, not a Windows drive letter: `/` with `bin`, `etc`, `home`, `dev`,
+`tmp` and `usr` under it, built from a fixed 12-node table (`gui/explorer.h`)
+because this kernel has an initrd and a vault rather than a general VFS.
+The view is honest about that: a drive letter would describe a namespace the
+machine does not have. Deleting marks a node and Trash lists the marked
+nodes; restore clears the mark, so a restored folder brings its children
+back because nothing was ever copied. The other seven slots are the
 server's own application windows (ids 0, 1, 4..8), opened from the Start
 menu and painted the same way — the browser is id 8. Icon cells are redrawn
 through `desktop_icon_redraw` when a selection changes.
