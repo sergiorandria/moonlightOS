@@ -33,13 +33,17 @@
 
 /* Client layout (the window is this plus the 98 frame). */
 #define ED_TOOLBAR_H 20   /* Save button strip */
-#define ED_STATUS_H 16    /* "Ln, Col" + length, the 98 status bar */
+#define ED_STATUS_H 17  /* 1 px top edge + the 16 px text row */
 #define ED_PAD_X 4u       /* page inset left of column 0 */
 #define ED_PAD_Y 2u       /* page inset above row 0 */
 #define ED_CELL_W 8
 #define ED_CELL_H 16
 #define ED_CLIENT_W (ED_COLS * ED_CELL_W + 2 * (int)ED_PAD_X)
-#define ED_CLIENT_H (ED_TOOLBAR_H + ED_ROWS * ED_CELL_H + ED_STATUS_H)
+/* The page is PAD_Y + ROWS rows tall, so the status strip starts where the
+ * last row ends. Sizing it as TOOLBAR + ROWS only (the old bound) let a full
+ * page overdraw the status bar by the top inset. */
+#define ED_PAGE_H (ED_PAD_Y + ED_ROWS * ED_CELL_H)
+#define ED_CLIENT_H (ED_TOOLBAR_H + ED_PAGE_H + ED_STATUS_H)
 
 /* Toolbar button: one raised "Save" the painter and the hit test share. */
 #define ED_SAVE_X 4u

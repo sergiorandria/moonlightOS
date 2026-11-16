@@ -26,6 +26,7 @@
 #include "gui/display.h"
 #include "gui/font_ui.h"
 #include "gui/text.h"
+#include "services/ipc_protocol.h"
 #include "services/v2_uabi.h"
 
 /* The display server's endpoint (kernel/services.h T_GUI, initrd 10). */
@@ -301,6 +302,61 @@ static inline void app_button(app_t *a, uint32_t x, uint32_t y, uint32_t w, uint
     tx = x + (w - lw) / 2u;
     ty = y + (h - TEXT_GLYPH_H) / 2u + 2u;
     app_text(a, tx, ty, label, lw, enabled ? WIN98_TEXT : WIN98_TEXT_DIS);
+}
+
+/* Fixed-cell run: every glyph sits on an 8-pixel grid. A caret is
+ * positioned at column * TEXT_GLYPH_W, so a proportional run would drift
+ * away from it; the editor page uses this. */
+static inline void app_text_grid(app_t *a, uint32_t x, uint32_t y, const char *s, uint32_t max, uint32_t fg)
+{
+    uint32_t i;
+    for (i = 0; i < max && s[i] != '\0'; i++) /* bound: max */
+        app_paint(a, GUI_RPC_WM_TEXT_RGB, a->win, ((uint64_t)(x + i * TEXT_GLYPH_W) << 16) | y,
+                  ((uint64_t)1u << 24) | (fg & 0x00FFFFFFu), (uint32_t)(uint8_t)s[i]);
+}
+
+/* ---- console ----------------------------------------------------------- *
+ * The console service takes the same key events the desktop's own key
+ * handler sends, and forwards their ASCII to the TTY: that is this
+ * desktop's paste path (there is no clipboard service). Character Map
+ * copies through it and the Editor's Save types the shell command that
+ * writes the page. It is an ordinary message to another service, so an app
+ * needs no extra privilege - but it must pace itself, because the console
+ * drains one message per slice and drops a forward when the TTY queue is
+ * full. */
+#define APP_CONSOLE_TID 3u
+
+typedef union {
+    msg_key_event_t ev;
+    uint64_t w[3]; /* the struct's six 32-bit fields, word-aligned */
+} app_key_event_t;
+
+static inline int app_type_char(char c)
+{
+    app_key_event_t k;
+    k.ev.msg_type = MSG_GUI_KEY_EVENT;
+    k.ev.msg_id = 0u;
+    k.ev.keycode = 0u;
+    k.ev.ascii = (uint32_t)(uint8_t)c;
+    k.ev.modifiers = 0u;
+    k.ev.pressed = 1u;
+    return (int)u_asend(APP_CONSOLE_TID, k.w, 3u);
+}
+
+/* Type a whole string at the console prompt, one character per slice: the
+ * console and TTY each take one message per scheduling round, so yielding
+ * between keys is what keeps a long command from being dropped halfway. A
+ * full queue is retried, never skipped - a half-typed command would run as
+ * a broken one. */
+static inline void app_type(const char *s)
+{
+    while (*s != '\0') /* bound: NUL-terminated */
+    {
+        while (app_type_char(*s) < 0)
+            (void)u_yield();
+        s++;
+        (void)u_yield();
+    }
 }
 
 /* ---- input ------------------------------------------------------------- */

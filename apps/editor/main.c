@@ -1,0 +1,280 @@
+/* apps/editor/main.c - the Text Editor as a standalone app ELF.
+ *
+ * The document model is userspace/gui/editor.h, the same host-tested page
+ * the display server used when the editor was a hosted window; this file is
+ * the client half. It owns a window through lib/app.h and paints its client
+ * area with RPC calls.
+ *
+ * SAVE is the one way out of the page, and it goes through the shell like
+ * every other privileged action on this desktop: the document is serialised
+ * to hex and typed at the prompt as `write [-a] -x /note.txt <bytes>`. The
+ * console accepts key events from any service (that is how the server typed
+ * for the hosted editor too), so the app needs no new privilege - only the
+ * pacing in app_type(), which puts one character on the console per slice.
+ *
+ * The page is a grid: the caret and the click hit test both use
+ * ED_CELL_W/ED_CELL_H, so the glyphs are drawn one per fixed cell
+ * (app_text_grid), never as a proportional run.
+ */
+#include "../lib/app.h"
+
+#include "gui/editor.h"
+#include "gui/input.h"
+
+static app_t app;
+static ed_t ed;
+static int title_dirty; /* the caption still says a different dirty state */
+
+#define ED_PATH "/note.txt"
+#define ED_SAVE_CHUNK 40u /* document bytes per write command */
+#define ED_CMD_MAX 128u
+
+static const char ed_hexdig[16] = {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
+
+/* Notepad's caption tells the user the page has unsaved edits. */
+static void update_title(void)
+{
+    int want = ed.dirty ? 1 : 0;
+    if (want == title_dirty)
+        return;
+    title_dirty = want;
+    app_title(&app, ed.dirty ? "Editor *" : "Editor");
+}
+
+static void paint_row(uint32_t r)
+{
+    uint32_t y = (uint32_t)ED_TOOLBAR_H + ED_PAD_Y + r * (uint32_t)ED_CELL_H;
+    app_fill(&app, 0, y, (uint32_t)ED_CLIENT_W, (uint32_t)ED_CELL_H, WIN98_CLIENT_BG);
+    if (r < (uint32_t)ed.used)
+        app_text_grid(&app, ED_PAD_X, y, ed.line[r], (uint32_t)ED_COLS, WIN98_TEXT);
+}
+
+/* Caret bar: on the column boundary of the cell the next character occupies. */
+static void paint_caret(void)
+{
+    app_fill(&app, ED_PAD_X + (uint32_t)ed.col * (uint32_t)ED_CELL_W,
+             (uint32_t)ED_TOOLBAR_H + ED_PAD_Y + (uint32_t)ed.row * (uint32_t)ED_CELL_H, 2u, (uint32_t)ED_CELL_H,
+             WIN98_TEXT);
+}
+
+static void paint_status(void)
+{
+    char buf[24];
+    uint32_t k = 0, n;
+    uint32_t y = (uint32_t)ED_CLIENT_H - (uint32_t)ED_STATUS_H;
+
+    app_fill(&app, 0, y, (uint32_t)ED_CLIENT_W, (uint32_t)ED_STATUS_H, WIN98_FACE);
+    app_fill(&app, 0, y, (uint32_t)ED_CLIENT_W, 1u, WIN98_SHADOW);
+    buf[k++] = 'L';
+    buf[k++] = 'n';
+    buf[k++] = ' ';
+    k += ui_num_str((uint32_t)ed.row + 1u, buf + k);
+    buf[k++] = ',';
+    buf[k++] = ' ';
+    buf[k++] = 'C';
+    buf[k++] = 'o';
+    buf[k++] = 'l';
+    buf[k++] = ' ';
+    k += ui_num_str((uint32_t)ed.col + 1u, buf + k);
+    buf[k] = '\0';
+    app_text(&app, ED_PAD_X, y + 1u, buf, (uint32_t)ED_CLIENT_W, WIN98_TEXT);
+
+    n = ui_num_str(ed_bytes(&ed), buf);
+    if (n + 6u < (uint32_t)sizeof(buf))
+    {
+        static const char noun[] = " bytes";
+        uint32_t i = 0;
+        while (noun[i] != '\0') /* bound: 6 */
+            buf[n++] = noun[i++];
+        buf[n] = '\0';
+        app_text(&app, (uint32_t)ED_CLIENT_W - 6u - app_text_w(buf), y + 1u, buf, (uint32_t)ED_CLIENT_W, WIN98_TEXT);
+    }
+}
+
+static void paint_page(void)
+{
+    uint32_t r;
+    app_fill(&app, 0, (uint32_t)ED_TOOLBAR_H, (uint32_t)ED_CLIENT_W,
+             (uint32_t)ED_CLIENT_H - (uint32_t)ED_TOOLBAR_H - (uint32_t)ED_STATUS_H, WIN98_CLIENT_BG);
+    for (r = 0; r < (uint32_t)ED_ROWS; r++) /* bound: ED_ROWS */
+        paint_row(r);
+    paint_caret();
+}
+
+static void paint_all(void)
+{
+    app_fill(&app, 0, 0, (uint32_t)ED_CLIENT_W, (uint32_t)ED_TOOLBAR_H, WIN98_FACE);
+    app_fill(&app, 0, (uint32_t)ED_TOOLBAR_H - 1u, (uint32_t)ED_CLIENT_W, 1u, WIN98_SHADOW);
+    app_button(&app, ED_SAVE_X, ED_SAVE_Y, ED_SAVE_W, ED_SAVE_H, "Save", 1);
+    paint_page();
+    paint_status();
+    update_title();
+    app_sync(&app);
+}
+
+/* A key or click changed the page: repaint the rows the caret touched and
+ * the status line, and flush once. A structural edit (a line appeared or
+ * went away) repaints the whole page instead. */
+static void repaint_after(int row_a, int row_b, int structural)
+{
+    if (structural)
+        paint_page();
+    else
+    {
+        paint_row((uint32_t)row_a);
+        if (row_b != row_a)
+            paint_row((uint32_t)row_b);
+        paint_caret();
+    }
+    paint_status();
+    update_title();
+    app_sync(&app);
+}
+
+/* Serialise the page and type it at the shell prompt, one command per line:
+ * the first truncates the file, the rest append. One character per console
+ * slice (app_type) keeps the console/TTY path from dropping a burst. */
+static void save_page(void)
+{
+    uint32_t off = 0, total = ed_bytes(&ed);
+    char cmd[ED_CMD_MAX];
+
+    app_type("\x03"); /* drop any half-typed prompt line first */
+    for (;;)          /* bound: total / ED_SAVE_CHUNK + 1 commands */
+    {
+        const char *pre = off == 0u ? "write -x " ED_PATH " " : "write -a -x " ED_PATH " ";
+        uint32_t c = 0, n = 0;
+        while (pre[c] != '\0' && c + 1u < (uint32_t)sizeof(cmd)) /* bound: 24 */
+        {
+            cmd[c] = pre[c];
+            c++;
+        }
+        while (n < ED_SAVE_CHUNK && off < total && c + 2u < (uint32_t)sizeof(cmd)) /* bound: 40 */
+        {
+            int b = ed_byte(&ed, off, 0);
+            off++;
+            cmd[c++] = ed_hexdig[(b >> 4) & 0xF];
+            cmd[c++] = ed_hexdig[b & 0xF];
+            n++;
+        }
+        cmd[c] = '\0';
+        app_type(cmd);
+        app_type("\n");
+        if (off >= total)
+            break;
+    }
+    ed.dirty = 0u;
+    update_title();
+    app_sync(&app);
+}
+
+/* One key press: 1 when it changed the page. */
+static int key_press(uint32_t code, char ch)
+{
+    int structural = 0, row0 = (int)ed.row;
+    uint8_t used = ed.used;
+
+    switch (code)
+    {
+    case KEY_BACKSPACE:
+        (void)ed_backspace(&ed);
+        break;
+    case KEY_DELETE:
+        (void)ed_delete(&ed);
+        break;
+    case KEY_ENTER:
+    case 96u: /* keypad Enter */
+        (void)ed_newline(&ed);
+        break;
+    case KEY_UP:
+        ed_up(&ed);
+        break;
+    case KEY_DOWN:
+        ed_down(&ed);
+        break;
+    case KEY_LEFT:
+        ed_left(&ed);
+        break;
+    case KEY_RIGHT:
+        ed_right(&ed);
+        break;
+    case KEY_HOME:
+        ed_home(&ed);
+        break;
+    case KEY_END:
+        ed_end(&ed);
+        break;
+    default:
+        if (ch == '\0')
+            return 0;
+        (void)ed_insert(&ed, ch);
+        break;
+    }
+    structural = ed.used != used;
+    /* A join/delete can change the rows below the caret; repaint from the
+     * smaller of the old and new caret row to the last used line. */
+    if (structural)
+        repaint_after(0, 0, 1);
+    else
+        repaint_after(row0, (int)ed.row, 0);
+    return 1;
+}
+
+int app_main(void)
+{
+    app_event_t ev;
+
+    ed_init(&ed);
+    title_dirty = -1;
+    if (app_open(&app, (uint32_t)ED_CLIENT_W, (uint32_t)ED_CLIENT_H, "Editor") != 0)
+        return 1;
+    title_dirty = 0;
+    paint_all();
+
+    for (;;) /* bound: event loop; close returns 0 */
+    {
+        if (!app_next(&app, &ev))
+            break;
+        switch ((uint32_t)ev.w[0])
+        {
+        case GUI_EV_MOUSE_DOWN:
+            if (app_ev_button(&ev) != 1u)
+                break;
+            if (ed_save_hit(app_ev_x(&ev), app_ev_y(&ev)))
+            {
+                save_page();
+                break;
+            }
+            {
+                uint32_t row, col;
+                if (ed_page_hit(app_ev_x(&ev), app_ev_y(&ev), &row, &col))
+                {
+                    int old = (int)ed.row;
+                    ed_place(&ed, row, col);
+                    repaint_after(old, (int)ed.row, 0);
+                }
+            }
+            break;
+        case GUI_EV_KEY: {
+            uint32_t code = (uint32_t)ev.w[2];
+            kbd_modifiers_t mods = {0};
+            if (((uint32_t)ev.w[3] & 0xFFFFu) == 0u) /* press only */
+                break;
+            mods.shift = (((uint32_t)ev.w[3] >> 16) & KEY_MOD_SHIFT) != 0u;
+            mods.ctrl = (((uint32_t)ev.w[3] >> 16) & KEY_MOD_CTRL) != 0u;
+            mods.alt = (((uint32_t)ev.w[3] >> 16) & KEY_MOD_ALT) != 0u;
+            if (mods.ctrl)
+            {
+                if (code == KEY_S)
+                    save_page();
+                break; /* other Ctrl chords belong to the console */
+            }
+            (void)key_press(code, (char)keycode_to_ascii((uint16_t)code, &mods));
+            break;
+        }
+        default:
+            break; /* motion/up/right-click do not change the page */
+        }
+    }
+    return 0;
+}

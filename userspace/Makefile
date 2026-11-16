@@ -58,7 +58,7 @@ CFLAGS_V2 = --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64 \
             -MMD -MP
 LDFLAGS_V2 = --target=riscv64-unknown-elf -fuse-ld=lld -nostdlib -T v2_user.ld
 
-all: build/hello.elf build/moonsh.elf build/linux_demo.elf build/ls.elf build/cat.elf build/echo.elf build/mem_server.elf build/console.elf build/tty.elf build/net.elf build/vault.elf build/cryptblk.elf build/gui.elf build/linuxdemo.elf build/native.elf build/calc.elf build/mines.elf drivers libc
+all: build/hello.elf build/moonsh.elf build/linux_demo.elf build/ls.elf build/cat.elf build/echo.elf build/mem_server.elf build/console.elf build/tty.elf build/net.elf build/vault.elf build/cryptblk.elf build/gui.elf build/linuxdemo.elf build/native.elf build/calc.elf build/mines.elf build/editor.elf drivers libc
 
 # Linux ABI demo: a program written against Linux syscall numbers only
 # (initrd index 5, spawned by the shell's `linux` builtin with
@@ -94,8 +94,8 @@ build/native.elf: native/hello.c
 # The shared headers are prerequisites because a geometry or font change in
 # gui/ must rebuild every app that paints with it.
 APP_HDRS := ../apps/lib/app.h gui/display.h gui/chrome.h gui/text.h \
-            gui/font_ui.h gui/calc.h gui/input.h include/services/v2_uabi.h \
-            include/services/ipc_protocol.h
+            gui/font_ui.h gui/calc.h gui/mines.h gui/editor.h gui/input.h \
+            include/services/v2_uabi.h include/services/ipc_protocol.h
 
 build/calc.elf: ../apps/calc/main.c ../apps/start.S v2_user.ld $(APP_HDRS)
 	@mkdir -p build
@@ -107,6 +107,12 @@ build/mines.elf: ../apps/mines/main.c ../apps/start.S v2_user.ld $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) -I . $(LDFLAGS_V2) -Wl,--no-undefined -o $@ \
 	    ../apps/mines/main.c ../apps/start.S
+	ls -lh $@
+
+build/editor.elf: ../apps/editor/main.c ../apps/start.S v2_user.ld $(APP_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS_V2) -I . $(LDFLAGS_V2) -Wl,--no-undefined -o $@ \
+	    ../apps/editor/main.c ../apps/start.S
 	ls -lh $@
 
 build/mem_server.elf: mem_server/v2_main.c lib/v2_start.S v2_user.ld
@@ -182,7 +188,7 @@ build/tty.elf: tty/main.c tty/tty.c lib/ipc_helpers.c $(LIB) lib/v2_start.S v2_u
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ tty/main.c tty/tty.c lib/ipc_helpers.c $(LIB) lib/v2_start.S
 	ls -lh $@
 
-build/gui.elf: gui/gui_hw.c gui/compositor.c gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c lib/moonlight.c v2_user.ld gui/rect.h gui/pci.h gui/virtio_input.h gui/input.h gui/surf.h gui/wm.h gui/compositor.h gui/chrome.h gui/display.h gui/cursor.h gui/icons.h gui/calc.h gui/mines.h gui/browser.h gui/moon_wall.h crypt/aead.h ../kernel/qube.h
+build/gui.elf: gui/gui_hw.c gui/compositor.c gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c lib/moonlight.c v2_user.ld gui/rect.h gui/pci.h gui/virtio_input.h gui/input.h gui/surf.h gui/wm.h gui/compositor.h gui/chrome.h gui/display.h gui/cursor.h gui/icons.h gui/calc.h gui/mines.h gui/editor.h gui/browser.h gui/moon_wall.h crypt/aead.h ../kernel/qube.h
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) -I gui $(LDFLAGS_V2) -Wl,--no-undefined -o $@ gui/gui_hw.c gui/compositor.c gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c lib/moonlight.c
 	ls -lh $@

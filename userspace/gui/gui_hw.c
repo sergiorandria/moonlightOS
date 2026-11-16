@@ -640,9 +640,11 @@ typedef struct
  * taskbar/caption name is the title the app sends in WM_TITLE. */
 #define APP_CALC 0
 #define APP_MINES 1
+#define APP_EDITOR 2
 static app_slot_t app_slots[] = {
     {12, 0, APP_WIN_NONE}, /* Calculator (initrd 12) */
     {13, 0, APP_WIN_NONE}, /* Minesweeper (initrd 13) */
+    {14, 0, APP_WIN_NONE}, /* Text Editor (initrd 14) */
 };
 #define APP_N ((int)(sizeof(app_slots) / sizeof(app_slots[0])))
 
@@ -1659,31 +1661,11 @@ static void surf_text_grid(uint32_t sid, uint32_t x, uint32_t y, const char *s,
     }
 }
 
-/* Decimal digits of n into buf (no libc here). Returns the length. */
-static uint32_t num_str(uint32_t n, char *buf)
-{
-    char tmp[10];
-    uint32_t i = 0, j;
-    if (n == 0u)
-    {
-        buf[0] = '0';
-        return 1u;
-    }
-    while (n != 0u && i < (uint32_t)sizeof(tmp)) /* bound: 10 */
-    {
-        tmp[i++] = (char)('0' + (int)(n % 10u));
-        n /= 10u;
-    }
-    for (j = 0; j < i; j++) /* bound: 10 */
-        buf[j] = tmp[i - 1u - j];
-    return i;
-}
-
 /* Build "<n> <noun>" for a status bar. Returns nothing: the caller already
  * owns the buffer, and a status line is never longer than 24 bytes. */
 static void status_line(uint32_t n, const char *noun, char *buf, uint32_t cap)
 {
-    uint32_t len = num_str(n, buf);
+    uint32_t len = ui_num_str(n, buf);
     uint32_t i = 0;
     if (len + 2u < cap)
     {
@@ -3323,18 +3305,18 @@ static void editor_fill(void)
     buf[k++] = 'L';
     buf[k++] = 'n';
     buf[k++] = ' ';
-    k += num_str((uint32_t)ed.row + 1u, buf + k);
+    k += ui_num_str((uint32_t)ed.row + 1u, buf + k);
     buf[k++] = ',';
     buf[k++] = ' ';
     buf[k++] = 'C';
     buf[k++] = 'o';
     buf[k++] = 'l';
     buf[k++] = ' ';
-    k += num_str((uint32_t)ed.col + 1u, buf + k);
+    k += ui_num_str((uint32_t)ed.col + 1u, buf + k);
     buf[k] = '\0';
     surf_text(sid, ED_PAD_X, (uint32_t)ED_CLIENT_H - (uint32_t)ED_STATUS_H + 1u, buf, WIN98_TEXT,
               WIN98_FACE);
-    k = num_str(ed_bytes(&ed), buf);
+    k = ui_num_str(ed_bytes(&ed), buf);
     {
         static const char noun[] = " bytes";
         uint32_t i = 0;
@@ -3614,7 +3596,7 @@ static void br_status_text(char *buf, uint32_t cap)
         n = br_str_put(buf, cap, "Tunnel ok: ");
         if (n + 8u < cap)
         {
-            n += num_str((uint32_t)br.status_code, buf + n);
+            n += ui_num_str((uint32_t)br.status_code, buf + n);
             buf[n] = '\0';
             n += br_str_put(buf + n, cap - n, " bytes");
         }
@@ -3626,7 +3608,7 @@ static void br_status_text(char *buf, uint32_t cap)
         if (br.status_code != 0u && n + 12u < cap)
         {
             n += br_str_put(buf + n, cap - n, " (stage ");
-            n += num_str((uint32_t)br.status_code, buf + n);
+            n += ui_num_str((uint32_t)br.status_code, buf + n);
             buf[n] = '\0';
             n += br_str_put(buf + n, cap - n, ")");
         }
@@ -3695,11 +3677,11 @@ static void browser_fill(void)
     br_status_text(status, sizeof(status));
     surf_text(sid, 6u, BR_STATUS_Y + 3u, status, WIN98_TEXT, WIN98_FACE);
     {
-        uint32_t n = num_str((uint32_t)br.scroll + 1u, ind);
+        uint32_t n = ui_num_str((uint32_t)br.scroll + 1u, ind);
         if (n + 1u < sizeof(ind))
         {
             ind[n++] = '/';
-            n += num_str((uint32_t)br.nlines, ind + n);
+            n += ui_num_str((uint32_t)br.nlines, ind + n);
             ind[n] = '\0';
         }
         surf_text(sid, 360u, BR_STATUS_Y + 3u, ind, WIN98_TEXT_DIS, WIN98_FACE);
@@ -4033,6 +4015,10 @@ static void desktop_open_browser(void)
  * that) and re-titles it, because the caption carries the unsaved marker. */
 static void desktop_open_editor(void)
 {
+    /* Standalone app (apps/editor); the hosted panel is the fallback for an
+     * image built without build/editor.elf, same as Calculator and Mines. */
+    if (app_launch(&app_slots[APP_EDITOR]) == 0)
+        return;
     desktop_open_panel(EDITOR_WIN_ID, EDITOR_WIN_X, EDITOR_WIN_Y, (uint32_t)EDITOR_WIN_W,
                        (uint32_t)EDITOR_WIN_H, "Editor", editor_fill);
     editor_title();

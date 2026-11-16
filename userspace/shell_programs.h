@@ -35,6 +35,7 @@
  *   [11] native.elf    (optional; `linux 11`)
  *   [12] calc.elf      (Calculator app, spawned on demand by the server)
  *   [13] mines.elf     (Minesweeper app)
+ *   [14] editor.elf    (Text Editor app)
  * qrexec/adminvm/firewall/net/vault/cryptblk/ls/cat/echo/hello are NOT
  * packed (no entry): lookup returns -1 so nothing executes a wrong image.
  * Holes keep indices pinned (mkinitrd emits size-0 sparse slots). */
@@ -60,6 +61,7 @@ static const shell_program_t shell_programs[] = {
     /* Applications (standalone ELFs, spawned on demand by the desktop) */
     {"calc", 12, 0},
     {"mines", 13, 0},
+    {"editor", 14, 0},
 
     /* End marker */
     {NULL, 0, 0},

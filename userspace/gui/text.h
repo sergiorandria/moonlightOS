@@ -43,4 +43,25 @@ static inline uint32_t text_adv(char c, const uint8_t *glyph)
     return adv;
 }
 
+/* Decimal digits of n into buf (no libc in the server or the apps).
+ * Returns the length written; buf must hold at least 10 bytes. */
+static inline uint32_t ui_num_str(uint32_t n, char *buf)
+{
+    char tmp[10];
+    uint32_t i = 0, j;
+    if (n == 0u)
+    {
+        buf[0] = '0';
+        return 1u;
+    }
+    while (n != 0u && i < (uint32_t)sizeof(tmp)) /* bound: 10 */
+    {
+        tmp[i++] = (char)('0' + (int)(n % 10u));
+        n /= 10u;
+    }
+    for (j = 0; j < i; j++) /* bound: 10 */
+        buf[j] = tmp[i - 1u - j];
+    return i;
+}
+
 #endif /* GUI_TEXT_H */

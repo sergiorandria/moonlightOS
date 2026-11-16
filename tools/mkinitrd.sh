@@ -34,6 +34,7 @@ ELF_DIR="userspace/build"
 #   Index 11 → the unmodified Linux program (`linux 11`), optional
 #   Index 12 → Calculator app (spawned on demand by the display server)
 #   Index 13 → Minesweeper app
+#   Index 14 → Text Editor app
 ELFS=(
     "mem_server.elf"      # 0 → tid 2
     "moonsh.elf"          # 1 → tid 1 (shell application)
@@ -58,6 +59,7 @@ ELFS=(
                           #    on demand. Apps own a window through the client
                           #    ABI; none of their code lives in the server.
     "mines.elf"           # 13 Minesweeper app (same compartment model)
+    "editor.elf"          # 14 Text Editor app
 )
 REQUIRED="mem_server.elf"
 
