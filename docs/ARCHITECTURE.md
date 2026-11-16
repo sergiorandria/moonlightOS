@@ -570,7 +570,14 @@ toolbar (Back, Home, Reload, Go), address bar, text rows and the status line
 (`Tunnel ok: N bytes`, or the stage that failed).
 
 A fetch is one TCP connection to the host proxy at `10.0.2.2:8088` (the QEMU
-slirp gateway) from local port 49154; the shell's `wget` keeps 49153. The
+slirp gateway) from the next ephemeral local port (49154..49185; the shell's
+`wget` keeps 49153). The connection ends with `S_ABORT`, not `S_CLOSE`: the
+tunnel's empty terminator is authenticated end-of-stream, so the FIN
+handshake buys nothing and the state it leaves behind costs plenty — a
+graceful close parks the connection in TIME_WAIT for 2MSL, which holds both
+the local port and one of the net service's four TCB entries. (That was a
+real bug: the first fetch succeeded, and every Reload/Go/Back after it failed
+at socket open. `tools/browser_probe.py` now fetches twice and gates it.) The
 proxy opens by sending an 8-byte salt. Every frame is ChaCha20-Poly1305
 (RFC 8439, shared with the vault through `crypt/aead.h`) with the nonce
 `salt || counter` in big-endian, associated data `MLOS-REQ1` for requests
@@ -593,10 +600,23 @@ vector and a frame round trip, and `tools/verify.sh` runs it.
 Receive is a real blocking wait: the browser issues `S_RECV` with a 4 s
 waiter (six consecutive waits before it gives up), so the host's TLS fetch
 latency and the slirp delayed-ACK/Nagle timer cannot lose a race against a
-poll loop. The guest's TCP stack advertises a 536-byte MSS but spools an
-in-order segment up to the 1460-byte Ethernet maximum across consecutive
-queue slots, because slirp forwards a whole host write as one segment
-regardless of the advertised MSS.
+poll loop. That wait is also why a fetch is synchronous and why the display
+server cannot repaint while one is in flight: `browser_fetch()` paints the
+`Tunnel: fetching...` status, presents that frame, and only then enters the
+tunnel, so a slow site shows a window that says what it is doing rather than
+a frozen one. Between fetches the event loop is untouched. The guest's TCP
+stack advertises a 536-byte MSS but spools an in-order segment up to the
+1460-byte Ethernet maximum across consecutive queue slots, because slirp
+forwards a whole host write as one segment regardless of the advertised MSS.
+
+Opening the Browser for the first time fetches the proxy's home page itself,
+so the window shows a real page (or the proxy-unreachable page that names
+`tools/moon_proxy.py` and how to retry) instead of an empty view waiting for
+Enter. The address box has no caret, so it uses one explicit rule instead:
+the URL of a page the user did not just type is painted selected
+(`WIN98_SELECT`), and the next printable key or Backspace replaces the whole
+address — a press in the box selects it again. All other windows keep their
+own editing rules; this one lives in the Browser's painter and key handler.
 
 Honest limits, because the guest has no TLS stack and no certificate store:
 the 32-byte PSK (`MoonlightOS tunnel demo key 0001`) is compiled into both
@@ -606,9 +626,10 @@ host authentication in the guest, the host proxy terminates TLS and sees the
 plaintext, and the guest→proxy hop is unauthenticated inside the VM network.
 It is not end-to-end TLS and is not a secure browser. `tools/browser_probe.py`
 boots QEMU with the proxy, opens the Browser from the Start menu (two Downs
-and Enter), follows the start page's default URL, and asserts the proxy
-logged `fetch http://10.0.2.2:8088/` while the guest stayed fault-free; the
-screenshots show the rendered page and the status line.
+and Enter) — the first open already fetches, and the probe's own Enter just
+refetches — and asserts the proxy logged `fetch http://10.0.2.2:8088/` while
+the guest stayed fault-free; the screenshots show the rendered page and the
+status line.
 
 The display server consumes two desktop shortcuts instead of forwarding
 them: Alt+Tab raises the bottom window, which cycles the stack, and Alt+F4

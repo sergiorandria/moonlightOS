@@ -230,6 +230,26 @@ def main():
         time.sleep(1.0)
         page = shot("browser_page.ppm")
 
+        # Repeatability: a second fetch must succeed too. This is the gate
+        # that catches a tunnel which only works once - the first connection
+        # leaves the socket in TIME_WAIT, so a browser that closes gracefully
+        # on a fixed local port cannot fetch a second page at all.
+        key("ret")
+        want = 2
+        deadline = time.time() + 45
+        reload_page = None
+        while time.time() < deadline:
+            try:
+                proxy_text = open(proxy_log, "r", errors="replace").read()
+            except OSError:
+                proxy_text = ""
+            if proxy_text.count("fetch http://10.0.2.2:8088/") >= want:
+                break
+            time.sleep(0.5)
+        time.sleep(1.0)
+        if proxy_text.count("fetch http://10.0.2.2:8088/") >= want:
+            reload_page = shot("browser_reload.ppm")
+
         text = open(log, "r", errors="replace").read()
         # The R1.1 isolation probe deliberately faults tid 7 at 0x81000000
         # on every boot; that line is expected, so exclude exactly it.
@@ -248,10 +268,16 @@ def main():
         if not os.path.exists(os.path.join(args.out, "browser_page.png")):
             print("FAIL: the fetched page was not captured")
             return 2
+        if proxy_text.count("fetch http://10.0.2.2:8088/") < want:
+            print("FAIL: the second fetch never reached the proxy "
+                  "(the tunnel is single-shot)")
+            print("---- proxy log ----")
+            print(proxy_text[-2000:])
+            return 2
 
         print("PASS: browser opened from the Start menu; the host proxy "
-              "decrypted the request and answered; guest stayed fault-free")
-        print("  screenshots: %s, %s" % (start, page))
+              "decrypted both requests and answered; guest stayed fault-free")
+        print("  screenshots: %s, %s, %s" % (start, page, reload_page))
         return 0
     finally:
         if proc is not None:

@@ -901,7 +901,8 @@ static void gui_rpc_dispatch(const uint64_t *m, unsigned long sender)
 #define BR_NET_TID 6
 #define BR_PROXY_IP 0x0A000202u /* 10.0.2.2: QEMU slirp's host gateway */
 #define BR_PROXY_PORT 8088
-#define BR_LOCAL_PORT 49154 /* shell wget owns 49153 */
+#define BR_LOCAL_PORT 49154 /* first ephemeral port; shell wget owns 49153 */
+#define BR_PORT_SPAN 32u    /* ports 49154..49185: one per fetch */
 #define BR_S_OPEN 8
 #define BR_S_SEND 9
 #define BR_S_TRYRECV 10
@@ -909,6 +910,11 @@ static void gui_rpc_dispatch(const uint64_t *m, unsigned long sender)
 #define BR_S_RECV 16
 #define BR_S_TIMEOUT 17
 #define BR_S_CONNECT 20
+/* Abortive close (net S_ABORT): the tunnel's empty terminator IS the end of
+ * the stream at the application layer, so the FIN handshake buys nothing and
+ * its 2MSL TIME_WAIT would keep the local port and one of the net service's
+ * four TCB slots busy until the next fetch could no longer open a socket. */
+#define BR_S_ABORT 21
 #define BR_T_FWD 6
 #define BR_S_OK 12
 #define BR_S_DATA 13
@@ -928,6 +934,12 @@ static const uint8_t br_ad_res[9] = {'M', 'L', 'O', 'S', '-', 'R', 'E', 'S', '1'
 
 static br_state br;
 static uint32_t br_sock;
+/* Next local port for a fetch. The abortive close frees the TCB at once, so
+ * this is not about the table: the guest's RX demux keys a segment by the
+ * local port alone, and a port that has just carried a tunnel must not also
+ * carry the next one while a duplicate of the old stream could still arrive.
+ * 32 ports is far more than the four-entry TCP table can hold anyway. */
+static uint16_t br_port_seq;
 static uint8_t br_salt[8];
 static uint8_t br_ct[BR_CT_MAX];
 static uint8_t br_pt[BR_CT_MAX];
@@ -1164,11 +1176,15 @@ static int br_tunnel_fetch(void)
     br_rx_off = 0;
     br_rx_len = 0;
 
-    if (br_net_call(BR_S_OPEN, 2u, BR_LOCAL_PORT, 0, &rtag, &w1, &w2) != 0 ||
-        rtag != (uint64_t)BR_S_OK)
     {
-        stage = 1;
-        goto fail;
+        uint16_t lport = (uint16_t)((uint32_t)BR_LOCAL_PORT + (uint32_t)(br_port_seq % BR_PORT_SPAN));
+        br_port_seq++;
+        if (br_net_call(BR_S_OPEN, 2u, lport, 0, &rtag, &w1, &w2) != 0 ||
+            rtag != (uint64_t)BR_S_OK)
+        {
+            stage = 1;
+            goto fail;
+        }
     }
     br_sock = (uint32_t)w1;
     if (br_net_call(BR_S_CONNECT, br_sock, BR_PROXY_IP, BR_PROXY_PORT,
@@ -1270,7 +1286,10 @@ static int br_tunnel_fetch(void)
     }
 
 close:
-    (void)br_net_call(BR_S_CLOSE, br_sock, 0, 0, &rtag, &w1, NULL);
+    /* Abortive close, not S_CLOSE: the tunnel is self-delimiting, so waiting
+     * for the peer's FIN and then lingering in TIME_WAIT would only keep the
+     * port and a TCB slot out of the next fetch's reach. */
+    (void)br_net_call(BR_S_ABORT, br_sock, 0, 0, &rtag, &w1, NULL);
     if (failed || stage != 0)
     {
         failed = 1;
@@ -1295,7 +1314,9 @@ fail:
     if (!err_page)
         br_message(&br, "Tunnel error",
                    "The browser could not reach the host proxy. Start "
-                   "tools/moon_proxy.py on the host and try again.");
+                   "tools/moon_proxy.py on the host, then press Home or "
+                   "Enter to retry. The guest has no TLS stack: the proxy "
+                   "fetches the page and encrypts the answer.");
     br.status = 3;
     br.status_code = (uint16_t)stage;
     return -1;
@@ -3393,6 +3414,9 @@ static int editor_key(uint16_t code)
 /* Route one key press to the focused server-hosted window. 1 when consumed. */
 #define BROWSER_WIN_ID 8u
 static int browser_key(uint16_t code); /* Browser section below */
+/* The Browser paints a busy frame and flips it BEFORE it enters the
+ * synchronous tunnel, so it needs the compositor entry point early. */
+static void gui_present(void);
 static int desktop_window_key(int id, uint16_t code)
 {
     if (id == (int)EXPLORER_WIN_ID)
@@ -3442,6 +3466,13 @@ static int br_ready;
 /* Last URL that produced a page, distinct from the address box while the
  * user is editing. History stores this, not a half-typed address. */
 static char br_current[BR_MAX_URL + 1];
+/* The address box has no caret, so it needs one explicit rule instead: while
+ * this is set the box shows a URL the user did not type (the page just
+ * loaded, or the box was clicked) and is PAINTED as selected. The next
+ * printable key or Backspace replaces the whole address, which is the
+ * behaviour a selected field has everywhere else and saves the user from
+ * backspacing "http://10.0.2.2:8088/" before typing a real site. */
+static int br_addr_sel;
 
 static uint32_t br_str_put(char *dst, uint32_t cap, const char *src)
 {
@@ -3513,14 +3544,22 @@ static void browser_fill(void)
     surf_button(sid, 122u, 3u, 26u, 21u, "Go", br.url_len > 0u);
 
     /* Address field: sunken white box, tail of the URL when it is longer
-     * than the field so the caret end (the edit point) is always visible. */
+     * than the field so the caret end (the edit point) is always visible.
+     * A URL the user has not typed yet is shown selected, because the next
+     * keystroke replaces it. */
     {
         const char *show = br.url;
         if (br.url_len > 28u)
             show = br.url + br.url_len - 28u;
         surf_fill_rect(sid, 150u, 3u, 246u, 21u, WIN98_CLIENT_BG);
         surf_bevel(sid, 150u, 3u, 246u, 21u, 0);
-        surf_text(sid, 154u, 5u, show, WIN98_TEXT, WIN98_CLIENT_BG);
+        if (br_addr_sel && br.url_len > 0u)
+        {
+            surf_fill_rect(sid, 152u, 5u, 242u, 16u, WIN98_SELECT);
+            surf_text(sid, 154u, 5u, show, WIN98_SELECT_FG, WIN98_SELECT);
+        }
+        else
+            surf_text(sid, 154u, 5u, show, WIN98_TEXT, WIN98_CLIENT_BG);
     }
 
     /* The page: white paper, one fixed 8x16 cell per character. */
@@ -3556,10 +3595,24 @@ static void browser_loaded(void)
 {
     if (br.status != 1u && !(br.status == 3u && br.status_code != 0u))
         br_copy_url(br.url, br_current, sizeof(br_current));
+    /* Whatever the outcome, the box now holds an address the user did not
+     * just type, so it is selected again: the next keystroke starts a new
+     * address instead of appending to the last one. */
+    br_addr_sel = 1;
 }
 
 static void browser_fetch(void)
 {
+    /* The tunnel is a synchronous round trip: the display server blocks
+     * inside br_tunnel_fetch() until the proxy answers or the receive
+     * timeout expires, so the desktop cannot repaint while it runs. Painting
+     * the busy status and PRESENTING it before the call is the difference
+     * between a frozen window and a window that says what it is doing. */
+    br.status = 1;
+    br.status_code = 0;
+    browser_fill();
+    frame_dirty = 1;
+    gui_present();
     (void)br_tunnel_fetch();
     browser_loaded();
     browser_fill();
@@ -3618,6 +3671,16 @@ static void browser_click(uint32_t lx, uint32_t ly)
             return;
         }
     }
+    /* A press in the address field selects it, so the next key replaces the
+     * URL instead of appending to it. The field is the only editable control
+     * in the client, and it spans the band right of the Go button. */
+    if (ly >= 3u && ly < 24u && lx >= 150u && lx < 396u)
+    {
+        br_addr_sel = 1;
+        browser_fill();
+        frame_dirty = 1;
+        return;
+    }
     frame_dirty = 1;
 }
 
@@ -3631,6 +3694,16 @@ static int browser_key(uint16_t code)
     }
     if (code == KEY_BACKSPACE)
     {
+        /* Backspace on the selected field clears the whole address, the way
+         * a selected text box does; otherwise it deletes one character. */
+        if (br_addr_sel)
+        {
+            br_url_clear(&br);
+            br_addr_sel = 0;
+            browser_fill();
+            frame_dirty = 1;
+            return 1;
+        }
         if (br_url_backspace(&br))
         {
             browser_fill();
@@ -3683,6 +3756,12 @@ static int browser_key(uint16_t code)
     ch = keycode_to_ascii(code, &kbd_mods);
     if (ch >= ' ' && ch < 0x7F)
     {
+        /* First keystroke on a selected address replaces it. */
+        if (br_addr_sel)
+        {
+            br_url_clear(&br);
+            br_addr_sel = 0;
+        }
         if (br_url_insert(&br, ch))
         {
             browser_fill();
@@ -3803,7 +3882,12 @@ static void desktop_open_charmap(void)
 
 /* The Browser opens on its start page and never resets a live session: an
  * open preferably restores/raises the window so a half-read tunnel page and
- * its history survive a trip to the Start menu. */
+ * its history survive a trip to the Start menu. A FRESH open fetches the
+ * proxy's home page immediately: an empty page waiting for Enter is not a
+ * browser, and if the host proxy is not running the user needs to see that
+ * on the page (and how to fix it) rather than after guessing to press Enter.
+ * The window is created and painted first, so the busy frame is visible
+ * while the tunnel blocks. */
 static void desktop_open_browser(void)
 {
     wm_info_t wi;
@@ -3812,9 +3896,15 @@ static void desktop_open_browser(void)
     {
         br_init(&br);
         br_ready = 1;
+        br_addr_sel = 1;
     }
     desktop_open_panel(BROWSER_WIN_ID, BROWSER_WIN_X, BROWSER_WIN_Y, BROWSER_WIN_W,
                        BROWSER_WIN_H, "Browser", browser_fill);
+    /* Only fetch when the window really exists: a failed create paints into
+     * no surface, and a synchronous tunnel would freeze the desktop for
+     * nothing. */
+    if (fresh && wm_get(BROWSER_WIN_ID, &wi) == 0)
+        browser_home();
 }
 
 /* Opening the editor restores it when minimized (desktop_open_panel does
