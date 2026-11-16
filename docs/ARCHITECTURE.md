@@ -602,7 +602,7 @@ the same rectangle with its bevel inverted. The strip carries one button
 per OPEN window, in slot order: `chrome_taskbtn_w(count)` divides the
 fixed space between the Start button and the notification area by the
 count and caps a button at the classic 110 px, so four windows keep 98's
-geometry and all nine fit (65 px each) instead of only the first four
+geometry and all nine fit (64 px each) instead of only the first four
 being reachable. `chrome_taskbtn_hit` returns an index into the list of
 open ids, not a slot, so a closed window mid-strip does not leave a hole
 whose button maps to the wrong window.

@@ -168,9 +168,11 @@ int main(void) {
     CHECK(chrome_taskbtn_hit(187, 580, 4) == -1); /* gap between buttons */
     CHECK(chrome_taskbtn_hit(200, 580, 4) == 1);
     /* Four windows keep the classic 110 px button; more windows share the
-     * same strip, and eight still fit before the notification area. */
+     * same strip, and every one of the nine surfaces still fits before the
+     * notification area (the as-built numbers ARCHITECTURE.md quotes). */
     CHECK(chrome_taskbtn_w(4) == 110 && chrome_taskbtn_w(5) == 110);
     CHECK(chrome_taskbtn_w(8) == 73);
+    CHECK(chrome_taskbtn_w(9) == 64);
     CHECK(chrome_taskbtn_w(0) == 110); /* defensive: nothing open */
     {
         uint32_t n, i;
