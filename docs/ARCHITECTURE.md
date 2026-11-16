@@ -860,8 +860,9 @@ stage 1 copies that shape and translates in the kernel
   at `LINUX_WRITE_MAX`, short count, page-range checked against the caps model
   before a byte is read), `exit`/`exit_group` (slot becomes `T_DEAD` like a
   native `UPark(1)`), `brk` (query/shrink; a grow with no mapping behind it
-  returns the OLD break, Linux's failure convention), `getpid`/`gettid` and
-  `getuid`/`geteuid`/`getgid`/`getegid`.
+  returns the OLD break, Linux's failure convention), `getpid`/`gettid`,
+  `getuid`/`geteuid`/`getgid`/`getegid`, and the stage-1 descriptor calls
+  `openat`/`read`/`write`/`close`/`getcwd` described below.
   **The startup shim** - the numbers libc issues *before* `main()`, which is
   why every compat layer answers them first: `set_tid_address` (returns the
   tid; the futex hook is recorded nowhere), `set_robust_list` (no futexes to
@@ -879,8 +880,21 @@ stage 1 copies that shape and translates in the kernel
   suspends, and the 100 ns resolution is that counter's period),
   `sched_yield` (a real reschedule through the native yield path) and
   `prlimit64` (see below).
-- **`prlimit64` reports only limits that exist.** `RLIMIT_NOFILE` 3 (stdin,
-  stdout, stderr), `RLIMIT_NPROC` 11 (`NTHREADS`), `RLIMIT_AS`/`RLIMIT_STACK`
+- **Descriptors exist; files do not (stage 1).** A Linux thread owns an
+  8-slot descriptor table (`LIN_FD_MAX`, reset by `linux_abi_prepare_startup`
+  so a reused slot inherits nothing). Slots 0-2 are stdio; `openat` resolves
+  exactly two device nodes, `/dev/null` (writes discarded, read at EOF) and
+  `/dev/zero` (reads a capped run of zeros, writes discarded), and any other
+  path is `-ENOENT`, not `-ENOSYS` - the namespace is real and does not
+  contain that name, which is what a program's fallback path expects. `read`
+  on stdin returns EOF: stage 1 gives a Linux program no input channel. This
+  is deliberately not a fabricated file tree: the shell reaches files through
+  the IPC VFS server and a Linux thread holds no channel to it, so bridging
+  that belongs to stage 2's `linuxd` rather than to paths this translator
+  would have to invent. `getcwd` answers `/` for the one directory that
+  exists.
+- **`prlimit64` reports only limits that exist.** `RLIMIT_NOFILE` 8 (the
+  descriptor table), `RLIMIT_NPROC` 11 (`NTHREADS`), `RLIMIT_AS`/`RLIMIT_STACK`
   256 KiB (one user window - nothing can outgrow it), `RLIMIT_CORE` 0 (no core
   dumps exist) and `RLIMIT_DATA` 0 (the break cannot grow, which is exactly
   what Linux reports when a data limit forbids growth). The rest are

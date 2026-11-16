@@ -192,6 +192,11 @@ def main():
         ("native reached main", r"^NATIVE: hello from a static musl binary$"),
         ("linux startup stack (argv)", r"^NATIVE: argv0=\S+ argc=1$"),
         ("kernel-backed heap", r"^NATIVE: heap ok, 16383 bytes at 0x[0-9a-f]+$"),
+        # Descriptors: fd 3 is the first slot after stdio, and write() to
+        # /dev/null is a device contract (accepted, discarded), not a print.
+        ("stage-1 descriptor table", r"^NATIVE: devnull fd=3 wrote=1$"),
+        ("zero device", r"^NATIVE: devzero read=4 zero=0$"),
+        ("root directory", r"^NATIVE: cwd=/$"),
         ("clean exit", r"^NATIVE: done$"),
     ]
     lines = out.splitlines()

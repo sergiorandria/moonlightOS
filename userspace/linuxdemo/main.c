@@ -266,8 +266,8 @@ int linux_main(void)
         (void)SAY("LINUX: yield FAIL\n");
 
     /* prlimit64: the numbers are the kernel's real bounds (NTHREADS, the user
-     * window, the three fds), and a set attempt is -EPERM - there is no
-     * privileged process here that could raise a limit. */
+     * window, the descriptor table), and a set attempt is -EPERM - there is
+     * no privileged process here that could raise a limit. */
     {
         long q = lin4(LIN_SYS_PRLIMIT64, 0, LIN_RLIMIT_NOFILE, 0, (long)demo_rl);
         long as = lin4(LIN_SYS_PRLIMIT64, 0, LIN_RLIMIT_AS, 0, (long)demo_rl_as);

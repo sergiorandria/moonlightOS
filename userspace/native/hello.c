@@ -23,11 +23,16 @@
  *   4. malloc works below musl's 128 KiB mmap threshold, which means brk
  *      really grows: musl asks for a heap and writes into it, so a
  *      mapping-less brk return would fault here.
+ *   5. open/read/write/close reach the stage-1 descriptor table, and getcwd
+ *      answers for the one directory that exists. There is no filesystem
+ *      behind them yet - /dev/null and /dev/zero are the whole namespace -
+ *      but the calls are the ones a real program makes.
  *
  * Build (userspace/Makefile does this): 
  *   zig cc -target riscv64-linux-musl -static-pie -O2 -fPIE -s \
  *          -o build/native.elf native/hello.c
  */
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -73,6 +78,27 @@ int main(int argc, char **argv)
     printf("NATIVE: heap ok, %zu bytes at %p\n", strlen(p), (void *)p);
     free(p);
     p = NULL;
+
+    /* Descriptors. Stage 1 has no filesystem, but it does have a descriptor
+     * table and two devices, so this exercises the whole path a program
+     * takes - openat -> slot -> write/read -> close - and getcwd names the
+     * one directory that exists. Every call here is an ordinary POSIX one cut
+     * from the musl headers, not a MoonlightOS extension. */
+    {
+        char cwd[64];
+        unsigned char zeros[4] = {0xFF, 0xFF, 0xFF, 0xFF};
+        int fd = open("/dev/null", O_WRONLY);
+        ssize_t w = (fd >= 0) ? write(fd, "x", 1) : -1;
+        printf("NATIVE: devnull fd=%d wrote=%d\n", fd, (int)w);
+        if (fd >= 0)
+            close(fd);
+        fd = open("/dev/zero", O_RDONLY);
+        w = (fd >= 0) ? read(fd, zeros, sizeof zeros) : -1;
+        printf("NATIVE: devzero read=%d zero=%d\n", (int)w, (int)zeros[0]);
+        if (fd >= 0)
+            close(fd);
+        printf("NATIVE: cwd=%s\n", getcwd(cwd, sizeof cwd) ? cwd : "(failed)");
+    }
 
     /* stdio flushes on exit; exit(2) is translated to a dead thread. */
     SAY("NATIVE: done\n");

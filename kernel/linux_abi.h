@@ -38,10 +38,28 @@
  * and a foreign number is skipped exactly as it always was. */
 #define LINUX_PERSONALITY 1
 
-/* fd 1 and 2 are the console. Anything else needs a filesystem, which stage 1
- * does not have - so it is -EBADF, never a silent drop. */
+/* Descriptors. 0, 1 and 2 are the program's stdio; 3 and up are opened
+ * devices. The stage-1 namespace is two character devices, because a Linux
+ * thread holds no channel to the VFS server and a fabricated file tree would
+ * only hide that gap (stage 2 gives the personality a server of its own).
+ * A path outside the table is -ENOENT: the namespace is real and simply does
+ * not contain it, which is what a program's fallback logic expects. */
 #define LINUX_FD_STDOUT 1
 #define LINUX_FD_STDERR 2
+#define LIN_STDIO_MAX 3
+#define LIN_FD_MAX 8
+#define LIN_PATH_MAX 64
+
+/* What a descriptor refers to. 0 means closed, so a slot needs no separate
+ * "in use" bit and a reused thread cannot inherit another program's fds. */
+#define LIN_FD_FREE 0
+#define LIN_FD_STDIO 1
+#define LIN_FD_NULL 2
+#define LIN_FD_ZERO 3
+
+/* The one directory descriptor this personality accepts. It has no directory
+ * fds, so *at() calls are only meaningful with AT_FDCWD. */
+#define LIN_AT_FDCWD (-100)
 
 /* One write prints at most this many bytes and reports a short count. Linux
  * permits a partial write, so this is a legal implementation, not a lie, and
@@ -71,6 +89,10 @@
  * split this way rather than by "importance". */
 #define LIN_SYS_WRITE 64
 #define LIN_SYS_WRITEV 66 /* stdio's flush path: an iovec array, not one buffer */
+#define LIN_SYS_READ 63
+#define LIN_SYS_CLOSE 57
+#define LIN_SYS_OPENAT 56
+#define LIN_SYS_GETCWD 17
 #define LIN_SYS_EXIT 93
 #define LIN_SYS_EXIT_GROUP 94
 #define LIN_SYS_GETPID 172
@@ -132,7 +154,7 @@
  * are the ones that DO exist; linux_abi.c static-asserts each against the
  * kernel constant it must stay in step with (window size, thread table). */
 #define LIN_RLIM_INFINITY (~0ULL)
-#define LIN_RLIMIT_NOFILE_VAL 3ULL                            /* stdin, stdout, stderr */
+#define LIN_RLIMIT_NOFILE_VAL 8ULL                            /* LIN_FD_MAX */
 #define LIN_RLIMIT_NPROC_VAL 11ULL                            /* NTHREADS */
 #define LIN_RLIMIT_AS_VAL (64ULL * 4096ULL)                   /* V2_VPN_SLOTS * 4 KiB */
 #define LIN_RLIMIT_CORE_VAL 0ULL                              /* no core dumps exist */
@@ -166,9 +188,12 @@
 
 /* asm-generic/errno-base.h */
 #define LIN_EPERM 1
+#define LIN_ENOENT 2
 #define LIN_EBADF 9
 #define LIN_ENOMEM 12
 #define LIN_EINVAL 22
+#define LIN_EMFILE 24
+#define LIN_ERANGE 34
 #define LIN_ENOSYS 38
 
 /* struct utsname: six 65-byte NUL-terminated fields, in this order. The
@@ -196,6 +221,10 @@ enum
     LIN_ACT_UNKNOWN = 0,
     LIN_ACT_WRITE,
     LIN_ACT_WRITEV,
+    LIN_ACT_READ,
+    LIN_ACT_CLOSE,
+    LIN_ACT_OPENAT,
+    LIN_ACT_GETCWD,
     LIN_ACT_EXIT,
     LIN_ACT_BRK,
     LIN_ACT_GETPID,
@@ -229,6 +258,14 @@ static inline int lin_abi_action(uint64_t nr)
         return LIN_ACT_WRITE;
     case LIN_SYS_WRITEV:
         return LIN_ACT_WRITEV;
+    case LIN_SYS_READ:
+        return LIN_ACT_READ;
+    case LIN_SYS_CLOSE:
+        return LIN_ACT_CLOSE;
+    case LIN_SYS_OPENAT:
+        return LIN_ACT_OPENAT;
+    case LIN_SYS_GETCWD:
+        return LIN_ACT_GETCWD;
     case LIN_SYS_EXIT:
     case LIN_SYS_EXIT_GROUP:
         return LIN_ACT_EXIT;
@@ -286,6 +323,28 @@ static inline int lin_abi_write_fd_ok(uint64_t fd)
     return fd == (uint64_t)LINUX_FD_STDOUT || fd == (uint64_t)LINUX_FD_STDERR;
 }
 
+/* The stage-1 namespace, as pure policy: a path names one of two character
+ * devices or nothing at all. "/dev/null" discards writes and reads EOF;
+ * "/dev/zero" writes zeros and discards input, like Linux. Both are the two
+ * nodes programs actually open when they only want a sink or a source, so a
+ * program can be built, tested and run here without a filesystem. */
+static inline int lin_abi_dev_of(const char *path)
+{
+    static const char nul[] = "/dev/null";
+    static const char zero[] = "/dev/zero";
+    unsigned i = 0;
+    while (nul[i] != '\0' && path[i] == nul[i]) /* bound: sizeof nul */
+        i++;
+    if (nul[i] == '\0' && path[i] == '\0')
+        return LIN_FD_NULL;
+    i = 0;
+    while (zero[i] != '\0' && path[i] == zero[i]) /* bound: sizeof zero */
+        i++;
+    if (zero[i] == '\0' && path[i] == '\0')
+        return LIN_FD_ZERO;
+    return LIN_FD_FREE;
+}
+
 /* Is this mmap request one this personality can honour?
  *
  * Anonymous + private is the libc-allocator/thread-stack case, and the only
@@ -321,12 +380,8 @@ static inline const char *lin_abi_syscall_name(uint64_t nr)
     {
     case 29:
         return "ioctl";
-    case 57:
-        return "close";
     case 62:
         return "lseek";
-    case 63:
-        return "read";
     case 65:
         return "readv";
     case 78:

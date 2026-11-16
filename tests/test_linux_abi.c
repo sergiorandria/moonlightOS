@@ -54,6 +54,9 @@ _Static_assert(LIN_SYS_CLOCK_GETTIME == 113 && LIN_SYS_CLOCK_GETRES == 114,
 _Static_assert(LIN_SYS_SCHED_YIELD == 124, "rv64 sched_yield");
 _Static_assert(LIN_SYS_PRLIMIT64 == 261, "rv64 prlimit64");
 _Static_assert(LIN_SYS_MMAP == 222 && LIN_SYS_MUNMAP == 215, "rv64 mmap/munmap");
+_Static_assert(LIN_SYS_READ == 63 && LIN_SYS_CLOSE == 57, "rv64 read/close");
+_Static_assert(LIN_SYS_OPENAT == 56 && LIN_SYS_GETCWD == 17, "rv64 openat/getcwd");
+_Static_assert(LIN_FD_MAX == (int)LIN_RLIMIT_NOFILE_VAL, "the fd table is the rlimit");
 /* The flag/protection values are ABI: a program passes them, so a typo here
  * would silently accept something the kernel then refuses to honour. */
 _Static_assert(LIN_PROT_READ == 1 && LIN_PROT_WRITE == 2, "PROT_READ/WRITE");
@@ -63,7 +66,7 @@ _Static_assert(LIN_EPERM == 1, "EPERM is 1");
 _Static_assert(LIN_RLIMIT_NOFILE == 7 && LIN_RLIMIT_NPROC == 6 && LIN_RLIMIT_AS == 9 &&
                    LIN_RLIMIT_CORE == 4 && LIN_RLIMIT_DATA == 2 && LIN_RLIMIT_STACK == 3,
                "asm-generic rlimit resource numbers");
-_Static_assert(LIN_RLIMIT_NOFILE_VAL == 3ULL, "3 fds exist: stdin, stdout, stderr");
+_Static_assert(LIN_RLIMIT_NOFILE_VAL == 8ULL, "the fd table has 8 slots");
 _Static_assert(LIN_RLIMIT_AS_VAL == 262144ULL, "user window is 64 pages");
 _Static_assert(LIN_RLIMIT_STACK_VAL == LIN_RLIMIT_AS_VAL, "no stack outgrows the window");
 _Static_assert(LIN_TIMEBASE_HZ == 10000000ULL, "timebase is the one TICK_DELTA assumes");
@@ -134,7 +137,7 @@ int main(void)
      * like Linux. Anything above the resource table is -EINVAL. */
     {
         uint64_t soft, hard;
-        CHECK(lin_abi_rlimit(LIN_RLIMIT_NOFILE, &soft, &hard) && soft == 3 && hard == 3);
+        CHECK(lin_abi_rlimit(LIN_RLIMIT_NOFILE, &soft, &hard) && soft == 8 && hard == 8);
         CHECK(lin_abi_rlimit(LIN_RLIMIT_NPROC, &soft, &hard) && soft == 11 && hard == 11);
         CHECK(lin_abi_rlimit(LIN_RLIMIT_AS, &soft, &hard) && soft == 262144 && hard == soft);
         CHECK(lin_abi_rlimit(LIN_RLIMIT_CORE, &soft, &hard) && soft == 0 && hard == 0);
@@ -177,6 +180,28 @@ int main(void)
         CHECK(lin_tv_nsec(LIN_TIMEBASE_HZ * 86400ULL) == 0);
     }
 
+    /* Stage-1 descriptors: a closed slot is zero, stdio is the first three,
+     * and the only paths in the namespace are the two character devices. A
+     * path outside it must resolve to "nothing", never to a device by
+     * prefix: "/dev/nul" is not "/dev/null". */
+    CHECK(LIN_FD_FREE == 0 && LIN_STDIO_MAX == 3 && LIN_FD_MAX == 8);
+    CHECK(lin_abi_action(LIN_SYS_READ) == LIN_ACT_READ);
+    CHECK(lin_abi_action(LIN_SYS_CLOSE) == LIN_ACT_CLOSE);
+    CHECK(lin_abi_action(LIN_SYS_OPENAT) == LIN_ACT_OPENAT);
+    CHECK(lin_abi_action(LIN_SYS_GETCWD) == LIN_ACT_GETCWD);
+    CHECK(lin_abi_dev_of("/dev/null") == LIN_FD_NULL);
+    CHECK(lin_abi_dev_of("/dev/zero") == LIN_FD_ZERO);
+    CHECK(lin_abi_dev_of("/dev/nul") == LIN_FD_FREE);
+    CHECK(lin_abi_dev_of("/dev/nullx") == LIN_FD_FREE);
+    CHECK(lin_abi_dev_of("/dev/zero/") == LIN_FD_FREE);
+    CHECK(lin_abi_dev_of("/dev") == LIN_FD_FREE);
+    CHECK(lin_abi_dev_of("") == LIN_FD_FREE);
+    CHECK(lin_abi_dev_of("/dev/console") == LIN_FD_FREE);
+    /* Translated numbers never print in the "unimplemented" line. */
+    CHECK(lin_abi_syscall_name(LIN_SYS_READ)[0] == '\0');
+    CHECK(lin_abi_syscall_name(LIN_SYS_CLOSE)[0] == '\0');
+    CHECK(lin_abi_syscall_name(80)[0] == 'f'); /* fstat still reports */
+
     /* Anything else is -ENOSYS: getrandom(278) stays untranslated because
      * there is no CSPRNG behind it, and borrowing one at random would be a
      * worse answer than an honest refusal. */
@@ -187,8 +212,8 @@ int main(void)
     /* No claimed number may sit in the native range: 0..9 are V2's, and a
      * personality that shadowed one would change the native ABI. */
     {
-        static const uint64_t claimed[] = {64,  66,  93,  94,  96,  99,  113, 114, 124, 134,
-                                          135, 160, 172, 174, 175, 176, 177, 178, 214, 215,
+        static const uint64_t claimed[] = {17,  56,  57,  63,  64,  66,  93,  94,  96,  99,  113, 114,
+                                          124, 134, 135, 160, 172, 174, 175, 176, 177, 178, 214, 215,
                                           222, 226, 261};
         for (unsigned i = 0; i < sizeof(claimed) / sizeof(claimed[0]); i++)
             CHECK(!lin_abi_shadows_native(claimed[i]));

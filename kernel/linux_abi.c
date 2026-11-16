@@ -13,7 +13,10 @@
  * what libc issues before main() runs. Without those a statically linked
  * binary dies silently before printing a byte, which is why every compat
  * layer (Starnix included) answers them first: they are not features, they
- * are the price of admission. Everything else returns -ENOSYS.
+ * are the price of admission. A third, small group is the descriptor table
+ * (openat/read/write/close/getcwd): its namespace is two character devices,
+ * because a Linux thread holds no channel to the VFS server yet. Everything
+ * else returns -ENOSYS.
  * A microkernel's answer to "run Linux programs" is not to reimplement Linux
  * in the kernel; it is to keep the boundary thin and move the rest out.
  * stage 2 (documented in docs/ARCHITECTURE.md) is the Starnix shape: this
@@ -94,6 +97,124 @@ static int lin_range_ok(int tid, uintptr_t ua, unsigned long n, unsigned long ne
     return 1;
 }
 
+/* ---- stage-1 descriptors ---------------------------------------------- *
+ * A descriptor is one byte naming what it refers to (LIN_FD_*). Two devices
+ * are real, because they are what a program opens when it only needs a sink
+ * or a source; everything else in the namespace is -ENOENT rather than
+ * -ENOSYS, so a program's "missing file" path is exercised instead of its
+ * "kernel too old" path.
+ *
+ * The table lives here rather than in uctx_t on purpose: it is personality
+ * state, not a trap-frame field, and trap.S only constrains the frame. The
+ * spawn path resets it in linux_abi_prepare_startup(), so a reused slot
+ * never inherits descriptors from the program that ran before it. */
+static unsigned char lin_fd[NTHREADS][LIN_FD_MAX];
+
+/* Copy a user path into a bounded kernel buffer. Returns its length, or -1
+ * when the string is unterminated, too long, or unreadable. One byte per
+ * validation because the length is not known until the terminator is found;
+ * LIN_PATH_MAX caps the work at 64 range checks. */
+static int lin_copy_path(int tid, uint64_t uptr, char *dst)
+{
+    unsigned i;
+    for (i = 0; i < (unsigned)LIN_PATH_MAX; i++) /* bound: LIN_PATH_MAX */
+    {
+        if (!lin_range_ok(tid, (uintptr_t)(uptr + i), 1, V2_RIGHT_R))
+            return -1;
+        u_read_bytes(&dst[i], (uintptr_t)(uptr + i), 1);
+        if (dst[i] == '\0')
+            return (int)i;
+    }
+    return -1;
+}
+
+/* openat(dirfd, path, flags, mode): resolve the two stage-1 devices.
+ * AT_FDCWD is the only directory descriptor - a real one would need a
+ * filesystem - and the flags are accepted as-is because both nodes are
+ * read/write character devices with nothing to create. */
+static int64_t lin_openat(int tid, uint64_t dirfd, uint64_t upath)
+{
+    char path[LIN_PATH_MAX];
+    int dev, fd;
+
+    if ((int64_t)dirfd != LIN_AT_FDCWD)
+        return lin_abi_err(LIN_EBADF);
+    if (lin_copy_path(tid, upath, path) < 0)
+        return lin_abi_err(LIN_ENOENT);
+    dev = lin_abi_dev_of(path);
+    if (dev == LIN_FD_FREE)
+        return lin_abi_err(LIN_ENOENT);
+    for (fd = LIN_STDIO_MAX; fd < LIN_FD_MAX; fd++) /* bound: LIN_FD_MAX */
+    {
+        if (lin_fd[tid][fd] == LIN_FD_FREE)
+        {
+            lin_fd[tid][fd] = (unsigned char)dev;
+            return fd;
+        }
+    }
+    return lin_abi_err(LIN_EMFILE);
+}
+
+/* close(fd): any open descriptor, including 0..2. Closing stdout and then
+ * writing is -EBADF, which is exactly what a program that closes it expects. */
+static int64_t lin_close(int tid, uint64_t fd)
+{
+    if (fd >= (uint64_t)LIN_FD_MAX || lin_fd[tid][fd] == LIN_FD_FREE)
+        return lin_abi_err(LIN_EBADF);
+    lin_fd[tid][fd] = LIN_FD_FREE;
+    return 0;
+}
+
+/* read(fd, buf, count). /dev/zero is Linux's: an endless source of zeros,
+ * capped per call like every other copy in this translator (a short read is
+ * legal). /dev/null is at EOF. Stdin is at EOF too - stage 1 gives a Linux
+ * program no input channel - and stdout/stderr are write-only. */
+static int64_t lin_read(int tid, uint64_t fd, uint64_t ubuf, uint64_t len)
+{
+    static const char zeros[64] = {0};
+    unsigned n, off;
+
+    if (fd >= (uint64_t)LIN_FD_MAX || lin_fd[tid][fd] == LIN_FD_FREE)
+        return lin_abi_err(LIN_EBADF);
+    n = lin_abi_write_len(len);
+    if (n == 0)
+        return 0;
+    if (!lin_range_ok(tid, (uintptr_t)ubuf, (unsigned long)n, V2_RIGHT_W))
+        return lin_abi_err(LIN_EINVAL);
+    switch (lin_fd[tid][fd])
+    {
+    case LIN_FD_ZERO:
+        for (off = 0; off < n; off += (unsigned)sizeof(zeros))
+        {
+            unsigned chunk = n - off;
+            if (chunk > (unsigned)sizeof(zeros))
+                chunk = (unsigned)sizeof(zeros);
+            u_write_bytes(zeros, (uintptr_t)ubuf + off, chunk);
+        }
+        return (int64_t)n;
+    case LIN_FD_NULL:
+    case LIN_FD_STDIO:
+        return (fd == 0) ? 0 : lin_abi_err(LIN_EBADF);
+    default:
+        return lin_abi_err(LIN_EBADF);
+    }
+}
+
+/* getcwd(buf, size): the personality's namespace has one directory and it is
+ * the root, so the answer is constant. Linux returns the length including the
+ * NUL, and ERANGE when the caller's buffer cannot hold that. */
+static int64_t lin_getcwd(int tid, uint64_t ubuf, uint64_t size)
+{
+    static const char root[2] = {'/', '\0'};
+
+    if (size < 2)
+        return lin_abi_err(LIN_ERANGE);
+    if (!lin_range_ok(tid, (uintptr_t)ubuf, 2, V2_RIGHT_W))
+        return lin_abi_err(LIN_EINVAL);
+    u_write_bytes(root, (uintptr_t)ubuf, 2);
+    return 2;
+}
+
 /* write(fd, buf, count): print to the polled console.
  * sbi_putchar is the same sink V2_PUTC uses, so a Linux program's stdout and
  * a native compartment's markers land in one stream (and one log). */
@@ -101,12 +222,23 @@ static int64_t lin_write(int tid, uint64_t fd, uint64_t ubuf, uint64_t len)
 {
     char kb[64];
     unsigned int n, off = 0, chunk;
+    unsigned char kind;
 
-    if (!lin_abi_write_fd_ok(fd))
+    if (fd >= (uint64_t)LIN_FD_MAX)
+        return lin_abi_err(LIN_EBADF);
+    kind = lin_fd[tid][fd];
+    if (kind == LIN_FD_FREE)
         return lin_abi_err(LIN_EBADF);
     n = lin_abi_write_len(len);
     if (n == 0)
         return 0;
+    /* A device sink consumes the bytes without reading them, so writing to
+     * /dev/null never touches a caller buffer; stdio has to be readable
+     * memory before a single byte is printed. */
+    if (kind != LIN_FD_STDIO)
+        return (int64_t)n;
+    if (!lin_abi_write_fd_ok(fd))
+        return lin_abi_err(LIN_EBADF);
     /* Validate the WHOLE range once, before the first byte is read: text
      * (RX) is readable, a bad pointer is refused, and a wear-through of the
      * user window cannot be squeezed past a page boundary. */
@@ -620,6 +752,10 @@ int linux_abi_prepare_startup(int tid, const uint8_t *elf, uint32_t elf_size, co
 
     if (tid < 0 || tid >= NTHREADS || elf == 0 || elf_size == 0)
         return 0;
+    /* A fresh program gets fresh descriptors: stdio open, nothing else. A
+     * reused slot must not inherit the previous life's open devices. */
+    for (int i = 0; i < LIN_FD_MAX; i++) /* bound: LIN_FD_MAX */
+        lin_fd[tid][i] = (i < LIN_STDIO_MAX) ? LIN_FD_STDIO : LIN_FD_FREE;
     in.phdr = 0;
     in.phent = 0;
     in.phnum = 0;
@@ -714,6 +850,18 @@ int linux_abi_dispatch(int tid)
         break;
     case LIN_ACT_WRITEV:
         rc = lin_writev(tid, t->regs[10], t->regs[11], t->regs[12]);
+        break;
+    case LIN_ACT_READ:
+        rc = lin_read(tid, t->regs[10], t->regs[11], t->regs[12]);
+        break;
+    case LIN_ACT_CLOSE:
+        rc = lin_close(tid, t->regs[10]);
+        break;
+    case LIN_ACT_OPENAT:
+        rc = lin_openat(tid, t->regs[10], t->regs[11]);
+        break;
+    case LIN_ACT_GETCWD:
+        rc = lin_getcwd(tid, t->regs[10], t->regs[11]);
         break;
     case LIN_ACT_EXIT:
         lin_exit(tid, t->regs[10]); /* does not return */

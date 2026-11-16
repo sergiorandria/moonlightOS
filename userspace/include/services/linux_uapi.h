@@ -23,6 +23,10 @@
 #define LIN_SYS_WRITE 64      /* (fd, buf, count) -> bytes written */
 #define LIN_SYS_WRITEV 66     /* (fd, iov, iovcnt) -> bytes written; stdio uses
                                * this, not write, to flush a buffer */
+#define LIN_SYS_READ 63       /* (fd, buf, count) -> bytes read */
+#define LIN_SYS_CLOSE 57      /* (fd) -> 0 */
+#define LIN_SYS_OPENAT 56     /* (dirfd, path, flags, mode) -> fd */
+#define LIN_SYS_GETCWD 17     /* (buf, size) -> length incl. NUL */
 #define LIN_SYS_EXIT 93       /* (code) -> does not return */
 #define LIN_SYS_EXIT_GROUP 94 /* (code) -> does not return */
 #define LIN_SYS_GETPID 172    /* () -> pid */
@@ -68,7 +72,7 @@
 #define LIN_RLIMIT_MEMLOCK 8
 #define LIN_RLIMIT_AS 9
 #define LIN_RLIM_INFINITY (~0ULL)
-#define LIN_RLIMIT_NOFILE_VAL 3ULL                /* stdin, stdout, stderr */
+#define LIN_RLIMIT_NOFILE_VAL 8ULL                /* the descriptor table */
 #define LIN_RLIMIT_NPROC_VAL 11ULL                /* NTHREADS */
 #define LIN_RLIMIT_AS_VAL (64ULL * 4096ULL)       /* V2_VPN_SLOTS * 4 KiB */
 #define LIN_RLIMIT_CORE_VAL 0ULL
@@ -104,9 +108,12 @@
 
 /* asm-generic/errno-base.h, the subset the translator returns. */
 #define LIN_EPERM 1
+#define LIN_ENOENT 2
 #define LIN_EBADF 9
 #define LIN_ENOMEM 12
 #define LIN_EINVAL 22
+#define LIN_EMFILE 24
+#define LIN_ERANGE 34
 #define LIN_ENOSYS 38
 
 #endif /* V2_LINUX_UAPI_H */

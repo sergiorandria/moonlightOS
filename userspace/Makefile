@@ -64,7 +64,8 @@ all: build/hello.elf build/moonsh.elf build/linux_demo.elf build/ls.elf build/ca
 # (initrd index 5, spawned by the shell's `linux` builtin with
 # V2_INV_LINUX_SPAWN). Its own start.S because the entry exits through
 # Linux exit(2), not a MoonlightOS park.
-build/linuxdemo.elf: linuxdemo/main.c linuxdemo/start.S v2_user.ld
+build/linuxdemo.elf: linuxdemo/main.c linuxdemo/start.S v2_user.ld \
+                     include/services/linux_uapi.h
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -o $@ linuxdemo/main.c linuxdemo/start.S
 	ls -lh $@

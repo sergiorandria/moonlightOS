@@ -342,12 +342,14 @@ USER_C_MAX=700     # user.c: hand-written U-mode payload TU. Byte-at-a-time
                    # `uputc` emission with no literal pool keeps it larger than
                    # the 500-line kernel-TU budget, but it is a hard bound
                    # (647 lines today, ~50 lines of headroom).
-LINUX_ABI_C_MAX=820 # linux_abi.c: the Linux syscall translator - number
+LINUX_ABI_C_MAX=960 # linux_abi.c: the Linux syscall translator - number
                    # table, argument marshalling, brk/mmap over the frame
-                   # window, clock, and the startup-stack builder. It is ONE
-                   # concern ("be Linux here"), so it carries its own bound
-                   # instead of being split along arbitrary lines; 790 lines
-                   # today, ~30 of headroom before it must earn more.
+                   # window, clock, the startup-stack builder, and the
+                   # stage-1 descriptor table (openat/read/close over the two
+                   # device nodes). It is ONE concern ("be Linux here"), so it
+                   # carries its own bound instead of being split along
+                   # arbitrary lines; 938 lines today, ~20 of headroom before
+                   # it must earn more.
 #
 # The TU list is DERIVED, not hand-maintained (Task 0.7). It used to be a
 # hard-coded list, so a TU added to kernel/Makefile's SRC_C was silently
