@@ -112,6 +112,21 @@ int main(void)
     CHECK(wm_move(9, 0, 0) == -1, "move bad id");
     CHECK(wm_move(0, 0, 0) == -1, "move unused");
 
+    /* The console (id 9) shares the window model but not the surface cap:
+     * its client is a 640x400 backing store in the desktop surface, so it
+     * is the one window allowed past WM_MAX_W/H - and it still may not
+     * cover the taskbar or leave the frame. */
+    reset();
+    CHECK(wm_create(WM_CONSOLE_ID, 13, 16, 646, 427) == 0, "console create");
+    CHECK(wm_get(WM_CONSOLE_ID, &wi) == 0 && wi.w == 646 && wi.h == 427,
+          "console keeps its size");
+    CHECK(wm_move(WM_CONSOLE_ID, 100, 100) == 0, "console move");
+    CHECK(wm_move(WM_CONSOLE_ID, 100, 150) == -1, "console cannot cover taskbar");
+    CHECK(wm_move(WM_CONSOLE_ID, 155, 100) == -1, "console cannot leave the frame");
+    CHECK(wm_get(WM_CONSOLE_ID, &wi) == 0 && wi.x == 100 && wi.y == 100,
+          "rejected console moves leave the rect");
+    CHECK(wm_destroy(WM_CONSOLE_ID) == 0, "console destroy");
+
     /* Titles: "Window N" until the owner names the window, four bytes at a
      * time, and a short final chunk truncates instead of leaving the old
      * tail behind. */

@@ -467,13 +467,19 @@ one flat face grey (`WIN98_FACE`) plus a hard 2px bevel: white over
 anything sunken, and the inverse for the same shape pressed in. There are
 no gradients: a title band, the taskbar, the tray and the Start button are
 each a single fill, and the caption is flat navy (`WIN98_TITLE`) when the
-window has focus, flat grey when it does not. The framed console is not a
-WM window, but it follows the same rule: `desktop_console_caption()`
-repaints its band into the desktop surface whenever `wm_focused()` changes,
-so the terminal greys out while an application owns the keyboard and the
-screen never shows two navy captions. The teal desktop and the
-framed console are painted into the terminal surface or the LFB by the
-server and are unreachable from the client protocol. A client names a
+window has focus, flat grey when it does not. The console is a WM window
+too (id 9), so it obeys exactly that rule: `lfb_window()` alone decides
+which band is navy, and the desktop never shows two active captions. Its
+client is the one window not backed by a SURF slot — the console service
+keeps painting a fixed 640×400 store in the desktop surface at
+`CONSOLE_PX_*` — so `lfb_window()` blits from that store into the window's
+current client rect. When the terminal is moved or minimized the old rect
+would otherwise show stale text, so `lfb_blit_desktop()` substitutes
+wallpaper pixels inside it; moving the terminal therefore leaves no ghost
+and copies no terminal contents. Close and Alt+F4 minimize the terminal
+instead of destroying the shell, and its task button restores it. The
+teal desktop and the wallpaper are painted into the terminal surface by
+the server and are unreachable from the client protocol. A client names a
 title through `WM_TITLE`, but the server owns the title band's placement
 and chrome.
 
@@ -644,8 +650,9 @@ creates two overlapping windows, fills and labels both client areas, calls
 `COMPOSE`, then destroys both windows again; thread 0 is started runnable for
 the demo and parks after the last reply. The windows are scaffolding for the
 client ABI, not applications, so they are taken down rather than left parked
-over the console - the desktop starts with the terminal, the icons and an
-empty taskbar. Every leg is SEND EP10 expect 0 + RECV EP0 expect `[R_OK=0]`,
+over the console - the desktop starts with the terminal window, the icons and
+a single taskbar button for that terminal. Every leg is SEND EP10 expect 0 +
+RECV EP0 expect `[R_OK=0]`,
 and any deviation parks marker-free. `gui/compositor.c`
 holds the z-order/occlusion/hit-test bookkeeping and touches no pixels;
 `wm_compose()` reports how many windows still contribute visible pixels

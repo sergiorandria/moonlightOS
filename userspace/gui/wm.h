@@ -17,8 +17,12 @@
 #include "rect.h"
 #include "surf.h"
 
-#define WM_N 9 /* ids 0..8: Calculator, Editor, File System, Trash, Minesweeper,
-                * Paint, Solitaire, Character Map, Browser */
+#define WM_N 10 /* ids 0..8: Calculator, Editor, File System, Trash, Minesweeper,
+                 * Paint, Solitaire, Character Map, Browser; id 9: the console.
+                 * The console is a real window but keeps its 640x400 backing
+                 * store in the desktop surface (no SURF slot), because its
+                 * client is larger than the window arena can hold. */
+#define WM_CONSOLE_ID 9u
 #define WM_TITLE_H CHROME_H
 #define WM_TITLE_MAX 16 /* bytes, NUL-terminated */
 #define WM_MIN_W (2u * CHROME_BORDER + 8u)               /* border + one title cell */
@@ -26,7 +30,7 @@
 #define WM_MAX_W (SURF_MAX_W + 2u * CHROME_BORDER) /* the surface is the cap */
 #define WM_MAX_H (SURF_MAX_H + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER)
 
-_Static_assert(WM_N <= SURF_N, "window count must fit the surface arena");
+_Static_assert(WM_N == SURF_N + 1, "window ids are the surface slots plus the console");
 _Static_assert(WM_MAX_H <= CHROME_WORK_H, "a capped window must fit the work area");
 
 static inline int wm_id_ok(uint32_t id)
@@ -47,6 +51,25 @@ static inline int wm_place_ok(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
     if (y + h > (uint32_t)CHROME_WORK_H)
         return 0;
     return 1;
+}
+
+/* Placement for a specific window. The surface cap exists because a client
+ * paints into a SURF slot; the console's client lives in the desktop
+ * surface instead, so it is the one window allowed to be larger than
+ * WM_MAX_W/H. It still has to fit the visible frame and clear the taskbar,
+ * so dragging and restoring it cannot leave the desktop. */
+static inline int wm_place_ok_for(uint32_t id, uint32_t x, uint32_t y,
+                                  uint32_t w, uint32_t h)
+{
+    if (id == (uint32_t)WM_CONSOLE_ID)
+    {
+        if (w < WM_MIN_W || h < WM_MIN_H)
+            return 0;
+        if (!rect_fill_ok(x, y, w, h))
+            return 0;
+        return y + h <= (uint32_t)CHROME_WORK_H;
+    }
+    return wm_place_ok(x, y, w, h);
 }
 
 /* Window origin during a title-bar drag: the pointer keeps the offset it

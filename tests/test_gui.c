@@ -339,6 +339,17 @@ int main(void) {
     CHECK(!wm_place_ok(40, 20, 300, WM_MIN_H - 1));
     CHECK(!wm_place_ok(40, 20, 300, WM_MAX_H + 1));
     CHECK(!wm_place_ok(790, 20, 40, 200));  /* off-frame */
+    /* The console is the one window larger than a SURF slot: it may exceed
+     * WM_MAX_W/H but never the frame or the taskbar, and applications keep
+     * the surface cap. */
+    CHECK(WM_CONSOLE_ID == WM_N - 1);
+    CHECK(!wm_place_ok(13, 16, 646, 427));
+    CHECK(wm_place_ok_for(WM_CONSOLE_ID, 13, 16, 646, 427));
+    CHECK(wm_place_ok_for(WM_CONSOLE_ID, 0, 0, 646, 427));
+    CHECK(!wm_place_ok_for(WM_CONSOLE_ID, 13, 149, 646, 427));
+    CHECK(!wm_place_ok_for(WM_CONSOLE_ID, 700, 16, 646, 427));
+    CHECK(wm_place_ok_for(2, 40, 20, 300, 200));
+    CHECK(!wm_place_ok_for(2, 40, 20, 646, 200));
     CHECK(wm_client_x(40) == 43);
     CHECK(wm_client_y(60) == 84);
     CHECK(wm_client_w(300) == 294);

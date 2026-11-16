@@ -1323,8 +1323,19 @@ static void ink_text(uint32_t *base, uint32_t stride, uint32_t x, uint32_t y, co
  * and doubled by a nearest-neighbour blit. The wall is 60,000 bytes of
  * rodata and no 800x600x4 buffer ever exists: a wallpaper on this machine
  * must not cost a second framebuffer. Every desktop repaint goes through
- * this one function, so an icon erase and the boot paint can never disagree
- * about what the background is. */
+ * wall_px(), so an icon erase and the boot paint can never disagree about
+ * what the background is. */
+/* Wallpaper pixel at desktop (x,y). Also what a vacated console backing
+ * store is replaced with, instead of leaving terminal text on the desktop. */
+static uint32_t wall_px(uint32_t x, uint32_t y)
+{
+    const uint8_t *src = &moon_wall_px[(y >> 1) * MOON_WALL_ROW_BYTES];
+    uint32_t sx = x >> 1;
+    uint8_t packed = src[sx >> 1];
+    uint32_t idx = (sx & 1u) ? (uint32_t)(packed & 0x0Fu) : (uint32_t)(packed >> 4);
+    return 0xFF000000u | moon_wall_pal[idx];
+}
+
 static void wall_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 {
     uint32_t cx, cy, cw, ch, r, c;
@@ -1333,15 +1344,9 @@ static void wall_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
     for (r = 0; r < ch; r++) /* bound: 600 */
     {
         uint32_t py = cy + r;
-        const uint8_t *src = &moon_wall_px[(py >> 1) * MOON_WALL_ROW_BYTES];
         uint32_t *dst = fb + py * FB_WIDTH;
         for (c = 0; c < cw; c++) /* bound: 800 */
-        {
-            uint32_t sx = (cx + c) >> 1;
-            uint8_t packed = src[sx >> 1];
-            uint32_t idx = (sx & 1u) ? (uint32_t)(packed & 0x0Fu) : (uint32_t)(packed >> 4);
-            dst[cx + c] = 0xFF000000u | moon_wall_pal[idx];
-        }
+            dst[cx + c] = wall_px(cx + c, py);
     }
     fb_damage(cy, cy + ch);
 }
@@ -1370,57 +1375,58 @@ static void desktop_paint(void)
     fb_damage(0, (uint32_t)FB_HEIGHT);
 }
 
-/* The console is a desktop surface, not a WM window, so its frame - caption
- * included - is painted into the desktop surface instead of being composed
- * as a window. 98's rule is still exactly one navy caption: whichever
- * surface owns the keyboard. The terminal owns it while no window has
- * focus, and greys out the moment a window takes it - the same one-line
- * rule lfb_window() applies, so the desktop never shows two active
- * captions at once. */
-static void desktop_console_caption(int active)
-{
-    uint32_t fx = (uint32_t)CONSOLE_PX_X - (uint32_t)CHROME_BORDER;
-    uint32_t fy = (uint32_t)CONSOLE_PX_Y - (uint32_t)CHROME_H;
-    uint32_t fw = (uint32_t)CONSOLE_PX_W + 2u * (uint32_t)CHROME_BORDER;
+/* ---- the console as a window ------------------------------------------ *
+ * The terminal used to be a painted strip of the desktop surface: it could
+ * not be moved, minimized or closed, and it had no taskbar button. It is a
+ * real WM window now (id 9) with the same chrome, focus and drag policy as
+ * every application. Two things are special, both because of memory:
+ *
+ *  - its 640x400 client is larger than a SURF slot, so the pixels stay in
+ *    the desktop surface at CONSOLE_PX_*, where the console service has
+ *    always painted them. lfb_window() blits that store into the window's
+ *    current client rect, so moving the window never copies the terminal.
+ *  - when the window is somewhere else (or minimized), the home rect in the
+ *    surface holds stale terminal text, not desktop. lfb_blit_desktop()
+ *    substitutes the wallpaper there, so moving the terminal leaves no
+ *    ghost. */
+#define CONSOLE_WIN_X ((uint32_t)CONSOLE_PX_X - (uint32_t)CHROME_BORDER) /* 13 */
+#define CONSOLE_WIN_Y ((uint32_t)CONSOLE_PX_Y - (uint32_t)CHROME_H)      /* 16 */
+#define CONSOLE_WIN_W ((uint32_t)CONSOLE_PX_W + 2u * (uint32_t)CHROME_BORDER) /* 646 */
+#define CONSOLE_WIN_H ((uint32_t)CONSOLE_PX_H + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER) /* 427 */
 
-    /* Flat caption between the side borders, text 2px from the top. */
-    fb_fill(fx + (uint32_t)CHROME_BORDER, fy + 1u, fw - 2u * (uint32_t)CHROME_BORDER,
-            (uint32_t)CHROME_H - 1u, active ? WIN98_TITLE : WIN98_TITLE_IN);
-    ink_text(fb, FB_WIDTH, fx + (uint32_t)CHROME_BORDER + (uint32_t)CHROME_TITLE_INSET, fy + 3u,
-             "moonsh console", 15u, active ? WIN98_TITLE_FG : WIN98_TITLE_FG_IN, 1);
+_Static_assert(CONSOLE_WIN_W <= GUI_W, "console frame must fit the screen");
+_Static_assert(CONSOLE_WIN_H <= CHROME_WORK_H, "console frame must clear the taskbar");
+
+/* Set a title from a string, four bytes per call because that is the
+ * compositor's wire-sized title call. Only the bytes that exist are packed;
+ * wm_set_title() terminates the title at the final chunk. */
+static void window_title(uint32_t id, const char *s)
+{
+    uint32_t len = 0, off;
+    while (s[len] != '\0' && len < (uint32_t)WM_TITLE_MAX - 1u) /* bound: WM_TITLE_MAX */
+        len++;
+    for (off = 0; off < len; off += 4u) /* bound: WM_TITLE_MAX */
+    {
+        uint32_t word = 0, i;
+        for (i = 0; i < 4u && off + i < len; i++) /* bound: 4 */
+            word |= (uint32_t)(uint8_t)s[off + i] << (8u * i);
+        (void)wm_set_title(id, off, word);
+    }
 }
 
-/* 98 frame around the console's client box. Painted into the desktop
- * surface once: the console only ever repaints inside its box, so this
- * chrome survives every console clear and scroll. Only the caption band is
- * repainted later, by desktop_console_caption(). */
-static void desktop_console_frame(void)
+/* Create the console window at its historical home. Its client starts at
+ * the console's clear colour so the very first frame shows a terminal, not
+ * wallpaper inside a frame; the console service's first FILL and the shell
+ * output paint over it. */
+static void desktop_console_create(void)
 {
-    uint32_t fx = (uint32_t)CONSOLE_PX_X - (uint32_t)CHROME_BORDER;
-    uint32_t fy = (uint32_t)CONSOLE_PX_Y - (uint32_t)CHROME_H;
-    uint32_t fw = (uint32_t)CONSOLE_PX_W + 2u * (uint32_t)CHROME_BORDER;
-    uint32_t fh = (uint32_t)CONSOLE_PX_H + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER;
-    uint32_t cx = (uint32_t)CONSOLE_PX_X;
-    uint32_t cy = (uint32_t)CONSOLE_PX_Y;
-
-    fb_fill(fx, fy, fw, fh, WIN98_FACE);
-    /* The same 2px relief every window has: white then #DFDFDF on the top
-     * and left, #808080 then black on the bottom and right. */
-    fb_fill(fx, fy, fw, 1u, WIN98_HI);
-    fb_fill(fx, fy, 1u, fh, WIN98_HI);
-    fb_fill(fx, fy + fh - 1u, fw, 1u, WIN98_DARK);
-    fb_fill(fx + fw - 1u, fy, 1u, fh, WIN98_DARK);
-    fb_fill(fx + 1u, fy + 1u, fw - 3u, 1u, WIN98_LT);
-    fb_fill(fx + 1u, fy + 1u, 1u, fh - 3u, WIN98_LT);
-    fb_fill(fx + 1u, fy + fh - 2u, fw - 2u, 1u, WIN98_SHADOW);
-    fb_fill(fx + fw - 2u, fy + 1u, 1u, fh - 2u, WIN98_SHADOW);
-    desktop_console_caption(1); /* boot: the terminal holds the keyboard */
-    fb_fill(cx, cy, (uint32_t)CONSOLE_PX_W, (uint32_t)CONSOLE_PX_H, con_bg);
-    /* Sunken 1px line around the console's own pixels. */
-    fb_fill(cx - 1u, cy - 1u, (uint32_t)CONSOLE_PX_W + 2u, 1u, WIN98_SHADOW);
-    fb_fill(cx - 1u, cy - 1u, 1u, (uint32_t)CONSOLE_PX_H + 2u, WIN98_SHADOW);
-    fb_fill(cx - 1u, cy + (uint32_t)CONSOLE_PX_H, (uint32_t)CONSOLE_PX_W + 2u, 1u, WIN98_HI);
-    fb_fill(cx + (uint32_t)CONSOLE_PX_W, cy - 1u, 1u, (uint32_t)CONSOLE_PX_H + 2u, WIN98_HI);
+    if (wm_create(WM_CONSOLE_ID, CONSOLE_WIN_X, CONSOLE_WIN_Y, CONSOLE_WIN_W, CONSOLE_WIN_H) != 0)
+        return;
+    window_title(WM_CONSOLE_ID, "moonsh console");
+    fb_fill(CONSOLE_PX_X, CONSOLE_PX_Y, CONSOLE_PX_W, CONSOLE_PX_H, con_bg);
+    /* Boot: the terminal owns the keyboard, so its caption is the navy one. */
+    (void)wm_set_focus((int)WM_CONSOLE_ID);
+    frame_dirty = 1;
 }
 
 /* ---- desktop icons ---------------------------------------------------- *
@@ -4026,8 +4032,15 @@ static void lfb_window(const wm_info_t *wi, int active)
     uint32_t ch = wm_client_h(wi->h);
     uint32_t cx = wm_client_x(wi->x);
     uint32_t cy = wm_client_y(wi->y);
-    const uint32_t *src = surf_base(wi->id);
-    uint32_t st = surf_stride(wi->id);
+    /* The console is the one window whose client is not a SURF slot: its
+     * 640x400 backing store lives in the desktop surface at CONSOLE_PX_*,
+     * where the console service paints it. Same stride/bounds arithmetic,
+     * just a different source rectangle. */
+    int con = (wi->id == WM_CONSOLE_ID);
+    const uint32_t *src = con ? fb : surf_base(wi->id);
+    uint32_t st = con ? (uint32_t)FB_WIDTH : surf_stride(wi->id);
+    uint32_t sx0 = con ? (uint32_t)CONSOLE_PX_X : 0u;
+    uint32_t sy0 = con ? (uint32_t)CONSOLE_PX_Y : 0u;
     uint32_t r, c;
     uint32_t tx = wi->x + (uint32_t)CHROME_BORDER;
     uint32_t tw = wi->w - 2u * (uint32_t)CHROME_BORDER;
@@ -4042,9 +4055,9 @@ static void lfb_window(const wm_info_t *wi, int active)
              chrome_title_chars(wi->w), active ? WIN98_TITLE_FG : WIN98_TITLE_FG_IN, 1);
     for (r = 0; r < (uint32_t)CHROME_BTN_COUNT; r++) /* bound: 2 */
         lfb_button(chrome_btn_x(wi->x, wi->w, r), chrome_btn_y(wi->y), (int)r, active);
-    for (r = 0; r < ch; r++) /* bound: SURF_MAX_H */
-        for (c = 0; c < cw; c++) /* bound: SURF_MAX_W */
-            lfb[(cy + r) * FB_WIDTH + (cx + c)] = src[r * st + c];
+    for (r = 0; r < ch; r++) /* bound: CHROME_WORK_H */
+        for (c = 0; c < cw; c++) /* bound: FB_WIDTH */
+            lfb[(cy + r) * FB_WIDTH + (cx + c)] = src[(sy0 + r) * st + sx0 + c];
     /* Client edge: the inverse of the frame's relief, so a page reads as
      * inset into the window. */
     lfb_fill(cx - 1u, cy - 1u, cw + 2u, 1u, WIN98_SHADOW);
@@ -4486,6 +4499,25 @@ static void cursor_draw(void)
     cursor_render(lfb, x, y);
 }
 
+/* True when this frame will paint the console's client at its home rect:
+ * the window exists, is not minimized, and has not been moved. Only then
+ * is the console's backing-store rectangle in the desktop surface legitimate
+ * screen content; otherwise it is stale terminal text and the desktop copy
+ * below has to substitute wallpaper. */
+static int console_home_drawn;
+
+/* Desktop-layer pixel for a fully composed frame. */
+static uint32_t desktop_px(uint32_t x, uint32_t y)
+{
+    if (!console_home_drawn &&
+        x >= (uint32_t)CONSOLE_PX_X &&
+        x < (uint32_t)CONSOLE_PX_X + (uint32_t)CONSOLE_PX_W &&
+        y >= (uint32_t)CONSOLE_PX_Y &&
+        y < (uint32_t)CONSOLE_PX_Y + (uint32_t)CONSOLE_PX_H)
+        return wall_px(x, y);
+    return fb[y * FB_WIDTH + x];
+}
+
 /* Desktop-layer copy for rows [y0, y1) of the back frame, leaving the
  * rectangles of the windows that will be painted on top untouched.
  *
@@ -4533,12 +4565,12 @@ static void lfb_blit_desktop(const wm_info_t *win, int n, uint32_t y0, uint32_t 
             uint32_t s = xs[k] > (uint32_t)FB_WIDTH ? (uint32_t)FB_WIDTH : xs[k];
             uint32_t e = xe[k] > (uint32_t)FB_WIDTH ? (uint32_t)FB_WIDTH : xe[k];
             for (; cur < s; cur++) /* bound: 800 */
-                lfb[y * FB_WIDTH + cur] = fb[y * FB_WIDTH + cur];
+                lfb[y * FB_WIDTH + cur] = desktop_px(cur, y);
             if (e > cur)
                 cur = e; /* overlapping rects: the later end wins */
         }
         for (; cur < (uint32_t)FB_WIDTH; cur++) /* bound: 800 */
-            lfb[y * FB_WIDTH + cur] = fb[y * FB_WIDTH + cur];
+            lfb[y * FB_WIDTH + cur] = desktop_px(cur, y);
     }
 }
 
@@ -4558,24 +4590,21 @@ static void gui_present(void)
 {
     uint32_t ids[WM_N];
     wm_info_t win[WM_N];
+    wm_info_t con;
     int n = wm_order(ids, WM_N);
     int m = 0;
     /* The caption band shows FOCUS, not z-order: a window can be on top and
-     * still not own the keyboard (the terminal is the usual case). */
+     * still not own the keyboard, and exactly one caption is navy at a
+     * time. lfb_window() applies that rule to every window now, the
+     * console included, so there is no separate desktop caption to paint. */
     int active = wm_focused();
-    /* The terminal's caption follows the same rule, so exactly one caption
-     * is navy at any time. It lives in the desktop surface, so only a change
-     * of focus repaints it; anything else would re-ink 400x24 pixels for
-     * nothing. */
-    {
-        static int console_active = -1;
-        int want = (active < 0);
-        if (want != console_active)
-        {
-            desktop_console_caption(want);
-            console_active = want;
-        }
-    }
+
+    /* Whether the console window itself will paint its home rect this
+     * frame. When it will not (moved or minimized), the desktop copy must
+     * replace that rectangle's stale terminal text with wallpaper. */
+    console_home_drawn = wm_get(WM_CONSOLE_ID, &con) == 0 &&
+                         !wm_minimized(WM_CONSOLE_ID) &&
+                         con.x == CONSOLE_WIN_X && con.y == CONSOLE_WIN_Y;
 
     /* Paint list in z-order, bottom first. A record that will not read is a
      * window that is gone, and a window that is gone occupies no pixels. */
@@ -4827,10 +4856,15 @@ static void gui_mouse_press(uint32_t px, uint32_t py)
     slot = wm_hit(px, py);
     if (slot < 0 || wm_get((uint32_t)slot, &wi) != 0)
     {
-        /* A press on the desktop (the console is the desktop surface) hands
-         * the keyboard back to the terminal: without this the last window
-         * clicked would keep eating arrow keys while you type at the prompt. */
-        if (wm_set_focus(-1) == 0)
+        /* A press on the wallpaper hands the keyboard back to the terminal.
+         * The terminal is a window now, so its caption is what turns navy;
+         * when it is minimized, no window owns the keyboard and the shell
+         * still receives keys through the fallback in gui_handle_key(). */
+        int want = -1;
+        wm_info_t con;
+        if (wm_get(WM_CONSOLE_ID, &con) == 0 && !wm_minimized(WM_CONSOLE_ID))
+            want = (int)WM_CONSOLE_ID;
+        if (wm_set_focus(want) == 0)
             frame_dirty = 1;
         return;
     }
@@ -4843,7 +4877,12 @@ static void gui_mouse_press(uint32_t px, uint32_t py)
         int btn = chrome_btn_hit(wi.x, wi.y, wi.w, px, py);
         if (btn == CHROME_BTN_CLOSE)
         {
-            wm_destroy((uint32_t)slot);
+            /* The terminal is part of the machine, not an app: closing it
+             * hides it in the taskbar instead of tearing down the shell. */
+            if ((uint32_t)slot == WM_CONSOLE_ID)
+                wm_minimize((uint32_t)slot);
+            else
+                wm_destroy((uint32_t)slot);
             frame_dirty = 1;
             return;
         }
@@ -5026,7 +5065,11 @@ static void gui_handle_key(uint16_t code, uint32_t value)
             act = wm_active();
         if (act >= 0)
         {
-            wm_destroy((uint32_t)act);
+            /* Alt+F4 on the terminal hides it; the shell keeps running. */
+            if ((uint32_t)act == WM_CONSOLE_ID)
+                wm_minimize((uint32_t)act);
+            else
+                wm_destroy((uint32_t)act);
             frame_dirty = 1;
         }
         return;
@@ -5132,11 +5175,11 @@ void gui_main(void)
     if (!gui_bind_display())
         u_park();
 
-    /* 2. Paint the desktop: flat background, console frame, shortcuts. The
-     * console service fills its own client box when it starts. */
+    /* 2. Paint the desktop: flat background, the console window, shortcuts.
+     * The console service fills its own client box when it starts. */
     ex_init(&ex);
     desktop_paint();
-    desktop_console_frame();
+    desktop_console_create();
     for (uint32_t i = 0; i < (uint32_t)ICON_N; i++) /* bound: ICON_N */
         desktop_icon_paint(i);
     frame_dirty = 1;

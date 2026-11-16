@@ -141,7 +141,7 @@ int wm_create(uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 {
     if (!wm_id_ok(id) || wm_win[id].used)
         return -1;
-    if (!wm_place_ok(x, y, w, h))
+    if (!wm_place_ok_for(id, x, y, w, h))
         return -1;
     wm_win[id].x = x;
     wm_win[id].y = y;
@@ -225,7 +225,7 @@ int wm_move(uint32_t id, uint32_t x, uint32_t y)
 {
     if (!wm_id_ok(id) || !wm_win[id].used)
         return -1;
-    if (!wm_place_ok(x, y, wm_win[id].w, wm_win[id].h))
+    if (!wm_place_ok_for(id, x, y, wm_win[id].w, wm_win[id].h))
         return -1;
     wm_win[id].x = x;
     wm_win[id].y = y;
