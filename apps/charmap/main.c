@@ -1,0 +1,145 @@
+/* apps/charmap/main.c - Character Map as a standalone app ELF.
+ *
+ * The model is userspace/gui/charmap.h, the same host-tested grid, copy
+ * string and hit tests the display server used when this was a hosted
+ * window; this file is the client half. It owns the window through
+ * lib/app.h and paints the 16x6 glyph grid with the fixed-cell run
+ * helper, so a cell and its glyph share one origin.
+ *
+ * Copy is the point of the app, and it still really copies: the string is
+ * typed at the console prompt one character per slice (app_type), which is
+ * this desktop's paste path because there is no clipboard service. The
+ * console accepts key events from any service, so no new privilege is
+ * needed - and the characters land where the user can use them, not just
+ * in the app's own field.
+ */
+#include "../lib/app.h"
+
+#include "gui/charmap.h"
+#include "gui/input.h"
+
+static app_t app;
+static cm_t cm;
+
+static void paint_cells(void)
+{
+    uint32_t i;
+    for (i = 0; i < CM_N; i++) /* bound: CM_N */
+    {
+        uint32_t x, y, w, h;
+        char ch = cm_char(i);
+        int on = cm.sel == (uint8_t)i;
+        cm_cell_rect(i, &x, &y, &w, &h);
+        if (on)
+        {
+            app_fill(&app, x, y, w, h, WIN98_SELECT);
+            app_text_grid(&app, x + 7u, y + 4u, &ch, 1u, WIN98_SELECT_FG);
+        }
+        else
+        {
+            app_fill(&app, x, y, w, h, WIN98_CLIENT_BG);
+            app_fill(&app, x, y, w, 1u, WIN98_SHADOW);
+            app_fill(&app, x, y, 1u, h, WIN98_SHADOW);
+            app_text_grid(&app, x + 7u, y + 4u, &ch, 1u, WIN98_TEXT);
+        }
+    }
+}
+
+static void paint_field(void)
+{
+    app_text(&app, CM_FIELD_X, CM_LABEL_Y, "Characters to copy:", CM_CLIENT_W, WIN98_TEXT);
+    app_fill(&app, CM_FIELD_X, CM_FIELD_Y, CM_FIELD_W, CM_FIELD_H, WIN98_CLIENT_BG);
+    app_bevel(&app, CM_FIELD_X, CM_FIELD_Y, CM_FIELD_W, CM_FIELD_H, 0);
+    if (cm.len > 0u)
+        app_text(&app, CM_FIELD_X + 4u, CM_FIELD_Y + 3u, cm.text, CM_FIELD_W, WIN98_TEXT);
+}
+
+static void paint_all(void)
+{
+    app_fill(&app, 0, 0, CM_CLIENT_W, CM_CLIENT_H, WIN98_FACE);
+    app_text(&app, 8u, CM_HEAD_Y, "Font: Moonlight UI 8x16", CM_CLIENT_W, WIN98_TEXT);
+    paint_cells();
+    paint_field();
+    app_button(&app, CM_BTN_COPY_X, CM_BTN_Y, CM_BTN_W, CM_BTN_H, "Copy", 1);
+    app_button(&app, CM_BTN_CLEAR_X, CM_BTN_Y, CM_BTN_W, CM_BTN_H, "Clear", 1);
+    app_sync(&app);
+}
+
+/* One press: a cell selects and appends, a button copies or clears. */
+static void click(uint32_t x, uint32_t y)
+{
+    switch (cm_press(&cm, x, y))
+    {
+    case CM_ACT_COPY:
+        app_type(cm.text);
+        break;
+    case CM_ACT_SELECT:
+    case CM_ACT_CLEAR:
+        paint_all();
+        break;
+    default:
+        break;
+    }
+}
+
+static void key_press(uint32_t code)
+{
+    switch (code)
+    {
+    case KEY_LEFT:
+        cm_move(&cm, -1, 0);
+        break;
+    case KEY_RIGHT:
+        cm_move(&cm, 1, 0);
+        break;
+    case KEY_UP:
+        cm_move(&cm, 0, -1);
+        break;
+    case KEY_DOWN:
+        cm_move(&cm, 0, 1);
+        break;
+    case KEY_ENTER:
+    case KEY_SPACE:
+        (void)cm_append(&cm, cm_char(cm.sel));
+        break;
+    case KEY_BACKSPACE:
+        (void)cm_backspace(&cm);
+        break;
+    case KEY_DELETE:
+        cm_clear(&cm);
+        break;
+    default:
+        return;
+    }
+    paint_all();
+}
+
+int app_main(void)
+{
+    app_event_t ev;
+
+    cm_init(&cm);
+    if (app_open(&app, CM_CLIENT_W, CM_CLIENT_H, "Character Map") != 0)
+        return 1;
+    paint_all();
+
+    for (;;) /* bound: event loop; close returns 0 */
+    {
+        if (!app_next(&app, &ev))
+            break;
+        switch ((uint32_t)ev.w[0])
+        {
+        case GUI_EV_MOUSE_DOWN:
+            if (app_ev_button(&ev) == 1u)
+                click(app_ev_x(&ev), app_ev_y(&ev));
+            break;
+        case GUI_EV_KEY:
+            if (((uint32_t)ev.w[3] & 0xFFFFu) != 0u)
+                key_press((uint32_t)ev.w[2]);
+            break;
+        default:
+            break;
+        }
+    }
+    return 0;
+}

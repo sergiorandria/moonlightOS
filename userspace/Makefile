@@ -58,7 +58,7 @@ CFLAGS_V2 = --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64 \
             -MMD -MP
 LDFLAGS_V2 = --target=riscv64-unknown-elf -fuse-ld=lld -nostdlib -T v2_user.ld
 
-all: build/hello.elf build/moonsh.elf build/linux_demo.elf build/ls.elf build/cat.elf build/echo.elf build/mem_server.elf build/console.elf build/tty.elf build/net.elf build/vault.elf build/cryptblk.elf build/gui.elf build/linuxdemo.elf build/native.elf build/calc.elf build/mines.elf build/editor.elf drivers libc
+all: build/hello.elf build/moonsh.elf build/linux_demo.elf build/ls.elf build/cat.elf build/echo.elf build/mem_server.elf build/console.elf build/tty.elf build/net.elf build/vault.elf build/cryptblk.elf build/gui.elf build/linuxdemo.elf build/native.elf build/calc.elf build/mines.elf build/editor.elf build/charmap.elf drivers libc
 
 # Linux ABI demo: a program written against Linux syscall numbers only
 # (initrd index 5, spawned by the shell's `linux` builtin with
@@ -94,7 +94,7 @@ build/native.elf: native/hello.c
 # The shared headers are prerequisites because a geometry or font change in
 # gui/ must rebuild every app that paints with it.
 APP_HDRS := ../apps/lib/app.h gui/display.h gui/chrome.h gui/text.h \
-            gui/font_ui.h gui/calc.h gui/mines.h gui/editor.h gui/input.h \
+            gui/font_ui.h gui/calc.h gui/mines.h gui/charmap.h gui/editor.h gui/input.h \
             include/services/v2_uabi.h include/services/ipc_protocol.h
 
 build/calc.elf: ../apps/calc/main.c ../apps/start.S v2_user.ld $(APP_HDRS)
@@ -113,6 +113,12 @@ build/editor.elf: ../apps/editor/main.c ../apps/start.S v2_user.ld $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) -I . $(LDFLAGS_V2) -Wl,--no-undefined -o $@ \
 	    ../apps/editor/main.c ../apps/start.S
+	ls -lh $@
+
+build/charmap.elf: ../apps/charmap/main.c ../apps/start.S v2_user.ld $(APP_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS_V2) -I . $(LDFLAGS_V2) -Wl,--no-undefined -o $@ \
+	    ../apps/charmap/main.c ../apps/start.S
 	ls -lh $@
 
 build/mem_server.elf: mem_server/v2_main.c lib/v2_start.S v2_user.ld

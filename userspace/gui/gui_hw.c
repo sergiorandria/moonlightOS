@@ -641,10 +641,12 @@ typedef struct
 #define APP_CALC 0
 #define APP_MINES 1
 #define APP_EDITOR 2
+#define APP_CHARMAP 3
 static app_slot_t app_slots[] = {
     {12, 0, APP_WIN_NONE}, /* Calculator (initrd 12) */
     {13, 0, APP_WIN_NONE}, /* Minesweeper (initrd 13) */
     {14, 0, APP_WIN_NONE}, /* Text Editor (initrd 14) */
+    {15, 0, APP_WIN_NONE}, /* Character Map (initrd 15) */
 };
 #define APP_N ((int)(sizeof(app_slots) / sizeof(app_slots[0])))
 
@@ -3974,7 +3976,12 @@ static void desktop_open_solitaire(void)
 static void desktop_open_charmap(void)
 {
     wm_info_t wi;
-    int fresh = wm_get(CHARMAP_WIN_ID, &wi) != 0;
+    int fresh;
+    /* Standalone app (apps/charmap); the hosted panel is the fallback for
+     * an image built without build/charmap.elf, same as the other apps. */
+    if (app_launch(&app_slots[APP_CHARMAP]) == 0)
+        return;
+    fresh = wm_get(CHARMAP_WIN_ID, &wi) != 0;
     if (fresh)
         cm_init(&cm_state);
     /* The caption is capped at WM_TITLE_MAX (16 bytes), so the 98 name is

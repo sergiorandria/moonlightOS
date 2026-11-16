@@ -35,6 +35,7 @@ ELF_DIR="userspace/build"
 #   Index 12 → Calculator app (spawned on demand by the display server)
 #   Index 13 → Minesweeper app
 #   Index 14 → Text Editor app
+#   Index 15 → Character Map app
 ELFS=(
     "mem_server.elf"      # 0 → tid 2
     "moonsh.elf"          # 1 → tid 1 (shell application)
@@ -60,6 +61,7 @@ ELFS=(
                           #    ABI; none of their code lives in the server.
     "mines.elf"           # 13 Minesweeper app (same compartment model)
     "editor.elf"          # 14 Text Editor app
+    "charmap.elf"         # 15 Character Map app
 )
 REQUIRED="mem_server.elf"
 
