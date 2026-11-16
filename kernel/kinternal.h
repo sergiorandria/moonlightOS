@@ -140,6 +140,9 @@ _Static_assert(V2_NEP <= NTHREADS, "every endpoint needs an owning thread slot")
                                * LINUX_PERSONALITY (kernel/linux_abi.h) - "run this as a Linux
                                * program". Same slot/oversight rules as SPAWN; the tag is what makes
                                * that thread's foreign syscall numbers translate instead of skip. */
+#define V2_INV_SELF 21        /* (): the caller's own tid. RECV accepts only EP == tid, so a
+                              * dynamically spawned compartment cannot name its endpoint until
+                              * it can ask who it is. Read-only, no policy. */
 
 /* R1.4 validated DMA submit (V2_INV_DMA_SUBMIT): the caller names each
  * device-visible buffer as a tuple in ITS OWN VSpace - no caller-supplied

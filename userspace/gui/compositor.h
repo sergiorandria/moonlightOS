@@ -13,7 +13,27 @@ typedef struct
     char title[WM_TITLE_MAX];
 } wm_info_t;
 
+/* Owner of a window created by the display server itself (the legacy
+ * server-hosted apps and the console). Client windows record the tid that
+ * created them. */
+#define WM_OWNER_SERVER 0xFEu
+#define WM_OWNER_NONE 0xFFu
+
 int wm_create(uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h);
+/* Same, but records `owner` (the creating tid). Client RPCs may only paint,
+ * retitle, raise or destroy the windows they own, which is what keeps two
+ * app compartments from scribbling on each other's surfaces. */
+int wm_create_owned(uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t owner);
+/* First free CLIENT window id (a slot with a surface, never the console),
+ * or -1 when the desktop is full. */
+int wm_alloc_id(void);
+/* Owning tid, WM_OWNER_SERVER for a server window, or WM_OWNER_NONE when
+ * the id is unused/out of range. */
+int wm_owner(uint32_t id);
+/* Destroy every window owned by `owner`; returns how many were destroyed.
+ * A spawned tid may recycle a slot whose previous app died without closing,
+ * so the launch path reaps before the new app can claim the screen. */
+int wm_destroy_owned(uint8_t owner);
 int wm_destroy(uint32_t id);
 int wm_raise(uint32_t id);
 /* Copy the window record. 0 on success, -1 when unused/out of range. */

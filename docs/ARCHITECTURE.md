@@ -346,7 +346,8 @@ gets `R_DENY`), reseeding its DRBG per service.
 |---|---|---|---|
 | L0 address mechanics | kernel (`kernel/kinternal.h`/`kernel/vm.c`) | maps LFB + ECAM + compositor-arena leaves ONLY into tid-10 tables, no display code | none |
 | L1 display server | gui ELF tid 10 / qube 0 (`userspace/gui/gui_hw.c` → `userspace/build/gui.elf`, initrd 10) | binds bochs-display via bus-0 PCI scan, owns the LFB leaf and the RAM compositor arena | console render tags (fire-and-forget) + client WM RPCs on EP10, replies R_OK/R_DENY |
-| L2 client demo | thread A qube 0 (`kernel/user.c`) | NONE — pixels only via server | WM_CREATE/WM_FILL/WM_TEXT/COMPOSE on EP10, reply on EP0 |
+| L2 client demo | thread A qube 0 (`kernel/user.c`) | NONE — pixels only via server | WM_CREATE/WM_FILL/WM_TEXT/WM_COLOR/WM_RECT/COMPOSE on EP10, reply on EP0 |
+| L2 client apps | app compartments tid 11..19 (spawned ELFs) | NONE — pixels only via server | same client calls, plus ASEND input events on the app's own endpoint |
 
 The display server has three fixed windows, all tid-10-only: the LFB
 (`GUI_LFB_UVA 0x80C00000` = `l1_t[10][6]`, one l0 table = 2 MB ≥
@@ -372,8 +373,8 @@ LFB/ECAM/arena windows map ONLY into tid-10 tables; kernel holds no
 display code (no PCI structs, no pixel math — bus-0 BAR0 programming is
 guest PCI enumeration mechanics); (b) all cross-layer traffic is
 addressed IPC with kernel-stamped senders — console render tags are
-fire-and-forget, client WM calls get one `R_OK 0`/`R_DENY -1` reply to
-the stamped sender; (c) least privilege per layer — a window client
+fire-and-forget, client WM calls get one reply to the stamped sender
+(`R_OK 0`/`R_DENY -1`, or the chosen window id for `WM_CREATE`); (c) least privilege per layer — a window client
 names pixels only through rectangles validated against its own client
 area and can never reach the LFB, the chrome band, or another window's
 surface; the terminal/desktop `FILL` is clipped to the 800×600 terminal
@@ -383,7 +384,7 @@ endpoints, qubes, caps or frames.
 Bochs + bus-0 PCI: `BOCHS_VEN 0x1234`/`BOCHS_DEV 0x1111` (QEMU source),
 `PCI_ECAM_BASE 0x30000000`, scan bus 0 only (dev<32 × fn<8), BAR0 LFB +
 BAR1 high-word-must-be-0, `pci_bar_ok` + `size >= GUI_FB_MAX` gate;
-fail-closed park marker-free on miss. Proved by `max_eps = 11` replay +
+fail-closed park marker-free on miss. Proved by `max_eps = 20` replay +
 `ep_separation_send`/`ep_separation_recv` + `no_cross_deliver` +
 `pci_scan_covers`-family (`pci_cfg_exact`, `pci_scan_reach_exact`,
 `pci_bus0_covers`, `pci_bus1_invisible`, `pci_bind_needs_scan`,
@@ -406,26 +407,38 @@ Console geometry is clipped rather than rejected (`rect_clip_fill` /
 so no write ever escapes the 800×600 terminal surface.
 
 Client calls are four words at most (`V2_MSG_MAX = 4`) and each gets one
-status word back:
+status word back. Word 0 carries the tag in its low half and the window id
+in its high half (`tag | id << 32`), so the id no longer takes bits from a
+coordinate: the old `WM_TEXT` packed the id in two bits and could not
+render text in window 5 or above.
 
 | Tag | Words | Meaning |
 |---|---|---|
 | 6 `FILL` | `[6, xy, wh, color]` | terminal-surface fill (32-bit XRGB) |
-| 7 `WM_CREATE` | `[7, id, xy, wh]` | create outer rect, id 0..`WM_N-1` (0..8) |
-| 8 `WM_DESTROY` | `[8, id]` | destroy a window |
+| 7 `WM_CREATE` | `[7\|id<<32, xy, wh]` | create outer rect; `id = GUI_WM_ANY_ID` lets the server pick, and the reply is the id |
+| 8 `WM_DESTROY` | `[8\|id<<32]` | destroy a window the caller owns |
 | 9 `COMPOSE` | `[9]` | recompose; prints `GUI: composed ok` once when ≥1 window is visible |
-| 10 `WM_FILL` | `[10, id, xy, geom]` | fill client rect; `geom = (rgb12<<20) \| (w<<10) \| h` |
-| 11 `WM_TEXT` | `[11, (id<<30) \| (x<<20) \| (y<<10), (len<<16) \| (bg<<8) \| fg, chars]` | up to four VGA-palette glyphs |
-| 12 `WM_RAISE` | `[12, id]` | put a window on top |
-| 13 `WM_TITLE` | `[13, id, off, 4 chars]` | write up to four title bytes at `off` |
+| 10 `WM_FILL` | `[10\|id<<32, xy, geom]` | fill client rect; `geom = (rgb12<<20) \| (w<<10) \| h` |
+| 11 `WM_TEXT` | `[11\|id<<32, xy, (len<<16)\|(bg<<8)\|fg, chars]` | up to four VGA-palette glyphs |
+| 12 `WM_RAISE` | `[12\|id<<32]` | put a window on top |
+| 13 `WM_TITLE` | `[13\|id<<32, off, 4 chars]` | write up to four title bytes at `off` |
+| 14 `WM_COLOR` | `[14\|id<<32, rgb]` | set the window's current paint colour (32-bit) |
+| 15 `WM_RECT` | `[15\|id<<32, xy, wh]` | fill a client rect with the current colour |
 
 `xy = x<<16|y` everywhere. A window is an OUTER rectangle: the
 compositor paints an opaque frame, a `CHROME_H` 24 px title band and the
 client surface, so occlusion is computed on the outer rect. The frame is
 `CHROME_BORDER` 3 px on the left, right and bottom; the client area is
-`(x+3, y+24, w-6, h-27)`, and `WM_FILL`/`WM_TEXT` bounds are checked
+`(x+3, y+24, w-6, h-27)`, and `WM_FILL`/`WM_TEXT`/`WM_RECT` bounds are checked
 against the owning window's real client size, so a client can never write
-the chrome or a neighbouring surface. Window bounds are 14..406 ×
+the chrome or a neighbouring surface. Every window records its creator
+(tid, or `WM_OWNER_SERVER` for the desktop's own windows): only the owner
+may paint, retitle, raise or destroy it, which is what keeps two app
+compartments off each other's surfaces. A client window's client area is
+input-forwarded as `ASEND` events on the owner's endpoint (`GUI_EV_MOUSE_*`,
+`GUI_EV_KEY`, `GUI_EV_CLOSE`); ASEND never blocks, so a busy or dead app
+cannot stall the display server, and a client that wants to know its own
+endpoint asks `V2_INV_SELF`. Window bounds are 14..406 ×
 43..327 px (the fixed surface is the cap), and the rect must fit the work
 area, i.e. stop at `CHROME_WORK_H` 570 so no window can be placed under
 the 30 px taskbar.

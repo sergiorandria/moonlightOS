@@ -693,12 +693,216 @@ static void gui_reply(unsigned long sender, long status)
     u_reply(sender, status);
 }
 
+/* Current WM_RECT colour, per window: a client sets it once instead of
+ * packing 4-bit channels into every call. The default matches the neutral
+ * client fill WM_CREATE paints. */
+static uint32_t wm_paint_color[WM_N];
+
+/* Server -> client push. ASEND never blocks: a busy app loses an event
+ * instead of stalling the desktop, and the kernel drops it cleanly when the
+ * slot is dead. */
+static void gui_send_event(unsigned long tid, uint32_t tag, uint32_t a,
+                           uint32_t b, uint32_t c)
+{
+    uint64_t ev[4];
+    ev[0] = (uint64_t)tag;
+    ev[1] = (uint64_t)a;
+    ev[2] = (uint64_t)b;
+    ev[3] = (uint64_t)c;
+    (void)u_asend(tid, ev, 4u);
+}
+
+/* A window owned by another compartment is painted through the RPC path;
+ * the display server paints its own windows directly. */
+static int gui_is_client(uint32_t id)
+{
+    int owner = wm_owner(id);
+    return owner != (int)WM_OWNER_SERVER && owner != (int)WM_OWNER_NONE;
+}
+
+/* Desktop-initiated close (Alt+F4, caption Close): tell the owner while the
+ * window still exists, then take it down. The app owns its lifetime and
+ * exits after the event; a dead owner simply never sees it. */
+static void gui_close_window(uint32_t id)
+{
+    int owner = wm_owner(id);
+    if (gui_is_client(id))
+        gui_send_event((unsigned long)owner, GUI_EV_CLOSE, id, 0u, 0u);
+    wm_destroy(id);
+    frame_dirty = 1;
+}
+
+/* One window call: authorize by ownership, then paint. The reply is the
+ * window id for WM_CREATE and a status for every other call. */
+static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
+                           unsigned long sender)
+{
+    wm_info_t wi;
+    uint32_t w1 = gui_rw(m, 8), w2 = gui_rw(m, 16), w3 = gui_rw(m, 24);
+
+    if (tag == GUI_RPC_WM_CREATE)
+    {
+        uint32_t xy = w1, wh = w2;
+        uint32_t cw = wm_client_w(wh >> 16), ch = wm_client_h(wh & 0xFFFFu);
+        if (id == GUI_WM_ANY_ID)
+            id = (uint32_t)wm_alloc_id();
+        /* The client must fit the SLOT's own surface, not just the largest
+         * one: slot 4 is 240x200, so a 400x300 create would paint past the
+         * end of the arena. The console is server-only (no surface slot). */
+        if (id == GUI_WM_ANY_ID || id == WM_CONSOLE_ID ||
+            !surf_window_ok(id, cw, ch))
+        {
+            gui_reply(sender, GUI_R_DENY);
+            return;
+        }
+        if (wm_create_owned(id, xy >> 16, xy & 0xFFFFu, wh >> 16, wh & 0xFFFFu,
+                            (uint8_t)sender) != 0 ||
+            wm_get(id, &wi) != 0)
+        {
+            gui_reply(sender, GUI_R_DENY);
+            return;
+        }
+        /* Neutral default: the arena is not guaranteed zero on reuse. */
+        wm_paint_color[id] = 0x00303030u;
+        surf_fill_rect(id, 0, 0, wm_client_w(wi.w), wm_client_h(wi.h),
+                       wm_paint_color[id]);
+        /* Thread 0 is the compositor self-test, not an app: its windows must
+         * not reach the screen (see selftest_windows). */
+        if (sender == 0u && selftest_windows < WM_N)
+        {
+            selftest_windows++;
+            selftest_quiet = 0;
+        }
+        frame_dirty = 1;
+        gui_reply(sender, (long)id);
+        return;
+    }
+
+    if (tag == GUI_RPC_COMPOSE)
+    {
+        int visible = wm_compose();
+        static int announced;
+        frame_dirty = 1;
+        if (visible > 0 && !announced)
+        {
+            /* One line, once: proves a client created a window, the server
+             * stored it and the compositor counted it. */
+            u_puts("GUI: composed ok\n");
+            announced = 1;
+        }
+        gui_reply(sender, GUI_R_OK);
+        return;
+    }
+
+    if (wm_get(id, &wi) != 0)
+    {
+        gui_reply(sender, GUI_R_DENY);
+        return;
+    }
+    /* Every other call names a window and must come from its owner. This is
+     * the whole isolation story: an app can only paint its own surface. */
+    if (wm_owner(id) != (int)sender)
+    {
+        gui_reply(sender, GUI_R_DENY);
+        return;
+    }
+
+    if (tag == GUI_RPC_WM_DESTROY)
+    {
+        if (wm_destroy(id) != 0)
+        {
+            gui_reply(sender, GUI_R_DENY);
+            return;
+        }
+        wm_paint_color[id] = 0x00303030u;
+        if (sender == 0u && selftest_windows > 0)
+        {
+            selftest_windows--;
+            if (selftest_windows == 0)
+                selftest_quiet = 0;
+        }
+        frame_dirty = 1;
+        gui_reply(sender, GUI_R_OK);
+    }
+    else if (tag == GUI_RPC_WM_FILL)
+    {
+        uint32_t x = w1 >> 16, y = w1 & 0xFFFFu;
+        uint32_t w = (w2 >> 10) & 0x3FFu, h = w2 & 0x3FFu;
+        if (!surf_fill_ok(id, wm_client_w(wi.w), wm_client_h(wi.h), x, y, w, h))
+        {
+            gui_reply(sender, GUI_R_DENY);
+            return;
+        }
+        surf_fill_rect(id, x, y, w, h, GUI_RGB12_EXPAND(w2 >> 20));
+        frame_dirty = 1;
+        gui_reply(sender, GUI_R_OK);
+    }
+    else if (tag == GUI_RPC_WM_COLOR)
+    {
+        wm_paint_color[id] = w1 & 0x00FFFFFFu;
+        gui_reply(sender, GUI_R_OK);
+    }
+    else if (tag == GUI_RPC_WM_RECT)
+    {
+        uint32_t x = w1 >> 16, y = w1 & 0xFFFFu;
+        uint32_t w = w2 >> 16, h = w2 & 0xFFFFu;
+        if (!surf_fill_ok(id, wm_client_w(wi.w), wm_client_h(wi.h), x, y, w, h))
+        {
+            gui_reply(sender, GUI_R_DENY);
+            return;
+        }
+        surf_fill_rect(id, x, y, w, h, wm_paint_color[id]);
+        frame_dirty = 1;
+        gui_reply(sender, GUI_R_OK);
+    }
+    else if (tag == GUI_RPC_WM_TEXT)
+    {
+        uint32_t x = w1 >> 16, y = w1 & 0xFFFFu;
+        uint32_t len = (w2 >> 16) & 0xFFu, bg = (w2 >> 8) & 0xFu, fg = w2 & 0xFu;
+        char buf[4];
+        uint32_t i;
+        if (len > 4u)
+            len = 4u;
+        for (i = 0; i < len; i++) /* bound: 4 */
+            buf[i] = (char)(w3 >> (8u * i));
+        if (x + ui_text_n_w(buf, len) > wm_client_w(wi.w) ||
+            y + (uint32_t)FONT_H > wm_client_h(wi.h))
+        {
+            gui_reply(sender, GUI_R_DENY);
+            return;
+        }
+        surf_text_run(id, x, y, buf, len, gui_palette[fg], gui_palette[bg]);
+        frame_dirty = 1;
+        gui_reply(sender, GUI_R_OK);
+    }
+    else if (tag == GUI_RPC_WM_RAISE)
+    {
+        int okay = wm_raise(id) == 0;
+        if (okay)
+            frame_dirty = 1;
+        gui_reply(sender, okay ? GUI_R_OK : GUI_R_DENY);
+    }
+    else if (tag == GUI_RPC_WM_TITLE)
+    {
+        int okay = wm_set_title(id, w1, w2) == 0;
+        if (okay)
+            frame_dirty = 1;
+        gui_reply(sender, okay ? GUI_R_OK : GUI_R_DENY);
+    }
+    else
+    {
+        gui_reply(sender, GUI_R_DENY);
+    }
+}
+
 /* Paint one console render RPC or one window-manager call. Tag shapes:
  * display.h (client calls) and ipc_protocol.h (console, 0x200x). Unknown
  * tags drop without a reply, which only a misbehaving sender can trigger. */
 static void gui_rpc_dispatch(const uint64_t *m, unsigned long sender)
 {
-    uint32_t tag = gui_rw(m, 0);
+    uint64_t w0 = m[0];
+    uint32_t tag = GUI_RPC_TAG(w0);
+    uint32_t id = GUI_RPC_ID(w0);
     if (tag == 0x2001u) /* MSG_CONSOLE_FILL: the console's own client box */
     {
         uint32_t fx = gui_rw(m, 8), fy = gui_rw(m, 12);
@@ -757,129 +961,9 @@ static void gui_rpc_dispatch(const uint64_t *m, unsigned long sender)
          * jumps, switches, and repaints). */
         con_cursor_at(x + len, y);
     }
-    else if (tag == GUI_RPC_FILL) /* [6, xy, wh, color]: desktop fill */
+    else if (tag >= GUI_RPC_FILL && tag <= GUI_RPC_WM_RECT)
     {
-        fb_fill(gui_rw(m, 8) >> 16, gui_rw(m, 8) & 0xFFFFu,
-                gui_rw(m, 16) >> 16, gui_rw(m, 16) & 0xFFFFu, gui_rw(m, 24));
-        gui_reply(sender, GUI_R_OK);
-    }
-    else if (tag == GUI_RPC_WM_CREATE) /* [7, id, xy, wh] */
-    {
-        uint32_t id = gui_rw(m, 8);
-        uint32_t xy = gui_rw(m, 16), wh = gui_rw(m, 24);
-        wm_info_t wi;
-        /* The client must fit the SLOT's own surface, not just the largest
-         * one: slot 4 is a 240x200 window, so a 400x300 create would paint
-         * past the end of the arena. Fail closed before wm_create. */
-        if (!surf_window_ok(id, wm_client_w(wh >> 16), wm_client_h(wh & 0xFFFFu)))
-        {
-            gui_reply(sender, GUI_R_DENY);
-            return;
-        }
-        if (wm_create(id, xy >> 16, xy & 0xFFFFu, wh >> 16, wh & 0xFFFFu) != 0 ||
-            wm_get(id, &wi) != 0)
-        {
-            gui_reply(sender, GUI_R_DENY);
-            return;
-        }
-        /* Paint the client area with a neutral default (the RAM is not
-         * guaranteed zero once a slot is reused). */
-        surf_fill_rect(id, 0, 0, wm_client_w(wi.w), wm_client_h(wi.h), 0x00303030u);
-        /* Thread 0 is the compositor self-test, not an app: its windows
-         * must not reach the screen (see selftest_windows). */
-        if (sender == 0u && selftest_windows < WM_N)
-        {
-            selftest_windows++;
-            selftest_quiet = 0;
-        }
-        frame_dirty = 1;
-        gui_reply(sender, GUI_R_OK);
-    }
-    else if (tag == GUI_RPC_WM_DESTROY) /* [8, id] */
-    {
-        int okay = wm_destroy(gui_rw(m, 8)) == 0;
-        if (okay)
-        {
-            if (sender == 0u && selftest_windows > 0)
-            {
-                selftest_windows--;
-                if (selftest_windows == 0)
-                    selftest_quiet = 0;
-            }
-            frame_dirty = 1;
-        }
-        gui_reply(sender, okay ? GUI_R_OK : GUI_R_DENY);
-    }
-    else if (tag == GUI_RPC_COMPOSE) /* [9] */
-    {
-        int visible = wm_compose();
-        static int announced;
-        frame_dirty = 1;
-        if (visible > 0 && !announced)
-        {
-            /* One line, once: proves the client created a window, the
-             * server stored it and the compositor counted it. */
-            u_puts("GUI: composed ok\n");
-            announced = 1;
-        }
-        gui_reply(sender, GUI_R_OK);
-    }
-    else if (tag == GUI_RPC_WM_FILL) /* [10, id, xy, geom] */
-    {
-        uint32_t id = gui_rw(m, 8);
-        uint32_t xy = gui_rw(m, 16), geom = gui_rw(m, 24);
-        uint32_t x = xy >> 16, y = xy & 0xFFFFu;
-        uint32_t w = (geom >> 10) & 0x3FFu, h = geom & 0x3FFu;
-        wm_info_t wi;
-        if (wm_get(id, &wi) != 0 ||
-            !surf_fill_ok(id, wm_client_w(wi.w), wm_client_h(wi.h), x, y, w, h))
-        {
-            gui_reply(sender, GUI_R_DENY);
-            return;
-        }
-        surf_fill_rect(id, x, y, w, h, GUI_RGB12_EXPAND(geom >> 20));
-        frame_dirty = 1;
-        gui_reply(sender, GUI_R_OK);
-    }
-    else if (tag == GUI_RPC_WM_TEXT) /* [11, id<<30|x<<20|y<<10, len<<16|bg<<8|fg, chars] */
-    {
-        uint32_t w1 = gui_rw(m, 8), w2 = gui_rw(m, 16), chars = gui_rw(m, 24);
-        uint32_t id = w1 >> 30, x = (w1 >> 20) & 0x3FFu, y = (w1 >> 10) & 0x3FFu;
-        uint32_t len = (w2 >> 16) & 0xFFu, bg = (w2 >> 8) & 0xFu, fg = w2 & 0xFu;
-        wm_info_t wi;
-        char buf[4];
-        uint32_t i;
-        if (len > 4u)
-            len = 4u;
-        if (wm_get(id, &wi) != 0)
-        {
-            gui_reply(sender, GUI_R_DENY);
-            return;
-        }
-        for (i = 0; i < len; i++) /* bound: 4 */
-            buf[i] = (char)(chars >> (8u * i));
-        if (x + ui_text_n_w(buf, len) > wm_client_w(wi.w) || y + (uint32_t)FONT_H > wm_client_h(wi.h))
-        {
-            gui_reply(sender, GUI_R_DENY);
-            return;
-        }
-        surf_text_run(id, x, y, buf, len, gui_palette[fg], gui_palette[bg]);
-        frame_dirty = 1;
-        gui_reply(sender, GUI_R_OK);
-    }
-    else if (tag == GUI_RPC_WM_RAISE) /* [12, id] */
-    {
-        int okay = wm_raise(gui_rw(m, 8)) == 0;
-        if (okay)
-            frame_dirty = 1;
-        gui_reply(sender, okay ? GUI_R_OK : GUI_R_DENY);
-    }
-    else if (tag == GUI_RPC_WM_TITLE) /* [13, id, offset, 4 chars] */
-    {
-        int okay = wm_set_title(gui_rw(m, 8), gui_rw(m, 16), gui_rw(m, 24)) == 0;
-        if (okay)
-            frame_dirty = 1;
-        gui_reply(sender, okay ? GUI_R_OK : GUI_R_DENY);
+        gui_window_rpc(tag, id, m, sender);
     }
     /* Unknown tags drop silently. Tags 0x2000 (PUTC) and 0x2004 (CLEAR)
      * were retired with their only senders: console output now goes out as
@@ -4165,6 +4249,11 @@ static int menu_hover = -1;
  * from the outer rect's origin to the grab point. Release ends the drag. */
 static int drag_slot = -1;
 static uint32_t drag_dx, drag_dy;
+/* Client window (id) that took the last left press in its client area, or
+ * -1. Motion and release go to it as ASEND events, so an app sees a drag
+ * even when the pointer leaves its rectangle (offsets stay client-local;
+ * an app clamps them itself). */
+static int client_grab = -1;
 
 /* Status widgets: a 16px keyboard and mouse, inked when the transport is
  * bound and dimmed when it is not. Drawing the absent state - rather than
@@ -4759,6 +4848,28 @@ static void gui_pointer_moved(void)
         gui_mouse_drag((uint32_t)mouse.x, (uint32_t)mouse.y);
         return;
     }
+    /* A held left button over a client window belongs to that app: it gets
+     * client-local motion (inside the rectangle only, so a drag that leaves
+     * the window just stops updating, as on a real desktop). */
+    if (mouse.left && client_grab >= 0)
+    {
+        wm_info_t cw;
+        if (wm_get((uint32_t)client_grab, &cw) == 0 &&
+            gui_is_client((uint32_t)client_grab) &&
+            (uint32_t)mouse.x >= wm_client_x(cw.x) &&
+            (uint32_t)mouse.y >= wm_client_y(cw.y) &&
+            (uint32_t)mouse.x < wm_client_x(cw.x) + wm_client_w(cw.w) &&
+            (uint32_t)mouse.y < wm_client_y(cw.y) + wm_client_h(cw.h))
+        {
+            uint32_t lx = (uint32_t)mouse.x - wm_client_x(cw.x);
+            uint32_t ly = (uint32_t)mouse.y - wm_client_y(cw.y);
+            gui_send_event((unsigned long)wm_owner((uint32_t)client_grab),
+                           GUI_EV_MOUSE_MOVE, (uint32_t)client_grab,
+                           (lx << 16) | ly, 1u);
+            frame_dirty = 1;
+            return;
+        }
+    }
     /* A held left button that is not moving a window is a Paint stroke: the
      * canvas follows the pointer until the button is released. */
     if (mouse.left)
@@ -4968,12 +5079,12 @@ static void gui_mouse_press(uint32_t px, uint32_t py)
         if (btn == CHROME_BTN_CLOSE)
         {
             /* The terminal is part of the machine, not an app: closing it
-             * hides it in the taskbar instead of tearing down the shell. */
+             * hides it in the taskbar instead of tearing down the shell.
+             * A client app is told first, so it can exit with its window. */
             if ((uint32_t)slot == WM_CONSOLE_ID)
                 wm_minimize((uint32_t)slot);
             else
-                wm_destroy((uint32_t)slot);
-            frame_dirty = 1;
+                gui_close_window((uint32_t)slot);
             return;
         }
         if (btn == CHROME_BTN_MIN)
@@ -4991,9 +5102,26 @@ static void gui_mouse_press(uint32_t px, uint32_t py)
         return;
     }
     wm_raise((uint32_t)slot);
-    /* Windows 2 and 3 are server-hosted, so a press inside their client area
-     * belongs to that app's own controls: translate to client-local pixels
-     * (exactly the space their painters use) and hand it over. */
+    /* A client window's client area belongs to its app: translate to
+     * client-local pixels (the space its painters use) and push the event.
+     * The server keeps the frame, caption and close button, so the app never
+     * implements window management. */
+    if (gui_is_client((uint32_t)slot) &&
+        px >= wm_client_x(wi.x) && py >= wm_client_y(wi.y) &&
+        px < wm_client_x(wi.x) + wm_client_w(wi.w) &&
+        py < wm_client_y(wi.y) + wm_client_h(wi.h))
+    {
+        uint32_t lx = px - wm_client_x(wi.x), ly = py - wm_client_y(wi.y);
+        client_grab = slot;
+        gui_send_event((unsigned long)wm_owner((uint32_t)slot), GUI_EV_MOUSE_DOWN,
+                       (uint32_t)slot, (lx << 16) | ly, 1u);
+        frame_dirty = 1;
+        return;
+    }
+    /* The remaining windows are server-hosted, so a press inside their
+     * client area belongs to that app's own controls: translate to
+     * client-local pixels (exactly the space their painters use) and hand
+     * it over. */
     if (((uint32_t)slot == EXPLORER_WIN_ID || (uint32_t)slot == TRASH_WIN_ID ||
          (uint32_t)slot == EDITOR_WIN_ID || (uint32_t)slot == CALC_WIN_ID ||
          (uint32_t)slot == MINES_WIN_ID || (uint32_t)slot == PAINT_WIN_ID ||
@@ -5034,6 +5162,21 @@ static void gui_mouse_press_right(uint32_t px, uint32_t py)
     int slot = wm_hit(px, py);
     if (slot < 0 || wm_get((uint32_t)slot, &wi) != 0)
         return;
+    if (gui_is_client((uint32_t)slot))
+    {
+        if (px < wm_client_x(wi.x) || py < wm_client_y(wi.y) ||
+            px >= wm_client_x(wi.x) + wm_client_w(wi.w) ||
+            py >= wm_client_y(wi.y) + wm_client_h(wi.h))
+            return;
+        wm_raise((uint32_t)slot);
+        gui_send_event((unsigned long)wm_owner((uint32_t)slot), GUI_EV_MOUSE_DOWN,
+                       (uint32_t)slot,
+                       ((px - wm_client_x(wi.x)) << 16) |
+                           (py - wm_client_y(wi.y)),
+                       2u);
+        frame_dirty = 1;
+        return;
+    }
     if ((uint32_t)slot != MINES_WIN_ID)
         return;
     if (px < wm_client_x(wi.x) || py < wm_client_y(wi.y) ||
@@ -5155,20 +5298,42 @@ static void gui_handle_key(uint16_t code, uint32_t value)
             act = wm_active();
         if (act >= 0)
         {
-            /* Alt+F4 on the terminal hides it; the shell keeps running. */
+            /* Alt+F4 on the terminal hides it; the shell keeps running.
+             * A client app is told before its window goes away. */
             if ((uint32_t)act == WM_CONSOLE_ID)
                 wm_minimize((uint32_t)act);
             else
-                wm_destroy((uint32_t)act);
+                gui_close_window((uint32_t)act);
             frame_dirty = 1;
         }
         return;
     }
 
-    /* A focused app window owns the keys it understands (arrows move its
-     * selection, Enter opens, Backspace goes up, Delete deletes). Anything
-     * else falls through to the console below, so the prompt still works
-     * while a window holds focus. */
+    /* A focused client window owns every key event, press and release,
+     * because a real control needs both (a held arrow, a mod-click). The
+     * server never interprets these keys: the app's own model does. */
+    {
+        int foc = wm_focused();
+        if (foc >= 0 && gui_is_client((uint32_t)foc))
+        {
+            uint32_t mods = 0;
+            if (kbd_mods.shift)
+                mods |= KEY_MOD_SHIFT;
+            if (kbd_mods.ctrl)
+                mods |= KEY_MOD_CTRL;
+            if (kbd_mods.alt)
+                mods |= KEY_MOD_ALT;
+            gui_send_event((unsigned long)wm_owner((uint32_t)foc), GUI_EV_KEY,
+                           (uint32_t)foc, (uint32_t)code,
+                           (uint32_t)value | (mods << 16));
+            return;
+        }
+    }
+
+    /* A focused server-hosted window owns the keys it understands (arrows
+     * move its selection, Enter opens, Backspace goes up, Delete deletes).
+     * Anything else falls through to the console below, so the prompt still
+     * works while a window holds focus. */
     {
         int foc = wm_focused();
         if (foc >= 0 && pressed && desktop_window_key(foc, code))
@@ -5243,6 +5408,27 @@ static void gui_input_event(const volatile struct virtio_input_event *ev, int *m
                 gui_mouse_press_right((uint32_t)mouse.x, (uint32_t)mouse.y);
             if (!mouse.left)
             {
+                /* A client that took the press also gets the release, even
+                 * if the pointer left its rectangle: a button that never
+                 * sees the up event would stay latched. */
+                if (was_down && client_grab >= 0)
+                {
+                    wm_info_t cw;
+                    if (wm_get((uint32_t)client_grab, &cw) == 0 &&
+                        gui_is_client((uint32_t)client_grab))
+                    {
+                        int32_t lx = (int32_t)mouse.x - (int32_t)wm_client_x(cw.x);
+                        int32_t ly = (int32_t)mouse.y - (int32_t)wm_client_y(cw.y);
+                        if (lx < 0)
+                            lx = 0;
+                        if (ly < 0)
+                            ly = 0;
+                        gui_send_event((unsigned long)wm_owner((uint32_t)client_grab),
+                                       GUI_EV_MOUSE_UP, (uint32_t)client_grab,
+                                       ((uint32_t)lx << 16) | (uint32_t)ly, 1u);
+                    }
+                    client_grab = -1;
+                }
                 drag_slot = -1;
                 paint_release((uint32_t)mouse.x, (uint32_t)mouse.y);
             }

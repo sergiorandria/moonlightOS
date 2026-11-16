@@ -1,25 +1,43 @@
 /* userspace/gui/display.h - Display-server RPC tags (userspace only).
  * Kernel IPC is untyped words (V2_MSG_MAX = 4 words = 32 bytes), so every
- * request below is at most four words. Console render tags (0x2000..0x2005,
- * services/ipc_protocol.h) are fire-and-forget; tags 6..13 are client calls
- * and get one reply word (GUI_R_OK / GUI_R_DENY) on the sender's endpoint.
+ * request below is four 64-bit words. Console render tags (0x2000..0x2005,
+ * services/ipc_protocol.h) are fire-and-forget; tags 6..15 are client calls
+ * and get one reply word on the sender's endpoint.
  *
- * Word layouts (w0 = tag):
- *   FILL       [6,  xy, wh, color]                 desktop surface
- *   WM_CREATE  [7,  id, xy, wh]                    outer rect, id 0..3
- *   WM_DESTROY [8,  id]
+ * Word 0 carries the 32-bit tag in its low half and, for window calls, the
+ * window id in its high half: GUI_RPC_W0(tag, id). The id used to take bits
+ * away from the coordinates (two bits for text, so ids 5..8 could not draw
+ * text at all); a full 32-bit field names every window and every app the
+ * desktop can launch, and the remaining words stay aligned as 32-bit pairs.
+ * WM_CREATE with GUI_WM_ANY_ID asks the server to pick the first free
+ * window and replies with that id.
+ *
+ * Word layouts (w0 = tag | id << 32, w1 = word 1, ...):
+ *   FILL       [6,                          xy,       color]  32-bit XRGB
+ *   WM_CREATE  [7,                          xy,       wh]     outer rect
+ *   WM_DESTROY [8]
  *   COMPOSE    [9]
- *   WM_FILL    [10, id, xy, geom]                  geom = rgb12<<20|w<<10|h
- *   WM_TEXT    [11, id<<30|x<<20|y<<10, len<<16|bg<<8|fg, 4 chars]
- *   WM_RAISE   [12, id]
- *   WM_TITLE   [13, id, offset, 4 chars]           up to 4 bytes per call
- * xy = x<<16|y everywhere. WM_FILL text uses 12-bit RGB (4 bits/channel,
- * expanded x17) and WM_TEXT uses the 16-colour VGA palette; the terminal
- * FILL keeps raw 32-bit XRGB for the console.
+ *   WM_FILL    [10,                         xy,       geom]   geom = rgb12<<20|w<<10|h
+ *   WM_TEXT    [11,                         xy,       lenpal, chars]
+ *   WM_RAISE   [12]
+ *   WM_TITLE   [13,                         offset,   chars]
+ *   WM_COLOR   [14,                         rgb24]
+ *   WM_RECT    [15,                         xy,       wh]     current colour
+ * xy = x<<16|y in the low half of its word; lenpal = len<<16|bg<<8|fg with
+ * len <= 4 and VGA palette indices. WM_FILL keeps its 12-bit RGB (4
+ * bits/channel, expanded x17) because a rectangle and its geometry still
+ * fit one word; a client that needs an exact colour sets it once with
+ * WM_COLOR and paints WM_RECT (32-bit XRGB), so no per-call geometry limit
+ * applies. The terminal FILL keeps raw 32-bit XRGB as well.
  *
- * WM_FILL/WM_TEXT coordinates are client-local; the server adds the frame
- * origin from chrome.h, so a client never needs to know where its window
- * ended up on screen.
+ * WM_* coordinates are client-local; the server adds the frame origin from
+ * chrome.h, so a client never needs to know where its window ended up.
+ *
+ * Server -> client events are ASEND messages on the client's own endpoint
+ * (its tid, which a spawned app learns with V2_INV_SELF). ASEND never
+ * blocks: a busy or dead app drops an event instead of stalling the
+ * desktop. The window id is filled in by the server, so a client can trust
+ * it even with several windows open.
  */
 #ifndef GUI_DISPLAY_H
 #define GUI_DISPLAY_H
@@ -34,9 +52,25 @@
 #define GUI_RPC_WM_TEXT 11u
 #define GUI_RPC_WM_RAISE 12u
 #define GUI_RPC_WM_TITLE 13u
+#define GUI_RPC_WM_COLOR 14u
+#define GUI_RPC_WM_RECT 15u
 
 #define GUI_R_OK 0
 #define GUI_R_DENY (-1)
+
+/* WM_CREATE id sentinel: let the server choose the first free window. */
+#define GUI_WM_ANY_ID 0xFFFFFFFFu
+
+#define GUI_RPC_W0(tag, id) ((uint64_t)(uint32_t)(tag) | ((uint64_t)(uint32_t)(id) << 32))
+#define GUI_RPC_TAG(w0) ((uint32_t)((w0) & 0xFFFFFFFFu))
+#define GUI_RPC_ID(w0) ((uint32_t)((w0) >> 32))
+
+/* ---- Server -> client events (word 0 = tag) ------------------------- */
+#define GUI_EV_MOUSE_DOWN 0xE001u /* [tag, id, xy, button] 1=left 2=right */
+#define GUI_EV_MOUSE_UP 0xE002u   /* [tag, id, xy, button] */
+#define GUI_EV_MOUSE_MOVE 0xE003u /* [tag, id, xy, buttons] bitmask */
+#define GUI_EV_KEY 0xE004u        /* [tag, id, code, value | mods << 16] */
+#define GUI_EV_CLOSE 0xE005u      /* [tag, id]: the server closed the window */
 
 /* 12-bit RGB -> 8-bit components (0..15 -> 0..255, exact). */
 #define GUI_RGB12(r, g, b) ((((uint32_t)(r) & 0xFu) << 8) | (((uint32_t)(g) & 0xFu) << 4) | ((uint32_t)(b) & 0xFu))

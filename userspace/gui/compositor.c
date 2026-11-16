@@ -17,6 +17,7 @@ typedef struct
     char title[WM_TITLE_MAX];
     uint8_t used;
     uint8_t minimized;
+    uint8_t owner; /* creating tid, or WM_OWNER_SERVER */
 } wm_window_t;
 
 static wm_window_t wm_win[WM_N];
@@ -139,6 +140,11 @@ static void wm_title_default(wm_window_t *w, uint32_t id)
 
 int wm_create(uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 {
+    return wm_create_owned(id, x, y, w, h, WM_OWNER_SERVER);
+}
+
+int wm_create_owned(uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t owner)
+{
     if (!wm_id_ok(id) || wm_win[id].used)
         return -1;
     if (!wm_place_ok_for(id, x, y, w, h))
@@ -150,9 +156,32 @@ int wm_create(uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h)
     wm_win[id].z = ++wm_z_next;
     wm_win[id].used = 1;
     wm_win[id].minimized = 0;
+    wm_win[id].owner = owner;
     wm_title_default(&wm_win[id], id);
     wm_focus_id = (int)id; /* a new window takes the keyboard, as 98 does */
     return 0;
+}
+
+int wm_alloc_id(void)
+{
+    for (int i = 0; i < WM_N; i++)
+    { /* bound: WM_N */
+        /* The console has no surface slot (its client lives in the desktop
+         * surface and only the server paints it), so it is never handed to
+         * an app even when it happens to be closed. */
+        if ((uint32_t)i == (uint32_t)WM_CONSOLE_ID)
+            continue;
+        if (!wm_win[i].used)
+            return i;
+    }
+    return -1;
+}
+
+int wm_owner(uint32_t id)
+{
+    if (!wm_id_ok(id) || !wm_win[id].used)
+        return (int)WM_OWNER_NONE;
+    return (int)wm_win[id].owner;
 }
 
 int wm_set_focus(int id)
@@ -206,10 +235,25 @@ int wm_destroy(uint32_t id)
         wm_focus_successor(id);
     wm_win[id].used = 0;
     wm_win[id].minimized = 0;
+    wm_win[id].owner = WM_OWNER_NONE;
     wm_win[id].x = wm_win[id].y = wm_win[id].w = wm_win[id].h = 0;
     wm_win[id].z = 0;
     wm_win[id].title[0] = '\0';
     return 0;
+}
+
+int wm_destroy_owned(uint8_t owner)
+{
+    int n = 0;
+    for (uint32_t id = 0; id < (uint32_t)WM_N; id++)
+    { /* bound: WM_N */
+        if (wm_win[id].used && wm_win[id].owner == owner)
+        {
+            if (wm_destroy(id) == 0)
+                n++;
+        }
+    }
+    return n;
 }
 
 int wm_raise(uint32_t id)

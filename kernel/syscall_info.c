@@ -103,12 +103,22 @@ static void sysinfo_fill(void)
 
 int syscall_info_handles(uint64_t op)
 {
-    return op == V2_INV_SYSINFO;
+    return op == V2_INV_SYSINFO || op == V2_INV_SELF;
 }
 
 long syscall_info_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
 {
     (void)a3; /* reserved */
+    /* SELF: the caller's tid, which is also the only endpoint RECV will
+     * accept for it. A spawned compartment cannot learn its slot number
+     * any other way (SPAWN's return value goes to the spawner), and the
+     * display server's client ABI needs it to address input events. */
+    if (op == V2_INV_SELF)
+    {
+        if (a1 != 0 || a2 != 0)
+            return V2_ERR_INVALID;
+        return (long)cur;
+    }
     if (op != V2_INV_SYSINFO)
         return V2_ERR_INVALID;
     if (cur != V2_T_INIT)

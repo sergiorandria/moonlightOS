@@ -187,6 +187,32 @@ int main(void)
     CHECK(wm_set_focus(2) == 0 && wm_focused() == 2 && wm_minimized(2) == 0,
           "focusing restores");
 
+    /* Ownership: a client window records its creator, allocation skips the
+     * console, and a recycled tid's stale windows can be reaped by owner. */
+    reset();
+    CHECK(wm_owner(0) == (int)WM_OWNER_NONE, "unused id has no owner");
+    CHECK(wm_alloc_id() == 0, "first free client id is 0");
+    CHECK(wm_create_owned(0, 0, 20, 40, 48, 11) == 0, "client create");
+    CHECK(wm_owner(0) == 11, "client window records its tid");
+    CHECK(wm_alloc_id() == 1, "allocation skips a used slot");
+    CHECK(wm_create_owned(1, 10, 20, 40, 48, 0) == 0, "second client create");
+    CHECK(wm_owner(0) == 11 && wm_owner(1) == 0, "owners are per window");
+    CHECK(wm_destroy_owned(11) == 1 && wm_owner(0) == (int)WM_OWNER_NONE,
+          "reap by owner removes only that tid's windows");
+    CHECK(wm_owner(1) == 0, "another owner survives the reap");
+    /* Every surface slot taken: no client id left, and the console (which
+     * has no surface) is never handed to an app. */
+    reset();
+    for (uint32_t i = 0; i < (uint32_t)WM_N; i++)
+    {
+        if (i == (uint32_t)WM_CONSOLE_ID)
+            continue;
+        CHECK(wm_create(i, 0, 20, 40, 48) == 0, "fill the desktop");
+    }
+    CHECK(wm_alloc_id() == -1, "no free client id when every slot is used");
+    reset();
+    CHECK(wm_alloc_id() == 0, "allocation recovers after destroy");
+
     if (failures == 0)
         printf("PASS: compositor\n");
     else

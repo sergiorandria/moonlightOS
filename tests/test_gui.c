@@ -367,7 +367,13 @@ int main(void) {
     CHECK(GUI_RPC_WM_CREATE == 7u && GUI_RPC_WM_DESTROY == 8u);
     CHECK(GUI_RPC_COMPOSE == 9u && GUI_RPC_WM_FILL == 10u);
     CHECK(GUI_RPC_WM_TEXT == 11u && GUI_RPC_WM_RAISE == 12u);
-    CHECK(GUI_RPC_WM_TITLE == 13u);
+    CHECK(GUI_RPC_WM_TITLE == 13u && GUI_RPC_WM_COLOR == 14u);
+    CHECK(GUI_RPC_WM_RECT == 15u);
+    /* The id lives in word 0's high half, so it no longer steals bits from
+     * a coordinate: every window id round-trips. */
+    CHECK(GUI_RPC_TAG(GUI_RPC_W0(GUI_RPC_WM_TEXT, 8u)) == GUI_RPC_WM_TEXT);
+    CHECK(GUI_RPC_ID(GUI_RPC_W0(GUI_RPC_WM_TEXT, 8u)) == 8u);
+    CHECK(GUI_RPC_ID(GUI_RPC_W0(GUI_RPC_WM_FILL, GUI_WM_ANY_ID)) == GUI_WM_ANY_ID);
     CHECK(GUI_RGB12_EXPAND(GUI_RGB12(15, 0, 0)) == 0x00FF0000u);
     CHECK(GUI_RGB12_EXPAND(GUI_RGB12(0, 15, 15)) == 0x0000FFFFu);
     /* Desktop icon cells: one column clear of the console and the brand. */

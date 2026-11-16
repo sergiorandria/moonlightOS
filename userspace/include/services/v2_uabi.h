@@ -79,6 +79,9 @@
 #ifndef V2_INV_PT_ALLOC
 #define V2_INV_PT_ALLOC 6
 #endif
+#ifndef V2_INV_SPAWN
+#define V2_INV_SPAWN 9 /* (initrd index): spawn an ELF; a1 = child tid */
+#endif
 #ifndef V2_INV_WRITE
 #define V2_INV_WRITE 12
 #endif
@@ -93,6 +96,9 @@
 #endif
 #ifndef V2_INV_PT_FREE
 #define V2_INV_PT_FREE 19
+#endif
+#ifndef V2_INV_SELF
+#define V2_INV_SELF 21 /* (): the caller's own tid (also its RECV endpoint) */
 #endif
 
 /* ---- Per-thread frame window -------------------------------------------
@@ -228,6 +234,20 @@ static inline long u_invoke(long op, long a1, long a2, long a3)
     return u_ecall4(V2_INVOKE, op, a1, a2, a3);
 }
 
+/* Fire-and-forget IPC: queue or hand off, never block. Returns 0 on success
+ * or a negative error (including queue overflow). Used for push traffic
+ * (input events) where the sender must not stall on a busy receiver. */
+static inline long u_asend(unsigned long ep, const uint64_t *p, unsigned long n)
+{
+    return u_ecall3(V2_ASEND, (long)ep, (long)p, (long)n);
+}
+
+/* The caller's own tid: the only endpoint its RECV accepts. */
+static inline long u_self(void)
+{
+    return u_invoke(V2_INV_SELF, 0, 0, 0);
+}
+
 /* Zero-argument syscalls still pass a0-a2 = 0, exactly like the hand-written
  * stubs they replace: the trap entry samples all four argument registers and
  * an unused register must not carry whatever the caller happened to leave. */
@@ -248,6 +268,15 @@ static inline void u_park(void)
     u_ecall3(V2_PARK, 0, 0, 0);
     for (;;) /* bound: inf - parked, never rescheduled */
         u_ecall3(V2_PARK, 0, 0, 0);
+}
+
+/* Terminate this thread (PARK a0==1): the slot becomes T_DEAD and the next
+ * SPAWN/FORK/QCREATE may reuse it. Never returns. */
+static inline void u_exit(void)
+{
+    u_ecall3(V2_PARK, 1, 0, 0);
+    for (;;) /* bound: inf - dead, never rescheduled */
+        u_ecall3(V2_PARK, 1, 0, 0);
 }
 
 static inline void u_reply(unsigned long dst, long v)
