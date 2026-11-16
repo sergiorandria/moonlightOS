@@ -252,6 +252,17 @@ int main(void) {
     CHECK(chrome_run_btn_y() + CHROME_RUN_BTN_H < chrome_run_y() + CHROME_RUN_H);
     CHECK(chrome_run_btn_x(0) + CHROME_RUN_BTN_W < chrome_run_btn_x(1));
     CHECK(chrome_run_btn_x(1) + CHROME_RUN_BTN_W < chrome_run_x() + CHROME_RUN_W);
+    /* These numbers are measured, not invented: Win98 SE's comdlg32.dll
+     * templates carry 50x14 dialog-unit buttons, which is 75x23 px at 96 dpi
+     * for the 8 pt MS Shell Dlg template font, inset 6 DU (9 px) from the
+     * frame and 4 DU (6 px) apart. Pinning them stops a tidy-looking
+     * refactor from silently drifting off the reference geometry. */
+    CHECK(CHROME_RUN_BTN_W == 75 && CHROME_RUN_BTN_H == 23);
+    CHECK(CHROME_RUN_MARGIN == 9 && CHROME_RUN_GAP == 6);
+    CHECK(chrome_run_field_x() == chrome_run_x() + 9u);
+    CHECK(chrome_run_btn_x(1) + CHROME_RUN_BTN_W == chrome_run_x() + CHROME_RUN_W - 9u);
+    CHECK(chrome_run_btn_x(1) - (chrome_run_btn_x(0) + CHROME_RUN_BTN_W) == 6u);
+    CHECK(chrome_run_btn_y() + CHROME_RUN_BTN_H == chrome_run_y() + CHROME_RUN_H - 9u);
     CHECK(chrome_run_btn_hit(chrome_run_btn_x(0) + 4, chrome_run_btn_y() + 4) == CHROME_RUN_BTN_OK);
     CHECK(chrome_run_btn_hit(chrome_run_btn_x(1) + 4, chrome_run_btn_y() + 4) == CHROME_RUN_BTN_CANCEL);
     CHECK(chrome_run_btn_hit(chrome_run_x() + 10, chrome_run_y() + 10) == -1);

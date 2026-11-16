@@ -200,6 +200,34 @@ policy: `PathCombine`, `PathCanonicalize`, `PathFindFileName`,
 `IWebBrowser`-style embedding surface. Its imports are dominated by
 SHLWAPI (344), USER32 (112) and COMCTL32 (46) with SHELL32 (52).
 
+### 2.8 Dialog templates — the numbers the chrome is made of
+
+`comdlg32.dll` ships 12 `RT_DIALOG` templates and `shell32.dll` 56; every
+one is laid out in dialog units against the same `MS Shell Dlg` 8 pt
+font, and the same handful of numbers repeats. At 96 dpi a horizontal
+dialog unit is 1.5 px and a vertical one about 1.6 px, so these are the
+values that decide what a 98 dialog looks like:
+
+| Measurement | Shipped value | Where observed |
+|---|---|---|
+| Template font | `MS Shell Dlg`, 8 pt | every template in both DLLs |
+| OK/Cancel button | 50 × 14 DU (75 × 23 px) | Open 1536, Find 1540, Replace 1541, **Run shell32:1003** |
+| Compact button | 44–48 × 14 DU | Color 3400 (44), Print 1538 (48) |
+| Vertical button pitch | 18 DU = 14 + 4 | Open 1536: y = 6, 24, 46, 68 |
+| Horizontal button pitch | 52–54 DU = 50 + 4 | Print 1538: x = 180, 232; Run 1003: 62, 116, 170 |
+| Button to frame | 6–8 DU (9–12 px) | Open 1536 right 268−262 = 6; Run 1003 = 7 |
+| Group-box inset | 8 DU, first row 16 DU down | Print 1538: box 8,4 272×84, content x = 16, y = 20 |
+| Column gutter | 14 DU | Open 1536: column 1 ends 96, column 2 starts 110 |
+| Static label | 8–9 DU high | every label |
+| Edit field | 12 DU high | Open 1536 file-name field |
+| Dialog padding | 6 DU | Open 1536: first control at 6,6 |
+
+The Run box in `gui/chrome.h` takes the 50 × 14 button, the 6 DU margin
+and the 4 DU gap from those templates. Its width, 340 px, is the shipped
+`Run` dialog's 227 DU (≈340 px); its height stays 128 px because this
+font advances 8 px and the box carries no 32 × 32 banner icon, so copying
+the template's 85 DU would leave empty space instead of adding hierarchy.
+
 ## 3. The architecture distilled
 
 1. **One window manager, many clients.** USER owns the class registry,
@@ -249,7 +277,7 @@ Windows 98 stack maps like this:
 
 ## 5. What this reference changed in the code
 
-Two increments were driven by the Win98 evidence rather than by taste:
+Four increments were driven by the Win98 evidence rather than by taste:
 
 1. **Child controls (`gui/ctrl.h`).** The calculator's 23 key buttons are now
    control records with class, id, rectangle, state and Tab order. Painting
@@ -262,6 +290,14 @@ Two increments were driven by the Win98 evidence rather than by taste:
    number of open windows (capped at the classic 110 px), so all eight
    windows are reachable instead of only the first four. Geometry lives in
    `chrome.h` and is pinned by `tests/test_gui.c`.
+3. **Measured dialog metrics (`chrome.h`).** The Run box's buttons are
+   75 × 23 px, inset 9 px from the frame with a 6 px gap, taken from the
+   shell32 `Run` template and the comdlg32 common dialogs (§2.8) instead of
+   ad-hoc numbers. `tests/test_gui.c` pins all four values.
+4. **Exactly one active caption.** The terminal is a desktop surface, not a
+   WM window, so its title band is painted with the desktop frame. It now
+   tracks `wm_focused()` the way `lfb_window()` does, so the console greys
+   out while an application owns the keyboard.
 
 ## 6. What is deliberately not copied
 

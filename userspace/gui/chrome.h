@@ -416,11 +416,19 @@ static inline int chrome_menu_hit(uint32_t px, uint32_t py)
  * present() paints it after every window so no client can cover it. Its
  * rectangles live here for the same reason as the menu's: the painter and
  * the hit test must read one set of numbers. */
+/* Dialog metrics, measured from the Win98 SE comdlg32.dll templates: the
+ * standard push button is 50x14 dialog units, which is 75x23 px at 96 dpi
+ * (1 DU = 1.5 px across, 1.625 px down for the 8 pt MS Shell Dlg template
+ * font), buttons sit 6 DU (9 px) from the frame edge and 4 DU (6 px) apart.
+ * The Run box uses those numbers rather than ad-hoc ones, so its hierarchy
+ * matches the dialogs the reference image actually ships. */
 #define CHROME_RUN_W 340
 #define CHROME_RUN_H 128
 #define CHROME_RUN_TEXT_MAX 38 /* typed characters, excluding the NUL */
-#define CHROME_RUN_BTN_W 66
-#define CHROME_RUN_BTN_H 22
+#define CHROME_RUN_MARGIN 9    /* 6 DU: frame to field and to button column */
+#define CHROME_RUN_GAP 6       /* 4 DU: between adjacent buttons */
+#define CHROME_RUN_BTN_W 75    /* 50 DU */
+#define CHROME_RUN_BTN_H 23    /* 14 DU */
 #define CHROME_RUN_BTN_OK 0
 #define CHROME_RUN_BTN_CANCEL 1
 #define CHROME_RUN_BTN_COUNT 2
@@ -438,7 +446,7 @@ static inline uint32_t chrome_run_y(void)
 /* One sunken edit field across the dialog body. */
 static inline uint32_t chrome_run_field_x(void)
 {
-    return chrome_run_x() + 12u;
+    return chrome_run_x() + (uint32_t)CHROME_RUN_MARGIN;
 }
 
 static inline uint32_t chrome_run_field_y(void)
@@ -448,7 +456,7 @@ static inline uint32_t chrome_run_field_y(void)
 
 static inline uint32_t chrome_run_field_w(void)
 {
-    return (uint32_t)CHROME_RUN_W - 24u;
+    return (uint32_t)CHROME_RUN_W - 2u * (uint32_t)CHROME_RUN_MARGIN;
 }
 
 static inline uint32_t chrome_run_field_h(void)
@@ -458,15 +466,16 @@ static inline uint32_t chrome_run_field_h(void)
 
 static inline uint32_t chrome_run_btn_y(void)
 {
-    return chrome_run_y() + (uint32_t)CHROME_RUN_H - 10u - (uint32_t)CHROME_RUN_BTN_H;
+    return chrome_run_y() + (uint32_t)CHROME_RUN_H - (uint32_t)CHROME_RUN_MARGIN -
+           (uint32_t)CHROME_RUN_BTN_H;
 }
 
 /* Buttons right-aligned, OK left of Cancel (98's order). */
 static inline uint32_t chrome_run_btn_x(uint32_t i)
 {
-    uint32_t right = chrome_run_x() + (uint32_t)CHROME_RUN_W - 12u;
+    uint32_t right = chrome_run_x() + (uint32_t)CHROME_RUN_W - (uint32_t)CHROME_RUN_MARGIN;
     return right - ((uint32_t)CHROME_RUN_BTN_COUNT - i) * (uint32_t)CHROME_RUN_BTN_W -
-           ((uint32_t)CHROME_RUN_BTN_COUNT - 1u - i) * 8u;
+           ((uint32_t)CHROME_RUN_BTN_COUNT - 1u - i) * (uint32_t)CHROME_RUN_GAP;
 }
 
 /* CHROME_RUN_BTN_OK / _CANCEL under the pointer, or -1. */

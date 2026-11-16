@@ -457,7 +457,11 @@ one flat face grey (`WIN98_FACE`) plus a hard 2px bevel: white over
 anything sunken, and the inverse for the same shape pressed in. There are
 no gradients: a title band, the taskbar, the tray and the Start button are
 each a single fill, and the caption is flat navy (`WIN98_TITLE`) when the
-window has focus, flat grey when it does not. The teal desktop and the
+window has focus, flat grey when it does not. The framed console is not a
+WM window, but it follows the same rule: `desktop_console_caption()`
+repaints its band into the desktop surface whenever `wm_focused()` changes,
+so the terminal greys out while an application owns the keyboard and the
+screen never shows two navy captions. The teal desktop and the
 framed console are painted into the terminal surface or the LFB by the
 server and are unreachable from the client protocol. A client names a
 title through `WM_TITLE`, but the server owns the title band's placement

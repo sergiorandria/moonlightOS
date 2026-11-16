@@ -1341,9 +1341,30 @@ static void desktop_paint(void)
     fb_damage(0, (uint32_t)FB_HEIGHT);
 }
 
+/* The console is a desktop surface, not a WM window, so its frame - caption
+ * included - is painted into the desktop surface instead of being composed
+ * as a window. 98's rule is still exactly one navy caption: whichever
+ * surface owns the keyboard. The terminal owns it while no window has
+ * focus, and greys out the moment a window takes it - the same one-line
+ * rule lfb_window() applies, so the desktop never shows two active
+ * captions at once. */
+static void desktop_console_caption(int active)
+{
+    uint32_t fx = (uint32_t)CONSOLE_PX_X - (uint32_t)CHROME_BORDER;
+    uint32_t fy = (uint32_t)CONSOLE_PX_Y - (uint32_t)CHROME_H;
+    uint32_t fw = (uint32_t)CONSOLE_PX_W + 2u * (uint32_t)CHROME_BORDER;
+
+    /* Flat caption between the side borders, text 2px from the top. */
+    fb_fill(fx + (uint32_t)CHROME_BORDER, fy + 1u, fw - 2u * (uint32_t)CHROME_BORDER,
+            (uint32_t)CHROME_H - 1u, active ? WIN98_TITLE : WIN98_TITLE_IN);
+    ink_text(fb, FB_WIDTH, fx + (uint32_t)CHROME_BORDER + (uint32_t)CHROME_TITLE_INSET, fy + 3u,
+             "moonsh console", 15u, active ? WIN98_TITLE_FG : WIN98_TITLE_FG_IN, 1);
+}
+
 /* 98 frame around the console's client box. Painted into the desktop
  * surface once: the console only ever repaints inside its box, so this
- * chrome survives every console clear and scroll. */
+ * chrome survives every console clear and scroll. Only the caption band is
+ * repainted later, by desktop_console_caption(). */
 static void desktop_console_frame(void)
 {
     uint32_t fx = (uint32_t)CONSOLE_PX_X - (uint32_t)CHROME_BORDER;
@@ -1364,11 +1385,7 @@ static void desktop_console_frame(void)
     fb_fill(fx + 1u, fy + 1u, 1u, fh - 3u, WIN98_LT);
     fb_fill(fx + 1u, fy + fh - 2u, fw - 2u, 1u, WIN98_SHADOW);
     fb_fill(fx + fw - 2u, fy + 1u, 1u, fh - 2u, WIN98_SHADOW);
-    /* Flat navy caption between the side borders, text 2px from the top. */
-    fb_fill(fx + (uint32_t)CHROME_BORDER, fy + 1u, fw - 2u * (uint32_t)CHROME_BORDER,
-            (uint32_t)CHROME_H - 1u, WIN98_TITLE);
-    ink_text(fb, FB_WIDTH, fx + (uint32_t)CHROME_BORDER + (uint32_t)CHROME_TITLE_INSET, fy + 3u,
-             "moonsh console", 15u, WIN98_TITLE_FG, 1);
+    desktop_console_caption(1); /* boot: the terminal holds the keyboard */
     fb_fill(cx, cy, (uint32_t)CONSOLE_PX_W, (uint32_t)CONSOLE_PX_H, con_bg);
     /* Sunken 1px line around the console's own pixels. */
     fb_fill(cx - 1u, cy - 1u, (uint32_t)CONSOLE_PX_W + 2u, 1u, WIN98_SHADOW);
@@ -4518,6 +4535,19 @@ static void gui_present(void)
     /* The caption band shows FOCUS, not z-order: a window can be on top and
      * still not own the keyboard (the terminal is the usual case). */
     int active = wm_focused();
+    /* The terminal's caption follows the same rule, so exactly one caption
+     * is navy at any time. It lives in the desktop surface, so only a change
+     * of focus repaints it; anything else would re-ink 400x24 pixels for
+     * nothing. */
+    {
+        static int console_active = -1;
+        int want = (active < 0);
+        if (want != console_active)
+        {
+            desktop_console_caption(want);
+            console_active = want;
+        }
+    }
 
     /* Paint list in z-order, bottom first. A record that will not read is a
      * window that is gone, and a window that is gone occupies no pixels. */
