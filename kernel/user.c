@@ -656,12 +656,8 @@ static uint8_t ustack_crypt[8192] __attribute__((section(".ustack"), aligned(409
  * (8KB, qrexec/cryptblk 8K precedent — no DMA staging, but the RECV
  * service frame plus bind-time scan locals mirror the broker shape). */
 static uint8_t ustack_gui[8192] __attribute__((section(".ustack"), aligned(4096)));
-/* S6 app compartments (tids 11..19): one 8 KB stack each, the same size the
- * display server and cryptblk take. An app is a small event-driven program
- * (paint + input), so 8 KB is generous; the point of a per-slot array is
- * that every app slot is registered at boot even though the slot is T_DEAD
- * until the desktop spawns something into it. The 2 MB region holds all
- * twenty windows at this size with room to spare. */
+/* S6 app slots (tids 11..19): one 8 KB stack each, the display server's size;
+ * T_DEAD until the desktop spawns into it, all twenty fit the 2 MB region. */
 static uint8_t ustack_app[T_APP_LAST - T_APP_FIRST + 1][8192]
     __attribute__((section(".ustack"), aligned(4096)));
 

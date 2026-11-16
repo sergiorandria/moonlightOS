@@ -185,7 +185,7 @@ lemma mutant_cur_bad: "\<not> valid_ids mutant_cur"
   by (simp add: mutant_cur_def valid_ids_def)
 
 definition mutant_big :: astate where
-  "mutant_big = (|threads = replicate 12 Runnable, cur = 0|)"
+  "mutant_big = (|threads = replicate 21 Runnable, cur = 0|)" (* one past max_threads *)
 
 lemma mutant_big_bad: "\<not> bounded mutant_big"
   by (simp add: mutant_big_def bounded_def max_threads_def)

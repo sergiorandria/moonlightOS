@@ -91,7 +91,7 @@ minted at creation by AdminVM; the label travels on every IPC (like
 | NetVM/FirewallVM split | `net` qube (`userspace/net/v2_main.c` → `userspace/build/net.elf`, initrd 4, thread 6, qube 5) + `firewall` filter server (`userspace/firewall/fw.h` + `userspace/firewall/v2_main.c` → `userspace/build/firewall.elf`, initrd 3, thread 5, qube 4); host tests `tests/test_netfw.c` + `tests/test_qargs.c`; proofs `kernel/isabelle/Qubes_C.thy` | [HAVE] S3 (USB HCI still TODO) |
 | Encrypted storage | `cryptblk` qube (blk MMIO+IRQ, sector AEAD, `/dev/blk0` ciphertext + `/` plaintext views: `userspace/cryptblk/v2_main.c` → `userspace/build/cryptblk.elf`, initrd 9, thread 9, qube 7) + `vault` qube (KEKs/VMK, per-label slot release: `userspace/vault/v2_main.c` → `userspace/build/vault.elf`, initrd 8, thread 8, qube 6); crypto `userspace/crypt/`; host tests `tests/test_aead.c` + `tests/test_crypt.c`; proofs `kernel/isabelle/Qubes_D.thy` | [HAVE] FDE (templates/overlays/disposables/updates/backup stay TODO) |
 | USBVM | `usb` qube + new USB HCI driver (bulk-only first, no isochronous) | [TODO] S3 |
-| GUI domain | `gui` server (`userspace/gui/gui_hw.c` → `userspace/build/gui.elf`, initrd 10, thread 10, qube 0; terminal FILL 6 + WM tags 7–13, R_OK 0/R_DENY -1; host tests `tests/test_gui.c` + `tests/test_compositor.c`; proofs `max_eps = 11` + `pci_scan_covers`-family in `kernel/isabelle/V2_C.thy`) | [HAVE] S4a–S4e display stack: bochs bind + terminal/window surfaces + desktop shell; S4d BUILT 2026-11-08 (4 MB tid-10-only arena: 800×600 terminal + 4×400×300 client surfaces, server-painted chrome, z-ordered damage-tracked present; markers `GUI: desktop ready` / `GUI: composed ok`); S4e BUILT 2026-11-09 (Luna taskbar/Start menu, title drag + Close/minimize, server-owned System/Help panels, desktop icon, three wallpaper skins, `WM_TITLE` 13); input markers `INPUT: kbd found` / `INPUT: mouse found` + `GUI: keyboard ready` / `GUI: mouse ready` / `GUI: serial input ready`; qube 0 by boot placement (`QUBE_GUI` reserved, no owner row, no QX grant); per-qube clients/focus/clipboard stay [TODO] |
+| GUI domain | `gui` server (`userspace/gui/gui_hw.c` → `userspace/build/gui.elf`, initrd 10, thread 10, qube 0; terminal FILL 6 + WM tags 7–13, R_OK 0/R_DENY -1; host tests `tests/test_gui.c` + `tests/test_compositor.c`; proofs `max_eps = 20` + `pci_scan_covers`-family in `kernel/isabelle/V2_C.thy`) | [HAVE] S4a–S4e display stack: bochs bind + terminal/window surfaces + desktop shell; S4d BUILT 2026-11-08 (4 MB tid-10-only arena: 800×600 terminal + 4×400×300 client surfaces, server-painted chrome, z-ordered damage-tracked present; markers `GUI: desktop ready` / `GUI: composed ok`); S4e BUILT 2026-11-09 (Luna taskbar/Start menu, title drag + Close/minimize, server-owned System/Help panels, desktop icon, three wallpaper skins, `WM_TITLE` 13); input markers `INPUT: kbd found` / `INPUT: mouse found` + `GUI: keyboard ready` / `GUI: mouse ready` / `GUI: serial input ready`; qube 0 by boot placement (`QUBE_GUI` reserved, no owner row, no QX grant); per-qube clients/focus/clipboard stay [TODO] |
 | TemplateVM + overlays | `vfs_server` extensions: ro root caps + per-qube rw overlay, COW | [TODO] S5 |
 | DisposableVMs | `mem_server` overlay-from-template + destroy-on-close | [TODO] S5 |
 | Updates | atomic template swap + hash pin + rollback slot | [TODO] S5 |
@@ -298,7 +298,7 @@ usb         AdminVM     device.attach ask   "attach USB device?"
     Host test `tests/test_gui.c` (`verify.sh [1f]`); the S4a
     `GUI: up` / `GUI: fill ok` markers were retired by S4d, which
     gates `GUI: desktop ready` / `GUI: composed ok` (`verify.sh
-    [4/4]`); proofs `max_eps = 11` + `ep_separation_send`/
+    [4/4]`); proofs `max_eps = 20` + `ep_separation_send`/
     `ep_separation_recv` + `pci_scan_covers`-family
     (`kernel/isabelle/V2_C.thy`, 0 sorry, 0 axioms); svc/rpc tables
     unchanged. Layers L0 (kernel maps only) / L1 (server binds+serves)
@@ -310,7 +310,7 @@ usb         AdminVM     device.attach ask   "attach USB device?"
     tags SURF_CREATE 7 / SURF_DESTROY 8 / COMPOSE 9 alongside FILL 6,
     replies R_OK 0 / R_DENY -1, 20px server-painted chrome, pilot legs
     CREATE/FILL/COMPOSE in `kernel/user.c`, marker `GUI: composed ok`
-    in `verify.sh [4/4]`; tag pins + `max_eps = 11` unchanged in
+    in `verify.sh [4/4]`; tag pins + `max_eps = 20` unchanged in
     `kernel/isabelle/V2_C.thy`, 0 sorry, 0 axioms; no-bump: no
     NTHREADS/V2_NEP/frames/slots change). Superseded by S4d: the
     surfaces are now 400×300 clients in the 4 MB arena, and tags

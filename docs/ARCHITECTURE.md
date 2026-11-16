@@ -69,7 +69,7 @@ and a three-thread rotation trace are pinned in `kernel/isabelle/V2_A.thy`.
 
 ### IPC (Stage 2, addressed per-thread 2026-09-24)
 
-One endpoint per thread (`V2_NEP 11`, `kernel/ipc.h`; `static v2_ep_t
+One endpoint per thread (`V2_NEP 20`, `kernel/ipc.h`; `static v2_ep_t
 eps[V2_NEP]` in `kernel/kboot.c`, `_Static_assert`ed against
 `V2_CAP_THREADS`): EP i is owned by tid i (A0 B1 mem2 qrexec3 admin4
 fw5 net6, scratch7 unused, vault8 cryptblk9). Blocking rendezvous with
@@ -834,7 +834,7 @@ validates the ABI headers).
    `user.c` rodata ban (immediates-only U-mode code).
 3. **Isabelle**: `isabelle build -D kernel/isabelle -v` (session V2 =
     V2_A + V2_B + V2_C (endpoint-indexed: `ep_separation_send` /
-    `ep_separation_recv` + `no_cross_deliver`; S4 display: `max_eps = 11` +
+    `ep_separation_recv` + `no_cross_deliver`; S4 display: `max_eps = 20` +
     `pci_scan_covers`-family) + V2_D + Qubes_A + Qubes_B + Qubes_C + Qubes_D; anti-vacuity gate: no sorry,
     no `≡ True` invariants).
 4. **Kernel build**: `make -C kernel` (clang, rv64imac, freestanding).

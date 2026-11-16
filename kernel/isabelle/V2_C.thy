@@ -849,14 +849,15 @@ lemma ipc_demo_wait_reblocks:
 
 (* ---- S4a replay pins: EP10 (gui tid 10) fits the bumped bound ---- *)
 
-(* EP10 is a valid destination under max_eps = 11 (S4a gui EP10). *)
+(* EP10 is a valid destination under max_eps = 20 (S4a gui EP10). *)
 lemma ipc_gui_ep_fits:
   "10 < max_eps"
   by (simp add: max_eps_def)
 
-(* EP11 is out of range: SEND fails closed with no state change. *)
-lemma ipc_send_ep11_rejects:
-  "c_send s 11 m st = (st, False)"
+(* EP20 is out of range (one past max_eps): SEND fails closed with no state
+   change. EP11 is a real app compartment now, so the old pin moved up. *)
+lemma ipc_send_ep20_rejects:
+  "c_send s 20 m st = (st, False)"
   by (simp add: c_send_def max_eps_def)
 
 (* ---- S4b compositor pins (gui server on EP10, server-owned surfaces) ----

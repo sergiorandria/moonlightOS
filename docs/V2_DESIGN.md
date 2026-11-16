@@ -614,10 +614,10 @@ per-function where not).
     once COMPOSE accepts a visible window set. Host-tested by
     `tests/test_gui.c` + `tests/test_compositor.c` (`verify.sh [1f]`);
     the two boot markers are gated in `verify.sh [4/4]`. Proved in
-    `kernel/isabelle/V2_C.thy` (`max_eps = 11` replay: per-thread EPs
+    `kernel/isabelle/V2_C.thy` (`max_eps = 20` replay: per-thread EPs
     incl. EP10 pinned by `ep_separation_send`/`ep_separation_recv` +
     `no_cross_deliver` (unchanged, still cited), gui reach by
-    `ipc_gui_ep_fits`/`ipc_send_ep11_rejects`, PCI scan by
+    `ipc_gui_ep_fits`/`ipc_send_ep20_rejects`, PCI scan by
     `pci_cfg_exact`/`pci_scan_covers`/`pci_scan_reach_exact`/
     `pci_bus0_covers`/`pci_bus1_invisible`/`pci_bind_needs_scan`/
     `pci_bind_is_bochs`/`pci_bind_ex`/`pci_bar_gate`/
@@ -707,7 +707,8 @@ per-function where not).
     (`verify.sh [4/4]`, fail-closed) + device
     attach on the QEMU cmdline (`verify.sh`, conditional in
     `run_qemu.sh`); proved by the `ipc_s4c_*` / `input_*` pins in
-    `V2_C.thy` (0 sorry, 0 axioms; `max_eps = 11` unchanged). No bump:
+    `V2_C.thy` (0 sorry, 0 axioms; `max_eps = 20`, no endpoint added by
+    S4c). No bump:
     `gui.elf` maps 16 4 KiB pages (vpns 0–15; font trimmed to 128
     glyphs with a `ch & 0x7F` render mask).
   - SCOPE-OUT (model gap, deliberate): the pins cover notify/wait
