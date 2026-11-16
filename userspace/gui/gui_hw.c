@@ -362,6 +362,20 @@ static int frame_dirty = 1;
 static uint32_t dirty_y0;
 static uint32_t dirty_y1;
 
+/* The in-kernel compositor self-test (thread 0) creates two windows, fills
+ * and titles them, composes and destroys them, so the boot gate proves the
+ * client RPC path end to end. Presenting any frame in the middle of that
+ * chain puts two scaffolding windows ("Files", "Monitor") on the desktop
+ * while the machine powers up, which is not something a user asked to see.
+ * A window created by the self-test thread therefore keeps the frame
+ * deferred; the last destroy releases it, and by then the scene contains
+ * only the desktop. The serial output is unaffected - "composed ok" still
+ * proves the chain. Real applications are server-hosted and never go
+ * through this path, so the deferral is invisible to them. */
+static int selftest_windows;
+static int selftest_quiet;
+#define SELFTEST_QUIET_MAX 256 /* watchdog: a stuck demo must not freeze the desktop */
+
 static void fb_damage(uint32_t y0, uint32_t y1)
 {
     if (y0 > (uint32_t)FB_HEIGHT)
@@ -771,6 +785,13 @@ static void gui_rpc_dispatch(const uint64_t *m, unsigned long sender)
         /* Paint the client area with a neutral default (the RAM is not
          * guaranteed zero once a slot is reused). */
         surf_fill_rect(id, 0, 0, wm_client_w(wi.w), wm_client_h(wi.h), 0x00303030u);
+        /* Thread 0 is the compositor self-test, not an app: its windows
+         * must not reach the screen (see selftest_windows). */
+        if (sender == 0u && selftest_windows < WM_N)
+        {
+            selftest_windows++;
+            selftest_quiet = 0;
+        }
         frame_dirty = 1;
         gui_reply(sender, GUI_R_OK);
     }
@@ -778,7 +799,15 @@ static void gui_rpc_dispatch(const uint64_t *m, unsigned long sender)
     {
         int okay = wm_destroy(gui_rw(m, 8)) == 0;
         if (okay)
+        {
+            if (sender == 0u && selftest_windows > 0)
+            {
+                selftest_windows--;
+                if (selftest_windows == 0)
+                    selftest_quiet = 0;
+            }
             frame_dirty = 1;
+        }
         gui_reply(sender, okay ? GUI_R_OK : GUI_R_DENY);
     }
     else if (tag == GUI_RPC_COMPOSE) /* [9] */
@@ -5302,6 +5331,14 @@ void gui_main(void)
         }
 
         if (frame_dirty || dirty_y0 < dirty_y1)
-            gui_present();
+        {
+            /* A self-test window exists: the frame is building, not showing.
+             * The watchdog releases a desktop whose demo never finished, so
+             * a broken self-test cannot leave the display frozen. */
+            if (selftest_windows == 0)
+                gui_present();
+            else if (++selftest_quiet > SELFTEST_QUIET_MAX)
+                selftest_windows = 0;
+        }
     }
 }
