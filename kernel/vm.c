@@ -41,12 +41,12 @@ _Static_assert(GUI_TERM_VA + GUI_FB_SIZE <= GUI_WIN_VA,
 _Static_assert(GUI_WIN_VA + 8UL * 480000UL + 240UL * 200UL * 4UL <=
                    GUI_SURF_PHYS + (unsigned long)GUI_SURF_PAGES * 4096UL,
                "GUI window surfaces must fit the compositor arena");
-/* Threads: 0 A, 1 B, 2 mem_server, 3 qrexec, 4 AdminVM, 5 firewall,
- * 6 net, 7 CAP stub, 8 vault, 9 cryptblk, 10 gui. Growing NTHREADS
- * forces WCET/table re-analysis: threads[], qube_of[], u_sp[] size with
- * it; root_pt_t/l1_t/l0_u_t cover V2_CAP_THREADS. NTHREADS == 11 ==
- * V2_CAP_THREADS: the thread table is full — the next thread forces a
- * V2_CAP_THREADS bump + proof replay (S4b). */
+/* Threads: 0 A, 1 B, 2 mem_server, 3 console, 4 tty, 5-6 net/reserved,
+ * 7 CAP stub, 8 vault, 9 cryptblk, 10 gui, 11..19 app compartments.
+ * Growing NTHREADS forces WCET/table re-analysis: threads[], qube_of[],
+ * u_sp[] size with it; root_pt_t/l1_t/l0_u_t/l0_stack cover
+ * V2_CAP_THREADS. NTHREADS == 20 == V2_CAP_THREADS: the nine app slots are
+ * the last free tids; the next service forces another bump + proof replay. */
 _Static_assert(NTHREADS <= V2_CAP_THREADS, "NTHREADS must fit the caps model + page tables");
 
 /* Per-thread Sv39 VSpaces. root_pt_t = root (index VPN[2]), l1_t = level-1

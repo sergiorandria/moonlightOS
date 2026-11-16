@@ -92,7 +92,12 @@ void kboot(void)
         for (int r = 0; r < 32; r++)
             threads[i].regs[r] = 0;
         threads[i].sepc = 0;
-        threads[i].state = T_PARKED;
+        /* App compartments start DEAD, not parked: SPAWN claims a slot by
+         * state (T_DEAD) alone, so a parked slot would make every desktop
+         * launch fail with V2_ERR_OVERFLOW while the table still looks
+         * half empty. A dead slot has no sepc, which is correct - the app
+         * ELF load sets both the entry and the stack pointer. */
+        threads[i].state = (i >= T_APP_FIRST) ? T_DEAD : T_PARKED;
         threads[i].ipc_ptr = 0;
         threads[i].ipc_cap = 0;
         threads[i].notify = 0;

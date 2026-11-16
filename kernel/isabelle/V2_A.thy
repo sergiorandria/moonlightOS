@@ -13,7 +13,7 @@ begin
 datatype tstate = Runnable | Blocked | Inactive
 
 definition max_threads :: nat where
-  "max_threads = 11"
+  "max_threads = 20"
 
 record astate =
   threads :: "tstate list"

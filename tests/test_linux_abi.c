@@ -138,7 +138,8 @@ int main(void)
     {
         uint64_t soft, hard;
         CHECK(lin_abi_rlimit(LIN_RLIMIT_NOFILE, &soft, &hard) && soft == 8 && hard == 8);
-        CHECK(lin_abi_rlimit(LIN_RLIMIT_NPROC, &soft, &hard) && soft == 11 && hard == 11);
+        CHECK(lin_abi_rlimit(LIN_RLIMIT_NPROC, &soft, &hard) && soft == LIN_RLIMIT_NPROC_VAL &&
+              hard == LIN_RLIMIT_NPROC_VAL);
         CHECK(lin_abi_rlimit(LIN_RLIMIT_AS, &soft, &hard) && soft == 262144 && hard == soft);
         CHECK(lin_abi_rlimit(LIN_RLIMIT_CORE, &soft, &hard) && soft == 0 && hard == 0);
         CHECK(lin_abi_rlimit(LIN_RLIMIT_DATA, &soft, &hard) && soft == 262144 && hard == soft);

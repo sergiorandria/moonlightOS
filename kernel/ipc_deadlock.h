@@ -22,7 +22,7 @@
 #define IPC_DEADLOCK_ENABLED 1
 
 /* Maximum number of threads (matches NTHREADS) */
-#define IPC_DEADLOCK_MAX_THREADS 11
+#define IPC_DEADLOCK_MAX_THREADS 20
 
 /* Deadlock detection timeout (in ticks) */
 #define IPC_DEADLOCK_TIMEOUT_TICKS 1000  /* 100 seconds at 100ms/tick */

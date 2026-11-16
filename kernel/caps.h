@@ -75,10 +75,13 @@
 #define V2_QX_OBJ ((unsigned long)V2_FRAMES_MAX)
 /* FDE growth (Task 3): 8 -> 10 threads (vault tid 8, cryptblk tid 9).
  * S4a growth: 10 -> 11 threads (gui tid 10).
- * Page tables (kboot root_pt_t/l1_t/l0_u_t), qube_of[], u_sp[] and the
- * thread table all size with this; NTHREADS in kboot.c must stay <= here
- * (enforced by _Static_assert at the NTHREADS definition). */
-#define V2_CAP_THREADS 11
+ * S6 app growth: 11 -> 20 threads. Applications are separate ELF
+ * compartments now, not functions inside the display server, and the boot
+ * catalog leaves tids 11..19 free for them (NTHREADS in kinternal.h).
+ * Page tables (root_pt_t/l1_t/l0_u_t/l0_stack), qube_of[], u_sp[] and the
+ * thread table all size with this; NTHREADS must stay <= here (enforced by
+ * _Static_assert at the NTHREADS definition). */
+#define V2_CAP_THREADS 20
 /* Per-thread user-VM window: V2_VPN_SLOTS pages starting at V2_U_END
  * (l1_t[t][8], a 2 MB megapage, holds up to 512). It was 32 (128 KB) and the
  * shipping shell outgrew it: moonsh is 4 PT_LOAD segments (text 68 K +

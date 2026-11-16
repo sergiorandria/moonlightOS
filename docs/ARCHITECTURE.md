@@ -939,7 +939,7 @@ stage 1 copies that shape and translates in the kernel
   would have to invent. `getcwd` answers `/` for the one directory that
   exists.
 - **`prlimit64` reports only limits that exist.** `RLIMIT_NOFILE` 8 (the
-  descriptor table), `RLIMIT_NPROC` 11 (`NTHREADS`), `RLIMIT_AS`/`RLIMIT_STACK`
+  descriptor table), `RLIMIT_NPROC` 20 (`NTHREADS`), `RLIMIT_AS`/`RLIMIT_STACK`
   256 KiB (one user window - nothing can outgrow it), `RLIMIT_CORE` 0 (no core
   dumps exist) and `RLIMIT_DATA` 0 (the break cannot grow, which is exactly
   what Linux reports when a data limit forbids growth). The rest are
@@ -965,15 +965,15 @@ stage 1 copies that shape and translates in the kernel
   `<asm/unistd.h>` would give it), never the MoonlightOS ABI, and it is
   spawned on demand by the shell's `linux` builtin from initrd index 5.
 
-There is one thread slot free at runtime (the capability scratch thread, which
-faults by design and is reclaimed `T_DEAD`), so stage 1 runs one Linux program
-at a time; a second `linux` reports the missing slot instead of failing quietly.
-That is also why stage 1 keeps the translator in the kernel: `NTHREADS` is full
-at 11, so a userspace server plus its client has nowhere to run. Stage 2 is the
+The thread table has twenty slots now: the boot catalog ends at the display
+server (tid 10) and tids 11..19 are app compartments, so stage 1 still runs one
+Linux program at a time in whatever slot the personality claimed; a second
+`linux` reports the missing slot instead of failing quietly. Stage 2 is the
 Starnix shape - a `linuxd` compartment receiving trap messages and replying
-with the result - which needs one slot bump (12) and a path-based ELF loader
-(SPAWN is initrd-indexed today, the same reason `pkg` cannot install native
-binaries). The translator already lives behind the `lin_abi_*` helpers so that
+with the result - which needs its own slot (the app range is deliberately
+application-only) and a path-based ELF loader (SPAWN is initrd-indexed today,
+the same reason `pkg` cannot install native binaries). The translator already
+lives behind the `lin_abi_*` helpers so that
 move changes no Linux program.
 
 ## Serial log policy

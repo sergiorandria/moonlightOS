@@ -33,6 +33,7 @@
  * residual U-mode sharing, which R1.2 / Task 1.2 removes. .utext is RX. */
 #include <stdint.h>
 
+#include "kinternal.h" /* T_APP_FIRST/T_APP_LAST: the app compartment range */
 #include "stack_layout.h" /* vm_ustack_register: R1.1 private stacks */
 
 #define V2_YIELD 0
@@ -656,6 +657,14 @@ static uint8_t ustack_crypt[8192] __attribute__((section(".ustack"), aligned(409
  * (8KB, qrexec/cryptblk 8K precedent — no DMA staging, but the RECV
  * service frame plus bind-time scan locals mirror the broker shape). */
 static uint8_t ustack_gui[8192] __attribute__((section(".ustack"), aligned(4096)));
+/* S6 app compartments (tids 11..19): one 8 KB stack each, the same size the
+ * display server and cryptblk take. An app is a small event-driven program
+ * (paint + input), so 8 KB is generous; the point of a per-slot array is
+ * that every app slot is registered at boot even though the slot is T_DEAD
+ * until the desktop spawns something into it. The 2 MB region holds all
+ * twenty windows at this size with room to spare. */
+static uint8_t ustack_app[T_APP_LAST - T_APP_FIRST + 1][8192]
+    __attribute__((section(".ustack"), aligned(4096)));
 
 /* Boot assertion (Task 4 follow-up b): the qrexec U-stack window must fit
  * the policy frame with headroom; a short window fails the build, never
@@ -690,5 +699,7 @@ __attribute__((section(".utext"), noinline)) int user_stacks_init(void)
     bad |= vm_ustack_register(8, ustack_vault, sizeof(ustack_vault));
     bad |= vm_ustack_register(9, ustack_crypt, sizeof(ustack_crypt));
     bad |= vm_ustack_register(10, ustack_gui, sizeof(ustack_gui));
+    for (int t = T_APP_FIRST; t <= T_APP_LAST; t++)
+        bad |= vm_ustack_register(t, ustack_app[t - T_APP_FIRST], sizeof(ustack_app[0]));
     return bad ? -1 : 0;
 }

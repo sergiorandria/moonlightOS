@@ -73,7 +73,7 @@
 #define LIN_RLIMIT_AS 9
 #define LIN_RLIM_INFINITY (~0ULL)
 #define LIN_RLIMIT_NOFILE_VAL 8ULL                /* the descriptor table */
-#define LIN_RLIMIT_NPROC_VAL 11ULL                /* NTHREADS */
+#define LIN_RLIMIT_NPROC_VAL 20ULL                /* NTHREADS */
 #define LIN_RLIMIT_AS_VAL (64ULL * 4096ULL)       /* V2_VPN_SLOTS * 4 KiB */
 #define LIN_RLIMIT_CORE_VAL 0ULL
 #define LIN_RLIMIT_DATA_VAL LIN_RLIMIT_AS_VAL     /* brk grows in the same window */

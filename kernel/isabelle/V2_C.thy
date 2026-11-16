@@ -38,7 +38,7 @@ definition max_ipc_q :: nat where
 
 (* Endpoint count (mirrors V2_NEP; EP i owned by tid i). *)
 definition max_eps :: nat where
-  "max_eps = 11"
+  "max_eps = 20"
 
 definition msg_ok :: "nat list \<Rightarrow> bool" where
   "msg_ok m = (length m \<le> max_msg_len)"
@@ -908,7 +908,7 @@ lemma gui_tags_distinct:
 
 (* No-bump pin: the S4b RPC set rides the S4a bound unchanged. *)
 lemma max_eps_s4b_unchanged:
-  "max_eps = 11"
+  "max_eps = 20"
   by (simp add: max_eps_def)
 
 (* Pilot legs fit the shipped surfaces (CREATE wh = 40x30; FILL 20x10 at
@@ -969,7 +969,7 @@ lemma input_irq_bits_distinct:
 
 (* No-bump pin: the S4c IRQ set rides the S4a bound unchanged. *)
 lemma max_eps_s4c_unchanged:
-  "max_eps = 11"
+  "max_eps = 20"
   by (simp add: max_eps_def)
 
 (* A kbd NOTIFY preserves deliveries\<subseteq>sends ... *)

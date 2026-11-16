@@ -1,9 +1,12 @@
 /* kernel/services.h - Boot thread / endpoint / qube catalog.
  *
  * Mechanism names only. Policy, drivers, and protocol live in userspace.
- * NTHREADS == V2_CAP_THREADS == 11: the table is full. Reserved future
- * servers (USB, audio, 9p, extra NIC) MUST NOT grow this file's live
- * tids; they wait on a bump + proof replay and spawn as U-mode ELFs.
+ * The boot catalog ends at T_GUI (tid 10). Threads 11..19 are the app
+ * compartment range (kinternal.h T_APP_FIRST/T_APP_LAST): applications are
+ * separate ELFs spawned on demand, so they are not catalog entries and are
+ * deliberately absent here. Reserved future boot servers (USB, audio, 9p,
+ * extra NIC) MUST NOT grow this file's live tids; they wait on a
+ * V2_CAP_THREADS bump + proof replay and spawn as U-mode ELFs.
  */
 #ifndef V2_SERVICES_H
 #define V2_SERVICES_H
@@ -90,8 +93,8 @@ static inline unsigned char v2_qube_label_next(unsigned char from)
     return 0;
 }
 
-_Static_assert(T_GUI + 1 == V2_CAP_THREADS, "live catalog must match cap threads");
-_Static_assert(T_GUI + 1 == V2_NEP, "live catalog must match endpoints");
+_Static_assert(T_GUI + 1 <= V2_CAP_THREADS, "boot catalog must fit the cap model");
+_Static_assert(T_GUI + 1 <= V2_NEP, "boot catalog must fit the endpoint table");
 _Static_assert(QUBE_GUI + 1 == V2_QUBES_MAX, "live catalog must match qube labels");
 
 #endif /* V2_SERVICES_H */
