@@ -285,6 +285,47 @@ int main(void)
         CHECK(wowner == 1);
         net_waiter_clear(a);
     }
+    /* ---- Abortive close: RST|ACK + immediate release ---- */
+    {
+        int ab;
+        struct net_tcp_conn *ta;
+        uint8_t syna[14 + 20 + 24], saa[14 + 20 + 24];
+        unsigned long synlen3 = 0, replen3 = 0, txlen3 = 0;
+        const uint8_t *txa;
+        ab = net_sock_open(NET_SOCK_TCP, 8095, 5);
+        CHECK(ab >= 0);
+        ta = net_sock_tcp(ab);
+        CHECK(ta != 0 && ta->state == NET_TCP_CLOSED);
+        /* A never-connected entry has no RST to send; the caller still owns
+         * the release, so the seam fails closed instead of inventing a frame. */
+        CHECK(net_sock_abort(ab) < 0);
+        CHECK(net_sock_abort(-1) < 0);
+        CHECK(net_sock_tcp_syn(ab, dmac, rip, 80u, 0x11223344u, syna, &synlen3) == 0);
+        t_mk_synack(syna, saa, peer, 0x11223344u, 0x1Fu, 0x9Fu);
+        CHECK(net_sock_tcp_input(ab, saa, sizeof(saa), rep, &replen3) == 1);
+        CHECK(ta->state == NET_TCP_ESTABLISHED);
+        /* One header-only RST|ACK, checksummed like every other frame, and no
+         * sequence number consumed (RST is seq-free). */
+        {
+            uint32_t snd0 = ta->snd_nxt;
+            CHECK(net_sock_abort(ab) == 0);
+            CHECK(ta->snd_nxt == snd0);
+            txa = net_sock_tcp_tx_for(ab, &txlen3);
+            CHECK(txa != 0 && txlen3 == 54u);
+            CHECK(txa[14 + 9] == IP_PROTO_TCP);
+            CHECK(txa[14 + 20 + 13] == (uint8_t)(TCP_RST | TCP_ACK));
+            CHECK(net_ip_checksum(txa + 14, 20) == 0u);
+            CHECK(net_tcp_checksum((uint32_t)NET_IP_SELF, rip, txa + 34, 20) == 0u);
+        }
+        /* The release is the ordinary close: the port rebinds at once, which
+         * a graceful close cannot promise inside its 2MSL linger. */
+        CHECK(net_sock_close(ab) == 0);
+        CHECK(net_sock_tcp(ab) == 0);
+        CHECK(net_sock_demux(8095) < 0);
+        ab = net_sock_open(NET_SOCK_TCP, 8095, 6);
+        CHECK(ab >= 0);
+        CHECK(net_sock_close(ab) == 0);
+    }
     /* Fair-share: 4 concurrent TCP opens hold; 5th fails closed. */
     {
         int e1, e2, e3;

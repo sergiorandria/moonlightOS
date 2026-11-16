@@ -34,6 +34,13 @@ struct net_waiter
 
 int net_sock_open(unsigned kind, uint16_t port, unsigned owner);
 int net_sock_close(int id);
+/* net_sock_abort: park a header-only RST|ACK for this socket's live TCP
+ * entry (read it back with net_sock_tcp_tx_for) so the caller can transmit
+ * it before net_sock_close() frees the entry. Returns 0 when a frame is
+ * parked, -1 when there is no live connection or no route for the RST.
+ * See the seam comment in sock.c: this is the "authenticated end of stream,
+ * skip the FIN handshake" close used by the browser tunnel. */
+int net_sock_abort(int id);
 int net_sock_demux(uint16_t dport);
 int net_sock_owned(long id, unsigned long owner);
 /* net_sock_send: unified TCP send seam. Returns the payload bytes accepted

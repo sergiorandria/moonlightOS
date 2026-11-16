@@ -688,6 +688,40 @@ int net_sock_fin_close(int id)
     return 0;
 }
 
+/* Abortive-close seam: build a header-only RST|ACK for this socket's live
+ * TCP entry into its own TX slot, so the caller can transmit it and then
+ * release the entry with net_sock_close(). Returns 0 when the frame is
+ * parked (read it with net_sock_tcp_tx_for), -1 when the socket has no live
+ * TCP connection or the RST cannot be built (unknown next hop): the caller
+ * still owns the release, it just has nothing to transmit.
+ *
+ * Why this exists beside the graceful S_CLOSE: a client that has already
+ * consumed an authenticated end of stream has nothing to gain from the FIN
+ * handshake, and the guest's TIME_WAIT linger keeps both the local port and
+ * one of the four TCB slots for 2MSL. The browser fetches repeatedly, so it
+ * aborts after the tunnel's empty terminator and takes a fresh ephemeral
+ * port each time; a stale duplicate segment then belongs to a port no
+ * socket is bound to. Every other client keeps the graceful path. */
+int net_sock_abort(int id)
+{
+    struct net_tcp_conn *c = net_sock_tcp(id);
+    int slot;
+    unsigned long len = 0;
+    if (!c)
+        return -1;
+    slot = tcb_slot_of(c);
+    if (slot < 0)
+        return -1;
+    if (c->state == NET_TCP_CLOSED)
+        return -1;
+    if (tcp_rst_build(c, net_tcp_tx[slot], &len) != 0)
+        return -1;
+    net_tcp_tx_len[slot] = len;
+    c->retry_deadline = 0u; /* nothing parked behind the RST */
+    c->retry_count = 0u;
+    return 0;
+}
+
 /* Parked TX frame for one entry (Task 2): sets *len_out and returns
  * that entry's frame bytes, or 0/0 when unbound or nothing was ever
  * emitted there. The wire TX path copies the frame before transmitting. */

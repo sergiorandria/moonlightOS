@@ -141,6 +141,14 @@ static void u_puts(const char *s);
  *     on rdtime expiry (waiter cleared exactly once, no double reply).
  *   S_CLOSE   [S_CLOSE, sock, 0, 0]    -> [S_OK, sock, 0, 0] / [S_ERR, 0,0,0]
  *     (also discards that socket's queued stream bytes, same drop-if).
+ *   S_ABORT   [S_ABORT, sock, 0, 0]    -> [S_OK, sock, 0, 0] / [S_ERR, 0,0,0]
+ *     (abortive close: park one header-only RST|ACK for a live TCP entry,
+ *     transmit it, then release the entry and drop its queues. A caller
+ *     whose protocol is already complete at the application layer - the
+ *     browser after the tunnel's authenticated empty terminator - does not
+ *     need the FIN handshake, and skipping it means the graceful close's
+ *     2MSL TIME_WAIT does not hold a port and one of the four TCB slots
+ *     between fetches.)
  * QX gate: the kernel rendezvous already required sender QX cross-qube
  * (same gate as T_FWD; a denied take fails the u_recv itself). The server
  * additionally honors only these known tags with full takes (n >= 4).
@@ -183,6 +191,12 @@ static void u_puts(const char *s);
  * deadline), so S_OK means ESTABLISHED and S_SEND can follow immediately.
  * codes: 1 no next hop, 2 build/TX failure, 3 timeout, 4 refused (RST). */
 #define S_CONNECT 20
+
+/* Abortive close (see the tag block above): release a socket now with one
+ * RST|ACK when it has a live TCP connection, skipping the FIN handshake.
+ * codes: none - S_OK means the entry is free, S_ERR means the id is not
+ * this sender's socket. */
+#define S_ABORT 21
 
 #define FW_QUBE 4
 
@@ -2212,6 +2226,45 @@ void net_main(void)
                             net_udp_drop_if(net_drop_port_eq);
                         net_rpc_reply(snd, (uint64_t)S_OK, (uint64_t)sid);
                     }
+                }
+            }
+            else if (n >= 4 && (unsigned long)buf[0] == (unsigned long)S_ABORT)
+            {
+                /* S_ABORT [S_ABORT, sock, 0, 0]: abortive close. Exactly
+                 * one reply, like every honored tag. The RST is parked and
+                 * transmitted BEFORE the entry is released, so the frame is
+                 * still addressable through the socket's TX slot; a socket
+                 * with no live connection (UDP, CLOSED) simply skips it and
+                 * is still released. */
+                long sid = (long)buf[1];
+                if (!net_sock_owned(sid, snd))
+                {
+                    net_rpc_reply(snd, (uint64_t)S_ERR, 0);
+                }
+                else
+                {
+                    unsigned kkind = net_socks[(int)sid].kind;
+                    const uint8_t *txp;
+                    unsigned long flen = 0;
+                    unsigned long k;
+                    if (net_sock_abort((int)sid) == 0)
+                    {
+                        txp = net_sock_tcp_tx_for((int)sid, &flen);
+                        if (txp && flen >= 14u && flen <= (unsigned long)NET_PKT_MAX)
+                        {
+                            for (k = 0; k < flen; k++) /* bound: 1514 */
+                                (wire.txf + NET_TX_PAY_OFF)[k] = txp[k];
+                            (void)net_tx_frame(&wire, wire.txf + NET_TX_PAY_OFF, flen);
+                        }
+                    }
+                    net_drop_port = net_socks[(int)sid].port; /* before close zeroes it */
+                    net_waiter_clear((int)sid);
+                    net_sock_close((int)sid);
+                    if (kkind == (unsigned)NET_SOCK_TCP)
+                        net_tcp_drop_if(net_drop_port_eq);
+                    else
+                        net_udp_drop_if(net_drop_port_eq);
+                    net_rpc_reply(snd, (uint64_t)S_OK, (uint64_t)sid);
                 }
             }
             /* else: unknown tag/sender or short take: silent drop. */

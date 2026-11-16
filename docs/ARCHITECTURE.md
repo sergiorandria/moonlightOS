@@ -249,7 +249,13 @@ Clients reach the stack over the service's RPC on EP6, never by touching a
 queue: `S_STATUS` (`net`) answers from the live address state, `S_PING`
 runs an echo in the server and returns the round-trip in ms, and
 `S_OPEN`/`S_SEND`/`S_RECV`/`S_CLOSE` are the UDP/TCP socket calls (owner =
-kernel-stamped sender). Next-hop resolution is real routing: an on-link peer
+kernel-stamped sender). `S_ABORT` is the abortive close beside `S_CLOSE`:
+it parks one header-only RST|ACK for a live TCP entry, transmits it, and
+releases the socket at once. A client whose protocol is already complete at
+the application layer does not need the FIN handshake, and skipping it also
+skips the 2MSL TIME_WAIT that would otherwise keep the local port and one of
+the four TCB entries busy — the browser after the tunnel's authenticated
+terminator is that client, and it takes a fresh ephemeral port per fetch. Next-hop resolution is real routing: an on-link peer
 uses its own ARP entry, anything else is addressed to the gateway MAC, and
 only a missing gateway entry is reported as "no route". QEMU runs the single
 cmdline with `-device virtio-net-device,netdev=n0 -netdev user,id=n0`
