@@ -51,7 +51,11 @@
 #define SH_HTTP_KIND_TCP 2
 
 #define SH_HTTP_USER_VA 0x80800000UL /* v2_user.ld BASE: vpn = (va-BASE)>>12 */
-#define SH_HTTP_VPN_SLOTS 32
+/* The per-thread user-VM window (kernel/caps.h V2_VPN_SLOTS). This used to be
+ * 32 while the shell image was smaller; `wget` then failed with rc=-103 once
+ * _v2_end crossed page 32, because the scratch page had no vpn left. Keep it
+ * equal to the kernel's window, like the browser's BR_TUNNEL_VPN_SLOTS. */
+#define SH_HTTP_VPN_SLOTS 64
 #define SH_HTTP_MAX_REQ 256   /* a GET request is ~80B; the wire MSS is 536 */
 #define SH_HTTP_MAX_BODY 4096 /* printed response budget (streamed, not buffered) */
 #define SH_HTTP_POLLS 400     /* bound: receive attempts before giving up */
