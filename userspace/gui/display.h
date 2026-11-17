@@ -25,6 +25,12 @@
  *   WM_RECT    [15,                         xy,       wh]     current colour
  *   WM_PAINT   [16,                         xy,       wh,     rgb24]
  *   WM_TEXT_RGB[17,                         xy,       len|fg, chars]
+ *   DRAIN      [22]                                   no present
+ *
+ * DRAIN is the batch flush: the reply proves every earlier silent paint is
+ * applied, so a client can keep sending after a full ASEND queue, but the
+ * composite still waits for the COMPOSE that ends the frame. A full window
+ * repaint is therefore one presented frame instead of one per eight calls.
  *
  * WM_PAINT is the app-friendly primitive: one call, one exact colour, no
  * WM_COLOR state to interleave. Geometry fields are 16 bits each, which is
@@ -68,13 +74,15 @@
 #define GUI_RPC_WM_RECT 15u
 #define GUI_RPC_WM_PAINT 16u
 #define GUI_RPC_WM_TEXT_RGB 17u
+#define GUI_RPC_DRAIN 22u
 
 #define GUI_R_OK 0
 #define GUI_R_DENY (-1)
 
 /* Tag-bit flag: the call paints but gets no reply. A client sends these with
- * ASEND (never blocks) and ends the swap with a blocking COMPOSE, whose
- * reply orders every earlier paint because one endpoint's queue is FIFO.
+ * ASEND (never blocks), drains the queue with DRAIN when it fills, and ends
+ * the frame with a blocking COMPOSE, whose reply orders every earlier paint
+ * because one endpoint's queue is FIFO.
  * Silent paint is a status-free fast path: the client already validated the
  * geometry against its own client size, and the server still bounds-checks
  * every rect. Only the paint subset (FILL..WM_PAINT) accepts the flag. */

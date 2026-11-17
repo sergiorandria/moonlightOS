@@ -988,8 +988,10 @@ static void gui_rpc_dispatch(const uint64_t *m, unsigned long sender)
     uint32_t id = GUI_RPC_ID(w0);
     int silent = (tag & GUI_RPC_SILENT) != 0u;
     tag &= ~GUI_RPC_SILENT;
-    /* A replying call ends any silent batch: it is the client's barrier. */
-    if (!silent)
+    /* A replying call ends any silent batch: it is the client's barrier.
+     * DRAIN is the exception - it orders the paints already sent but keeps
+     * the frame deferred, so only the COMPOSE that ends a repaint shows. */
+    if (!silent && tag != GUI_RPC_DRAIN)
     {
         defer_present = 0;
         defer_quiet = 0;
@@ -1059,6 +1061,15 @@ static void gui_rpc_dispatch(const uint64_t *m, unsigned long sender)
          * RPC per chunk on the hot path (explicit CURSOR still covers
          * jumps, switches, and repaints). */
         con_cursor_at(x + len, y);
+    }
+    else if (tag == GUI_RPC_DRAIN)
+    {
+        /* The client hit its ASEND-queue watermark mid-repaint. Replying
+         * proves the earlier paints are applied, so it may keep going, and
+         * resetting the watchdog keeps a long repaint deferred. The frame is
+         * still not presented until COMPOSE. */
+        defer_quiet = 0;
+        window_reply(sender, GUI_R_OK, 0);
     }
     else if (tag >= GUI_RPC_FILL && tag <= GUI_RPC_WM_TEXT_RGB)
     {

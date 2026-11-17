@@ -371,6 +371,8 @@ int main(void) {
     CHECK(GUI_RPC_WM_TITLE == 13u && GUI_RPC_WM_COLOR == 14u);
     CHECK(GUI_RPC_WM_RECT == 15u && GUI_RPC_WM_PAINT == 16u);
     CHECK(GUI_RPC_WM_TEXT_RGB == 17u);
+    /* DRAIN is the batch flush (reply, no present); COMPOSE is the frame. */
+    CHECK(GUI_RPC_DRAIN == 22u);
     /* Silent paint rides a tag bit, so masking it must give the tag back and
      * leave the id in word 0 untouched: an app batches calls by ASEND with
      * this flag and the server still routes them by (tag, id). */

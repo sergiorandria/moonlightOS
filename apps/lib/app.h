@@ -117,8 +117,22 @@ static inline long app_call(app_t *a, const uint64_t *m)
     }
 }
 
+/* Drain the paints sent so far WITHOUT presenting them. The reply orders
+ * every earlier fill, so the ASEND queue can be refilled, while the frame
+ * stays deferred: a full repaint is one presented frame at app_sync, not
+ * one per APP_BATCH calls (which is what made a repaint flicker). */
+static inline void app_drain(app_t *a)
+{
+    uint64_t m[4];
+    m[0] = GUI_RPC_W0(GUI_RPC_DRAIN, 0);
+    m[1] = m[2] = m[3] = 0;
+    (void)app_call(a, m);
+    a->npen = 0;
+}
+
 /* A paint call with no reply. ASEND never blocks; if the server's queue is
- * momentarily full, sync first (a barrier drains it) and retry once. */
+ * momentarily full, drain first (a barrier without a present) and retry
+ * once. */
 static inline void app_paint(app_t *a, uint32_t tag, uint32_t id, uint64_t w1, uint64_t w2, uint64_t w3)
 {
     uint64_t m[4];
@@ -128,24 +142,16 @@ static inline void app_paint(app_t *a, uint32_t tag, uint32_t id, uint64_t w1, u
     m[3] = w3;
     if (u_asend(APP_GUI_TID, m, 4u) < 0)
     {
-        uint64_t sync[4];
-        sync[0] = GUI_RPC_W0(GUI_RPC_COMPOSE, 0);
-        sync[1] = sync[2] = sync[3] = 0;
-        (void)app_call(a, sync);
-        a->npen = 0;
+        app_drain(a);
         (void)u_asend(APP_GUI_TID, m, 4u);
     }
     if (++a->npen >= (uint8_t)APP_BATCH)
-    {
-        uint64_t sync[4];
-        sync[0] = GUI_RPC_W0(GUI_RPC_COMPOSE, 0);
-        sync[1] = sync[2] = sync[3] = 0;
-        (void)app_call(a, sync);
-        a->npen = 0;
-    }
+        app_drain(a);
 }
 
-/* End a batch: the COMPOSE reply means every earlier paint is visible. */
+/* End the frame: the COMPOSE reply means every earlier paint is visible.
+ * This is the ONE call per repaint that presents, so it must come after all
+ * of a window's fills and before waiting for input. */
 static inline void app_sync(app_t *a)
 {
     uint64_t m[4];

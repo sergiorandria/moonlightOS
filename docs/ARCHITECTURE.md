@@ -625,9 +625,13 @@ the keyboard the way a title-bar click does.
 `apps/lib/app.h` is the entire client library: header-only, `stdint.h`
 only, no libc. It packs the window calls and buffers input events that
 arrive while a call waits for its reply. Paints go out with `ASEND` and
-`GUI_RPC_SILENT`; the library flushes every eight calls and at `app_sync`
-(the blocking `COMPOSE` barrier), which keeps the server's 32-slot endpoint
-queue from overflowing and gives one composite per repaint.
+`GUI_RPC_SILENT`; every eight calls the library drains with `DRAIN` (a
+replying call that applies them but does not present) and at `app_sync` it
+ends the frame with `COMPOSE` (apply and present). The drain keeps the
+server's 32-slot endpoint queue from overflowing without making a repaint
+visible in pieces: a window's fills reach the surface over several batches
+but the compositor shows exactly one frame per `app_sync`, which is what
+made the old per-batch `COMPOSE` flicker.
 `apps/start.S` is the entry: it sets `gp`, calls `app_main` and parks if
 `app_main` returns. The font and its advance table are the server's own
 (`gui/font_ui.h`, `gui/text.h`), so a client positions a text run exactly
