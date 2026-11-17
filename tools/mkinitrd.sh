@@ -37,6 +37,7 @@ ELF_DIR="userspace/build"
 #   Index 14 → Text Editor app
 #   Index 15 → Character Map app
 #   Index 16 → Solitaire app
+#   Index 17 → Paint app
 ELFS=(
     "mem_server.elf"      # 0 → tid 2
     "moonsh.elf"          # 1 → tid 1 (shell application)
@@ -64,6 +65,7 @@ ELFS=(
     "editor.elf"          # 14 Text Editor app
     "charmap.elf"         # 15 Character Map app
     "solitaire.elf"       # 16 Solitaire app
+    "paint.elf"           # 17 Paint app
 )
 REQUIRED="mem_server.elf"
 

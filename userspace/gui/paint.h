@@ -10,13 +10,14 @@
  * so there is no second framebuffer and no undo buffer (this is a
  * freestanding ELF, and a 368x272 backup would be 400 KB). The consequence
  * is deliberate and visible: line/rectangle/ellipse commit on RELEASE, so
- * there is no rubber-band preview to erase - the anchor is drawn as a small
- * crosshair while the button is held instead.
+ * there is no rubber-band preview to erase - the shape appears in one step
+ * when the button comes up.
  *
  * This header is the model and the geometry only: the tool/palette hit
  * tests, which tool is active, the colour table and the stroke state
- * machine. Painting a pixel is the display server's job (gui_hw.c owns the
- * surface writes), so tests/test_apps.c can drive every transition on the
+ * machine. The caller owns the surface writes - the Paint app streams them
+ * through the client ABI, and the display server's hosted fallback paints
+ * its own window - so tests/test_apps.c can drive every transition on the
  * host without an LFB.
  *
  * Portable C99, stdint.h only. No allocation, no float, no host calls.
@@ -261,21 +262,6 @@ static inline int pa_release(pa_t *p, uint32_t x, uint32_t y)
     p->lx = (int16_t)x;
     p->ly = (int16_t)y;
     return shape;
-}
-
-/* The nine pixels of the anchor crosshair, so a shape tool marks where the
- * shape will start without a rubber band to erase. */
-static inline void pa_crosshair(const pa_t *p, int16_t *xs, int16_t *ys, int *n)
-{
-    static const int8_t off[9][2] = {
-        {0, 0}, {-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
-    int i;
-    for (i = 0; i < 9; i++) /* bound: 9 */
-    {
-        xs[i] = (int16_t)(p->ax + off[i][0]);
-        ys[i] = (int16_t)(p->ay + off[i][1]);
-    }
-    *n = 9;
 }
 
 #endif /* GUI_PAINT_H */

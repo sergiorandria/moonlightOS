@@ -38,6 +38,7 @@
  *   [14] editor.elf    (Text Editor app)
  *   [15] charmap.elf   (Character Map app)
  *   [16] solitaire.elf (Solitaire app)
+ *   [17] paint.elf     (Paint app)
  * qrexec/adminvm/firewall/net/vault/cryptblk/ls/cat/echo/hello are NOT
  * packed (no entry): lookup returns -1 so nothing executes a wrong image.
  * Holes keep indices pinned (mkinitrd emits size-0 sparse slots). */
@@ -66,6 +67,7 @@ static const shell_program_t shell_programs[] = {
     {"editor", 14, 0},
     {"charmap", 15, 0},
     {"solitaire", 16, 0},
+    {"paint", 17, 0},
 
     /* End marker */
     {NULL, 0, 0},

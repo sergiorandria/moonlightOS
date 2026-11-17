@@ -624,11 +624,12 @@ Adding an app is four edits: a rule in `userspace/Makefile`, an entry in
 `tools/mkinitrd.sh` (which regenerates `kernel/initrd_data.c`), a
 `shell_programs.h` row pinned by `tests/test_shell_programs.c`, and an
 `app_slots[]` row. Calculator (initrd 12), Minesweeper (initrd 13), the Text
-Editor (initrd 14), Character Map (initrd 15) and Solitaire (initrd 16) are
-migrated; a build without `build/calc.elf`, `build/mines.elf`,
-`build/editor.elf`, `build/charmap.elf` or `build/solitaire.elf` still gets
-the old server-hosted panel, so those fallbacks are what remains to remove
-once every image ships the ELFs. The Editor app keeps the same
+Editor (initrd 14), Character Map (initrd 15), Solitaire (initrd 16) and
+Paint (initrd 17) are migrated; a build without `build/calc.elf`,
+`build/mines.elf`, `build/editor.elf`, `build/charmap.elf`,
+`build/solitaire.elf` or `build/paint.elf` still gets the old
+server-hosted panel, so those fallbacks are what remains to remove once
+every image ships the ELFs. The Editor app keeps the same
 `gui/editor.h` page the hosted window used, and its Save types
 `write -x /note.txt <hex>` at the shell prompt (the desktop's existing
 paste path), so the app needs no new privilege and the file really lands in
@@ -641,6 +642,20 @@ Solitaire paints the same pack as the fallback because the card colours and
 the 7x8 suit marks live in `gui/solitaire.h`, and it adds what the hosted
 panel never had: a visible New Deal button (the keyboard's `N` still works)
 and a move counter beside it.
+
+Paint is the first app whose whole surface changes pixel by pixel, and it
+keeps `gui/paint.h` as the shared model: the tool/palette hit tests, the
+colour table and the stroke state machine are the same ones the hosted
+panel used. The app streams its strokes as row runs rather than pixels. A
+freehand point inks a square blob of side `2r+1` and consecutive points
+overlap, so the union of a row is one horizontal `WM_PAINT`: a 260-pixel
+eraser stroke costs eleven fills instead of 31,000 one-pixel RPCs, which is
+what keeps a fast pointer from outrunning the app. Every run is clipped to
+the canvas rectangle, so a stroke that starts at the canvas edge cannot ink
+the tool column or the palette band. Line, rectangle and ellipse commit on
+release — there is no second framebuffer to rubber-band over, so the shape
+appears in one step, and the dead crosshair the header used to describe is
+gone with the old painter.
 
 ### Browser and the encrypted tunnel (built)
 

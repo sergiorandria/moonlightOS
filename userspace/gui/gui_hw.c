@@ -643,12 +643,14 @@ typedef struct
 #define APP_EDITOR 2
 #define APP_CHARMAP 3
 #define APP_SOL 4
+#define APP_PAINT 5
 static app_slot_t app_slots[] = {
     {12, 0, APP_WIN_NONE}, /* Calculator (initrd 12) */
     {13, 0, APP_WIN_NONE}, /* Minesweeper (initrd 13) */
     {14, 0, APP_WIN_NONE}, /* Text Editor (initrd 14) */
     {15, 0, APP_WIN_NONE}, /* Character Map (initrd 15) */
     {16, 0, APP_WIN_NONE}, /* Solitaire (initrd 16) */
+    {17, 0, APP_WIN_NONE}, /* Paint (initrd 17) */
 };
 #define APP_N ((int)(sizeof(app_slots) / sizeof(app_slots[0])))
 
@@ -3915,7 +3917,12 @@ static void desktop_open_mines(void)
 static void desktop_open_paint(void)
 {
     wm_info_t wi;
-    int fresh = wm_get(PAINT_WIN_ID, &wi) != 0;
+    int fresh;
+    /* Standalone app (apps/paint); the hosted panel is the fallback for an
+     * image built without build/paint.elf, same as the other apps. */
+    if (app_launch(&app_slots[APP_PAINT]) == 0)
+        return;
+    fresh = wm_get(PAINT_WIN_ID, &wi) != 0;
     if (fresh)
         pa_init(&pa_state);
     desktop_open_panel(PAINT_WIN_ID, PAINT_WIN_X, PAINT_WIN_Y, (uint32_t)PAINT_WIN_W,
