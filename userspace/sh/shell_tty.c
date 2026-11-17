@@ -14,6 +14,7 @@
 
 #include "services/ipc_helpers.h"
 #include "services/ipc_protocol.h"
+#include "services/v2_uabi.h"
 #include "../lib/moonlight.h"
 #include <stdint.h>
 
@@ -435,7 +436,16 @@ void shell_main(void)
         /* Execute via the BusyBox engine (empty lines are no-ops) */
         if (len > 0)
             shell_exec_line(line_buf);
+
+        /* `exit`/`quit`: the builtin asked for the session to end, so stop
+         * instead of printing a prompt the user just declined. */
+        if (sh_exit_requested)
+            break;
     }
+
+    /* Terminate this compartment (PARK a0=1 is u_exit): the slot becomes
+     * reusable and the terminal window stays, with no session behind it. */
+    u_exit();
 }
 
 /* Wrapper for v2_start.S compatibility */

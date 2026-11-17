@@ -414,6 +414,11 @@ static shell_env_t sh_envs[SHELL_ENV_MAX];
 static shell_alias_t sh_aliases[SHELL_ALIAS_MAX];
 static char sh_cwd[VFS_PATH_MAX] = "/";
 static int sh_last_status = 0;
+/* `exit`/`quit` leave the shell instead of only printing a farewell. The
+ * TTY loop (shell_tty.c) checks this after every command and terminates the
+ * thread; a `source` script consumes it at its own level, so an exit in a
+ * script ends the script rather than the session. */
+static int sh_exit_requested = 0;
 
 static inline void sh_env_init(void)
 {
@@ -2094,6 +2099,11 @@ static inline int cmd_source(int argc, char **argv)
         if (*end)
             *end++ = '\0';
         shell_exec_line(line);
+        if (sh_exit_requested)
+        {
+            sh_exit_requested = 0; /* exit leaves the script, not the shell */
+            break;
+        }
         line = end;
     }
     return 0;
@@ -2449,6 +2459,7 @@ static inline int cmd_exit(int argc, char **argv)
     (void)argc;
     (void)argv;
     sh_puts("Goodbye!\n");
+    sh_exit_requested = 1;
     return 0;
 }
 

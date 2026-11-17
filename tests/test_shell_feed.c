@@ -148,6 +148,29 @@ int main(void)
         CHECK(vfs_nodes[vfs_find("/w2.txt")].size == 1);
     }
 
+    /* `exit`/`quit` must really leave: the builtin sets the flag the TTY
+     * loop checks after every command. The loop itself is target-only, so
+     * the flag is what a host test can pin. */
+    reset_out();
+    CHECK(sh_exit_requested == 0);
+    CHECK(feed_line("exit\n") == 1);
+    CHECK(sh_exit_requested == 1);
+    CHECK(strstr(test_out, "Goodbye!") != (char *)0);
+    sh_exit_requested = 0;
+    reset_out();
+    CHECK(feed_line("quit\n") == 1);
+    CHECK(sh_exit_requested == 1);
+    sh_exit_requested = 0;
+
+    /* Inside a sourced script the same word ends the script: `source`
+     * consumes the request, so the session keeps going. */
+    reset_out();
+    CHECK(feed_line("write /s.sh exit\n") == 1);
+    reset_out();
+    CHECK(feed_line("source /s.sh\n") == 1);
+    CHECK(sh_exit_requested == 0);
+    CHECK(strstr(test_out, "Goodbye!") != (char *)0);
+
     printf("PASS: test_shell_feed\n");
     return 0;
 }
