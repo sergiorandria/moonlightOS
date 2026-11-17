@@ -642,11 +642,13 @@ typedef struct
 #define APP_MINES 1
 #define APP_EDITOR 2
 #define APP_CHARMAP 3
+#define APP_SOL 4
 static app_slot_t app_slots[] = {
     {12, 0, APP_WIN_NONE}, /* Calculator (initrd 12) */
     {13, 0, APP_WIN_NONE}, /* Minesweeper (initrd 13) */
     {14, 0, APP_WIN_NONE}, /* Text Editor (initrd 14) */
     {15, 0, APP_WIN_NONE}, /* Character Map (initrd 15) */
+    {16, 0, APP_WIN_NONE}, /* Solitaire (initrd 16) */
 };
 #define APP_N ((int)(sizeof(app_slots) / sizeof(app_slots[0])))
 
@@ -2550,32 +2552,11 @@ _Static_assert(SOL_WIN_W <= WM_MAX_W, "solitaire must fit a WM surface");
 _Static_assert(SOL_WIN_H <= WM_MAX_H, "solitaire must fit a WM surface");
 _Static_assert(SOL_WIN_H <= CHROME_WORK_H, "solitaire must fit the work area");
 
-#define SOL_FELT 0x008000u
-#define SOL_CARD_FACE 0xFFFFFFu
-#define SOL_CARD_EDGE 0x404040u
-#define SOL_CARD_BACK 0x000080u
-#define SOL_SLOT_EDGE 0x006000u
-
 static sol_t sol_state;
 static uint32_t sol_seed;
 
-/* The 8x7 suit marks, one bit per pixel, drawn under the rank. */
-static const uint8_t sol_suit_bitmap[4][8] = {
-    /* hearts */
-    {0x22, 0x77, 0x7F, 0x7F, 0x3E, 0x1C, 0x08, 0x00},
-    /* diamonds */
-    {0x08, 0x1C, 0x3E, 0x7F, 0x3E, 0x1C, 0x08, 0x00},
-    /* clubs */
-    {0x08, 0x1C, 0x08, 0x36, 0x7F, 0x7F, 0x3E, 0x00},
-    /* spades */
-    {0x08, 0x1C, 0x3E, 0x7F, 0x7F, 0x08, 0x1C, 0x00},
-};
-
-static uint32_t sol_suit_color(uint8_t suit)
-{
-    return sol_suit_red(suit) ? 0xC00000u : 0x000000u;
-}
-
+/* The card colours and the 8x7 suit marks live in gui/solitaire.h so the
+ * app and this fallback paint the same pack. */
 static void sol_suit_glyph(uint32_t sid, uint32_t x, uint32_t y, uint8_t suit)
 {
     const uint8_t *b = sol_suit_bitmap[suit & 3u];
@@ -2585,22 +2566,6 @@ static void sol_suit_glyph(uint32_t sid, uint32_t x, uint32_t y, uint8_t suit)
         for (c = 0; c < 7u; c++) /* bound: 7 */
             if (b[r] & (uint8_t)(0x40u >> c))
                 surf_fill_rect(sid, x + c, y + r, 1u, 1u, col);
-}
-
-static const char *sol_rank_label(uint8_t rank)
-{
-    static const char *const face[3] = {"J", "Q", "K"};
-    static const char *const rank10 = "10";
-    if (rank >= 11u)
-        return face[rank - 11u];
-    if (rank == 10u)
-        return rank10;
-    {
-        static char digit[2];
-        digit[0] = (rank == 1u) ? 'A' : (char)('0' + (int)rank);
-        digit[1] = '\0';
-        return digit;
-    }
 }
 
 /* One card. `sel` draws the navy pick-up frame instead of the grey edge. */
@@ -3962,7 +3927,12 @@ static void desktop_open_paint(void)
 static void desktop_open_solitaire(void)
 {
     wm_info_t wi;
-    int fresh = wm_get(SOL_WIN_ID, &wi) != 0;
+    int fresh;
+    /* Standalone app (apps/solitaire); the hosted panel is the fallback for
+     * an image built without build/solitaire.elf, same as the others. */
+    if (app_launch(&app_slots[APP_SOL]) == 0)
+        return;
+    fresh = wm_get(SOL_WIN_ID, &wi) != 0;
     if (fresh)
     {
         sol_seed = 0x51ED5EEDu;

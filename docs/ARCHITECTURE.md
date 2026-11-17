@@ -624,19 +624,23 @@ Adding an app is four edits: a rule in `userspace/Makefile`, an entry in
 `tools/mkinitrd.sh` (which regenerates `kernel/initrd_data.c`), a
 `shell_programs.h` row pinned by `tests/test_shell_programs.c`, and an
 `app_slots[]` row. Calculator (initrd 12), Minesweeper (initrd 13), the Text
-Editor (initrd 14) and Character Map (initrd 15) are migrated; a build
-without `build/calc.elf`, `build/mines.elf`, `build/editor.elf` or
-`build/charmap.elf` still gets the old server-hosted panel, so those
-fallbacks are what remains to remove once every image ships the ELFs. The
-Editor app keeps the same `gui/editor.h` page the hosted window used, and
-its Save types `write -x /note.txt <hex>` at the shell
-prompt (the desktop's existing paste path), so the app needs no new
-privilege and the file really lands in the vault. The Minesweeper app also
-does two things the hosted panel did not: its smiley reads pressed while
-held and only restarts on a release over it, and a lost board reveals every
-mine and marks a wrong flag with a red cross. Character Map keeps its Copy
-honest the same way: the app types the collected string through the console
-one character per slice.
+Editor (initrd 14), Character Map (initrd 15) and Solitaire (initrd 16) are
+migrated; a build without `build/calc.elf`, `build/mines.elf`,
+`build/editor.elf`, `build/charmap.elf` or `build/solitaire.elf` still gets
+the old server-hosted panel, so those fallbacks are what remains to remove
+once every image ships the ELFs. The Editor app keeps the same
+`gui/editor.h` page the hosted window used, and its Save types
+`write -x /note.txt <hex>` at the shell prompt (the desktop's existing
+paste path), so the app needs no new privilege and the file really lands in
+the vault. The Minesweeper app also does two things the hosted panel did
+not: its smiley reads pressed while held and only restarts on a release
+over it, and a lost board reveals every mine and marks a wrong flag with a
+red cross. Character Map keeps its Copy honest the same way: the app types
+the collected string through the console one character per slice.
+Solitaire paints the same pack as the fallback because the card colours and
+the 7x8 suit marks live in `gui/solitaire.h`, and it adds what the hosted
+panel never had: a visible New Deal button (the keyboard's `N` still works)
+and a move counter beside it.
 
 ### Browser and the encrypted tunnel (built)
 
@@ -752,10 +756,10 @@ nodes; restore clears the mark, so a restored folder brings its children
 back because nothing was ever copied. The server still hosts the windows
 it owns (ids 0..8: Editor 1, Explorer 2, Trash 3, Minesweeper 4, Paint 5,
 Solitaire 6, Character Map 7, Browser 8), opened from the Start menu and
-painted the same way — ids 0, 1, 4 and 7 are now only the Calculator's,
-Text Editor's, Minesweeper's and Character Map's fallback panels. All four
-are standalone apps (above). Icon cells are redrawn through
-`desktop_icon_redraw` when a selection changes.
+painted the same way — ids 0, 1, 4, 6 and 7 are now only the Calculator's,
+Text Editor's, Minesweeper's, Solitaire's and Character Map's fallback
+panels. All five are standalone apps (above). Icon cells are redrawn
+through `desktop_icon_redraw` when a selection changes.
 
 The boot demo (`kernel/user.c`, immediates only, no literals, no globals)
 creates two overlapping windows, fills and labels both client areas, calls

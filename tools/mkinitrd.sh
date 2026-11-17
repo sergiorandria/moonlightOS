@@ -36,6 +36,7 @@ ELF_DIR="userspace/build"
 #   Index 13 → Minesweeper app
 #   Index 14 → Text Editor app
 #   Index 15 → Character Map app
+#   Index 16 → Solitaire app
 ELFS=(
     "mem_server.elf"      # 0 → tid 2
     "moonsh.elf"          # 1 → tid 1 (shell application)
@@ -62,6 +63,7 @@ ELFS=(
     "mines.elf"           # 13 Minesweeper app (same compartment model)
     "editor.elf"          # 14 Text Editor app
     "charmap.elf"         # 15 Character Map app
+    "solitaire.elf"       # 16 Solitaire app
 )
 REQUIRED="mem_server.elf"
 
