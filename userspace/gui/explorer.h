@@ -1,11 +1,18 @@
-/* userspace/gui/explorer.h - File System + Trash: model and geometry.
+/* userspace/gui/explorer.h - File System + Trash: model, geometry and colour.
  *
- * The display server hosts these two windows in its own address space (it is
- * a userspace ELF, tid 10) exactly like the console frame: no client may
- * paint chrome, and the WM's surfaces are the whole budget. The model here
- * is deliberately tiny and pure so the interesting behaviour - which entries
- * a folder shows, what a delete does, what a restore re-shows - is
- * host-testable without a framebuffer (tests/test_explorer.c).
+ * File System and Trash are one application (apps/files): one compartment
+ * that owns two windows. They share the delete bits - a file deleted in one
+ * window is the entry the other lists - so splitting them into two
+ * compartments would need a files service between them for no user-visible
+ * gain. The client ABI's APP_WINS is two for exactly this app.
+ *
+ * The model here is deliberately tiny and pure so the interesting behaviour -
+ * which entries a folder shows, what a delete does, what a restore re-shows -
+ * is host-testable without a framebuffer (tests/test_explorer.c). The paint
+ * helpers at the bottom (type column, row icon) are shared by the app and by
+ * the display server's hosted fallback for an image without build/files.elf,
+ * so an entry cannot look like one thing in the app and another in the
+ * fallback.
  *
  * The tree is the Linux one, not a Windows drive letter: `/` is the root and
  * its children are the directories a Linux user actually looks at. It is
@@ -21,6 +28,8 @@
 #define GUI_EXPLORER_H
 
 #include <stdint.h>
+
+#include "icons.h"
 
 /* ---- node kinds -------------------------------------------------------- */
 #define EX_KIND_ROOT 0
@@ -327,6 +336,14 @@ static inline int ex_purged(const ex_state_t *st, uint32_t id)
 #define EX_CLIENT_W 378u /* outer 384 - 2 x CHROME_BORDER */
 #define EX_CLIENT_H 221u /* outer 248 - CHROME_H - CHROME_BORDER */
 
+/* Default outer positions. One app owns both windows, so where they first
+ * appear is part of the shared geometry: the app passes these to the server
+ * and the hosted fallback uses them for its panels. */
+#define EX_WIN_X 296u
+#define EX_WIN_Y 132u
+#define TR_WIN_X 88u
+#define TR_WIN_Y 156u
+
 #define EX_TOOLBAR_H 26u
 #define EX_ADDRESS_H 20u
 #define EX_HEADER_H 18u
@@ -414,6 +431,41 @@ static inline int tr_row_at(uint32_t ly)
     if (ly < TR_ROWS_Y || ly >= TR_ROWS_Y + TR_ROWS_H)
         return -1;
     return (int)((ly - TR_ROWS_Y) / EX_ROW_H);
+}
+
+/* ---- window roles ------------------------------------------------------ *
+ * Roles a GUI_EV_OPEN says the user asked for: the desktop starts the app on
+ * the first request and afterwards sends the role, so the app creates that
+ * window or raises the one it already has. */
+#define EX_ROLE_FILES 0u
+#define EX_ROLE_TRASH 1u
+
+/* ---- row text and art -------------------------------------------------- */
+
+/* Explorer type column, derived from the node name so the node table stays
+ * the single source of truth for what an entry is. "Directory" is the Linux
+ * word for a folder; there is no drive type here because the tree starts at
+ * the filesystem root rather than at a drive letter. */
+static inline const char *ex_type_name(uint32_t id)
+{
+    const char *s = ex_name(id);
+    uint32_t n = 0;
+    if (ex_kind(id) == (uint8_t)EX_KIND_FOLDER || ex_kind(id) == (uint8_t)EX_KIND_ROOT)
+        return "Directory";
+    while (s[n] != '\0' && n < 64u) /* bound: 64 */
+        n++;
+    if (n >= 4u && s[n - 4u] == '.' && s[n - 1u] == 't')
+        return "Text Document";
+    if (n >= 4u && s[n - 4u] == '.' && s[n - 1u] == 'g')
+        return "Log File";
+    return "File";
+}
+
+/* A row icon: the folder or the document from icons.h, so a row and the
+ * desktop shortcut use the same art. */
+static inline const char *const *ex_icon_art(uint32_t id)
+{
+    return ex_is_folder(id) ? icon_folder : icon_file;
 }
 
 #endif /* GUI_EXPLORER_H */

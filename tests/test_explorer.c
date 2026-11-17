@@ -180,6 +180,25 @@ int main(void) {
     CHECK(ex_nav_step(1, 3u, 99u) == 1);            /* unknown action: unchanged */
     CHECK(ex_nav_step(-1, 3u, 99u) == -1);
 
+    /* Row text and art are shared by the app and the hosted fallback, so pin
+     * them where the model is tested: the type column is derived from the
+     * name, and a folder and a file pick different icons. */
+    CHECK(strcmp(ex_type_name(0u), "Directory") == 0);  /* "/" */
+    CHECK(strcmp(ex_type_name(1u), "Directory") == 0);  /* bin/ */
+    CHECK(strcmp(ex_type_name(10u), "File") == 0);      /* motd */
+    CHECK(strcmp(ex_type_name(7u), "File") == 0);       /* moonsh */
+    CHECK(ex_icon_art(1u) == icon_folder);
+    CHECK(ex_icon_art(7u) == icon_file);
+    CHECK(EX_ROLE_FILES != EX_ROLE_TRASH);
+    /* Both defaults must sit inside the desktop; the two windows may
+     * overlap (the raised one wins), but never hang off the screen. */
+    CHECK(EX_WIN_X + EX_CLIENT_W + 2u * (uint32_t)CHROME_BORDER <= (uint32_t)GUI_W);
+    CHECK(EX_WIN_Y + EX_CLIENT_H + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER <=
+          (uint32_t)CHROME_WORK_H);
+    CHECK(TR_WIN_X + TR_CLIENT_W + 2u * (uint32_t)CHROME_BORDER <= (uint32_t)GUI_W);
+    CHECK(TR_WIN_Y + TR_CLIENT_H + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER <=
+          (uint32_t)CHROME_WORK_H);
+
     printf("PASS: test_explorer\n");
     return 0;
 }

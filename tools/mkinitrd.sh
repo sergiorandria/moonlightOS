@@ -66,6 +66,8 @@ ELFS=(
     "charmap.elf"         # 15 Character Map app
     "solitaire.elf"       # 16 Solitaire app
     "paint.elf"           # 17 Paint app
+    "files.elf"           # 18 Files app: File System + Trash in one
+                          #    compartment, one window each
 )
 REQUIRED="mem_server.elf"
 

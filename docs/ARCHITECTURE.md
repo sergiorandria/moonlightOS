@@ -453,7 +453,8 @@ the chrome or a neighbouring surface. Every window records its creator
 may paint, retitle, raise or destroy it, which is what keeps two app
 compartments off each other's surfaces. A client window's client area is
 input-forwarded as `ASEND` events on the owner's endpoint (`GUI_EV_MOUSE_*`,
-`GUI_EV_KEY`, `GUI_EV_CLOSE`); ASEND never blocks, so a busy or dead app
+`GUI_EV_KEY`, `GUI_EV_CLOSE`, and `GUI_EV_OPEN` with a role when the desktop
+wants one window of a multi-window app created or raised); ASEND never blocks, so a busy or dead app
 cannot stall the display server, and a client that wants to know its own
 endpoint asks `V2_INV_SELF`. Window bounds are 14..406 ×
 43..327 px (the fixed surface is the cap), and the rect must fit the work
@@ -555,11 +556,12 @@ idle desktop costs one MMIO read per second and no frame.
 console window) with the same paint/hit-test sharing. An icon's first
 click selects it (painted caption box), a click on the selected icon
 activates it — no timer, so "double-click" needs no clock. Activating
-"File System" opens the explorer (window id 2) and "Trash" opens
-the bin (id 3). The demo client creates only ids 0 and 1, so both are the
-server's own surfaces: it owns their pixels and paints the normal WM
-chrome, task button, Close and drag for them. Closing destroys the
-window; the icon recreates it on the next activation.
+"File System" or "Trash" asks the Files app for that role: the server
+spawns it on the first request, and it creates the window or raises the
+one it already has. Both windows are the app's own surfaces, so the
+server paints only the frame, caption, Close button and task button.
+Closing one leaves the other running; activating the icon again asks for
+the missing one.
 
 The Start button opens a real menu, not a status card: `chrome.h` owns
 the row bands (`chrome_menu_row_y`/`chrome_menu_hit`), so the blue
@@ -602,10 +604,23 @@ second copy, and when that window goes away the registry row clears so the
 next launch spawns again. `SPAWN` may hand back a recycled slot whose
 previous occupant died without closing its window, and the child can create
 its own window before the spawn call returns, so the reaping happens on the
-`WM_CREATE` instead: the server keeps the window being created and destroys
-every other window that tid still owns (`wm_destroy_owned_except`). An app
-that finishes returns from `app_main`, which enters `u_exit()` (`T_DEAD`),
-and its compartment is available to the next launch.
+`WM_CREATE` instead: the first create after a spawn keeps its own window and
+destroys every other window that tid still owns
+(`wm_destroy_owned_except`). The registry marks that create with a `fresh`
+byte, because an app may own two windows (the Files app does) and its second
+create must not take down the first. An app that finishes returns from
+`app_main`, which enters `u_exit()` (`T_DEAD`), and its compartment is
+available to the next launch.
+
+One app can own two windows: `apps/lib/app.h` keeps `APP_WINS` window
+records, `app_create`/`app_create_at` add one, `app_select` points the paint
+calls at it and `app_drop` forgets a closed one (reusing its slot when the
+role is opened again). Events carry the window id, so the app routes a click
+or a key to the right window and keeps running while at least one is open
+(`app_live`). For a role-based app the desktop sends `GUI_EV_OPEN` with the
+role after a successful spawn (and on every later request): the app creates
+that window at its default place or raises it, and `WM_RAISE` now also takes
+the keyboard the way a title-bar click does.
 
 `apps/lib/app.h` is the entire client library: header-only, `stdint.h`
 only, no libc. It packs the window calls and buffers input events that
@@ -624,12 +639,13 @@ Adding an app is four edits: a rule in `userspace/Makefile`, an entry in
 `tools/mkinitrd.sh` (which regenerates `kernel/initrd_data.c`), a
 `shell_programs.h` row pinned by `tests/test_shell_programs.c`, and an
 `app_slots[]` row. Calculator (initrd 12), Minesweeper (initrd 13), the Text
-Editor (initrd 14), Character Map (initrd 15), Solitaire (initrd 16) and
-Paint (initrd 17) are migrated; a build without `build/calc.elf`,
-`build/mines.elf`, `build/editor.elf`, `build/charmap.elf`,
-`build/solitaire.elf` or `build/paint.elf` still gets the old
-server-hosted panel, so those fallbacks are what remains to remove once
-every image ships the ELFs. The Editor app keeps the same
+Editor (initrd 14), Character Map (initrd 15), Solitaire (initrd 16), Paint
+(initrd 17) and Files (initrd 18) are migrated; a build without
+`build/calc.elf`, `build/mines.elf`, `build/editor.elf`,
+`build/charmap.elf`, `build/solitaire.elf`, `build/paint.elf` or
+`build/files.elf` still gets the old server-hosted panel, so those fallbacks
+are what remains to remove once every image ships the ELFs. The Editor app
+keeps the same
 `gui/editor.h` page the hosted window used, and its Save types
 `write -x /note.txt <hex>` at the shell prompt (the desktop's existing
 paste path), so the app needs no new privilege and the file really lands in
@@ -656,6 +672,19 @@ the tool column or the palette band. Line, rectangle and ellipse commit on
 release — there is no second framebuffer to rubber-band over, so the shape
 appears in one step, and the dead crosshair the header used to describe is
 gone with the old painter.
+
+Files is the only app that owns two windows, because File System and Trash
+are one model: a delete in one window is the row the other lists.
+`gui/explorer.h` stays the shared model (`ex_state_t`, navigation,
+delete/restore, the row and button hit tests) and now also owns the type
+column and the row icon, so the app and the hosted fallback describe an
+entry the same way. One compartment means one copy of the delete bits and no
+files service between two windows. The app keeps one selection per window
+and repaints both only when the shared model changes (a delete, a restore or
+an empty); a selection or a folder change repaints the window it happened
+in. Row icons are the desktop's 16x16 art reduced by the same rule as
+`icon_blit`, but sent as one fill per run of a colour in a row, so six rows
+cost dozens of calls instead of one per pixel.
 
 ### Browser and the encrypted tunnel (built)
 
@@ -758,10 +787,10 @@ desktop surface by nearest-neighbour, and `desktop_clear_rect()` repaints
 from the same source, so a window drag never smears it. The oversized
 pixels are the point: it reads as a moon at 800×600 while costing 60 KB
 instead of the 1.9 MB a true-colour wallpaper would need. The two windows
-the desktop icons open are the explorer (`gui/explorer.h`, window id 2) and
-the Trash bin (window id 3); both paint through `surf_bevel`/`surf_button`,
-so their toolbars, headers, list selection (`WIN98_SELECT`) and status bars
-use the same relief as the frame around them. File System shows the Linux
+the desktop icons open are the Files app (`apps/files`, ids chosen by the
+server), which paints through `app_fill`/`app_bevel`/`app_button`, so their
+toolbars, headers, list selection (`WIN98_SELECT`) and status bars use the
+same relief as the frame around them. File System shows the Linux
 tree, not a Windows drive letter: `/` with `bin`, `etc`, `home`, `dev`,
 `tmp` and `usr` under it, built from a fixed 12-node table (`gui/explorer.h`)
 because this kernel has an initrd and a vault rather than a general VFS.
@@ -770,10 +799,9 @@ machine does not have. Deleting marks a node and Trash lists the marked
 nodes; restore clears the mark, so a restored folder brings its children
 back because nothing was ever copied. The server still hosts the windows
 it owns (ids 0..8: Editor 1, Explorer 2, Trash 3, Minesweeper 4, Paint 5,
-Solitaire 6, Character Map 7, Browser 8), opened from the Start menu and
-painted the same way — ids 0, 1, 4, 6 and 7 are now only the Calculator's,
-Text Editor's, Minesweeper's, Solitaire's and Character Map's fallback
-panels. All five are standalone apps (above). Icon cells are redrawn
+Solitaire 6, Character Map 7, Browser 8); ids 1..7 are now only the hosted
+fallbacks for an image without the matching app ELF, and the Browser is
+still the server's own window. Icon cells are redrawn
 through `desktop_icon_redraw` when a selection changes.
 
 The boot demo (`kernel/user.c`, immediates only, no literals, no globals)

@@ -3,7 +3,7 @@
  * microkernel layout):
  *   0 mem_server, 1 moonsh, 2 UNUSED, 3 console, 4 tty, 5-9 UNUSED, 10 gui,
  *   11 native, 12 calc, 13 mines, 14 editor, 15 charmap, 16 solitaire,
- *   17 paint.
+ *   17 paint, 18 files.
  * A stale table executes the WRONG image (isolation violation), so any
  * mkinitrd.sh reorder must update shell_programs.h + this test together.
  *
@@ -15,8 +15,8 @@
 
 /* Strong initrd TOC for the host test: the header's weak symbols resolve
  * to these, exercising shell_get_program_size()'s real lookup path. */
-const uint32_t initrd_num_files = 18;
-const initrd_file_entry_t initrd_files[18] = {
+const uint32_t initrd_num_files = 19;
+const initrd_file_entry_t initrd_files[19] = {
     {0, 4096},     /* 0 mem_server */
     {4096, 8192},  /* 1 moonsh */
     {0, 0},        /* 2 UNUSED */
@@ -26,11 +26,12 @@ const initrd_file_entry_t initrd_files[18] = {
     {15360, 16384}, /* 10 gui */
     {31744, 0},     /* 11 native (optional) */
     {31744, 26624}, /* 12 calc (Calculator app) */
-    {58368, 18152}, /* 13 mines (Minesweeper app) */
-    {76520, 18248}, /* 14 editor (Text Editor app) */
-    {94768, 13848}, /* 15 charmap (Character Map app) */
-    {108616, 26552}, /* 16 solitaire (Solitaire app) */
-    {135168, 18120}, /* 17 paint (Paint app) */
+    {58368, 22248}, /* 13 mines (Minesweeper app) */
+    {80616, 18248}, /* 14 editor (Text Editor app) */
+    {98864, 13848}, /* 15 charmap (Character Map app) */
+    {112712, 26552}, /* 16 solitaire (Solitaire app) */
+    {139264, 18120}, /* 17 paint (Paint app) */
+    {157384, 26592}, /* 18 files (Files app: File System + Trash) */
 };
 
 #define CHECK(c)                                                                                                       \
@@ -57,6 +58,7 @@ int main(void)
     CHECK(shell_lookup_program("charmap") == 15);
     CHECK(shell_lookup_program("solitaire") == 16);
     CHECK(shell_lookup_program("paint") == 17);
+    CHECK(shell_lookup_program("files") == 18);
     /* Unpacked names + UNUSED holes must not resolve (no wrong-image). */
     CHECK(shell_lookup_program("qrexec") == -1);
     CHECK(shell_lookup_program("adminvm") == -1);
@@ -78,11 +80,12 @@ int main(void)
     CHECK(shell_get_program_size("tty") == 1024);
     CHECK(shell_get_program_size("gui") == 16384);
     CHECK(shell_get_program_size("calc") == 26624);
-    CHECK(shell_get_program_size("mines") == 18152);
+    CHECK(shell_get_program_size("mines") == 22248);
     CHECK(shell_get_program_size("editor") == 18248);
     CHECK(shell_get_program_size("charmap") == 13848);
     CHECK(shell_get_program_size("solitaire") == 26552);
     CHECK(shell_get_program_size("paint") == 18120);
+    CHECK(shell_get_program_size("files") == 26592);
     CHECK(shell_get_program_size("cat") == 0); /* unpacked */
     CHECK(shell_get_program_size("") == 0);
 

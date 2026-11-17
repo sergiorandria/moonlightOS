@@ -625,15 +625,20 @@ static int gui_is_client(uint32_t id)
  * `tid` is 0 until a launch succeeds. `win` fills in from the WM_CREATE the
  * app sends (sender is the tid) and clears when that window goes away, so a
  * second launch raises the existing window instead of starting another copy.
- * A compartment cannot outlive its window in normal use: the only way out is
- * the close event the server sends before destroying it. */
+ * `fresh` marks the first WM_CREATE after a spawn: that is the only create
+ * that may reap the tid's older windows, because an app may own more than
+ * one (the Files app opens File System and Trash) and its second create must
+ * not take down the first. A compartment cannot outlive its windows in
+ * normal use: the only way out is the close event the server sends before
+ * destroying them. */
 #define APP_WIN_NONE 0xFFFFFFFFu
 
 typedef struct
 {
-    uint8_t idx;  /* initrd index (tools/mkinitrd.sh + shell_programs.h) */
-    uint8_t tid;  /* compartment, 0 = not running */
-    uint32_t win; /* APP_WIN_NONE until the app creates its window */
+    uint8_t idx;   /* initrd index (tools/mkinitrd.sh + shell_programs.h) */
+    uint8_t tid;   /* compartment, 0 = not running */
+    uint8_t fresh; /* 1 until the first WM_CREATE after a spawn */
+    uint32_t win;  /* APP_WIN_NONE until the app creates a window */
 } app_slot_t;
 
 /* One row per app: the launch entry point is the initrd index, and the
@@ -644,13 +649,15 @@ typedef struct
 #define APP_CHARMAP 3
 #define APP_SOL 4
 #define APP_PAINT 5
+#define APP_FILES 6
 static app_slot_t app_slots[] = {
-    {12, 0, APP_WIN_NONE}, /* Calculator (initrd 12) */
-    {13, 0, APP_WIN_NONE}, /* Minesweeper (initrd 13) */
-    {14, 0, APP_WIN_NONE}, /* Text Editor (initrd 14) */
-    {15, 0, APP_WIN_NONE}, /* Character Map (initrd 15) */
-    {16, 0, APP_WIN_NONE}, /* Solitaire (initrd 16) */
-    {17, 0, APP_WIN_NONE}, /* Paint (initrd 17) */
+    {12, 0, 0, APP_WIN_NONE}, /* Calculator (initrd 12) */
+    {13, 0, 0, APP_WIN_NONE}, /* Minesweeper (initrd 13) */
+    {14, 0, 0, APP_WIN_NONE}, /* Text Editor (initrd 14) */
+    {15, 0, 0, APP_WIN_NONE}, /* Character Map (initrd 15) */
+    {16, 0, 0, APP_WIN_NONE}, /* Solitaire (initrd 16) */
+    {17, 0, 0, APP_WIN_NONE}, /* Paint (initrd 17) */
+    {18, 0, 0, APP_WIN_NONE}, /* Files: File System + Trash (initrd 18) */
 };
 #define APP_N ((int)(sizeof(app_slots) / sizeof(app_slots[0])))
 
@@ -663,20 +670,27 @@ static app_slot_t *app_by_tid(unsigned long tid)
     return 0;
 }
 
-static app_slot_t *app_by_win(uint32_t win)
+/* Forget a window that went away. `owner` is the tid captured before the
+ * destroy, because after it the window record is gone. The row keeps a
+ * window id only while the tid still owns one: an app with two windows
+ * (the Files app) is still running after the first one closes. */
+static void app_window_gone(unsigned long owner)
 {
+    app_slot_t *s = app_by_tid(owner);
     int i;
-    for (i = 0; i < APP_N; i++) /* bound: APP_N */
-        if (win != APP_WIN_NONE && app_slots[i].win == win)
-            return &app_slots[i];
-    return 0;
-}
-
-static void app_window_gone(uint32_t win)
-{
-    app_slot_t *s = app_by_win(win);
-    if (s != 0)
-        s->win = APP_WIN_NONE;
+    if (s == 0)
+        return;
+    if (s->win != APP_WIN_NONE && wm_owner(s->win) == (int)owner)
+        return; /* the representative window survived */
+    s->win = APP_WIN_NONE;
+    for (i = 0; i < WM_N; i++) /* bound: WM_N */
+    {
+        if (wm_owner((uint32_t)i) != (int)owner)
+            continue;
+        s->win = (uint32_t)i;
+        return;
+    }
+    s->win = APP_WIN_NONE;
 }
 
 /* Launch (or re-focus) one app. SPAWN hands back a tid that may be a
@@ -714,6 +728,10 @@ static int app_launch(app_slot_t *s)
                 app_slots[i].tid = 0;
     }
     s->tid = (uint8_t)tid;
+    /* The next create is this app's first: it may reap the slot's older
+     * windows. A later create must not, or a two-window app would destroy
+     * its own first window. */
+    s->fresh = 1;
     frame_dirty = 1;
     return 0;
 }
@@ -727,7 +745,7 @@ static void gui_close_window(uint32_t id)
     if (gui_is_client(id))
         gui_send_event((unsigned long)owner, GUI_EV_CLOSE, id, 0u, 0u);
     wm_destroy(id);
-    app_window_gone(id);
+    app_window_gone((unsigned long)owner);
     frame_dirty = 1;
 }
 
@@ -774,11 +792,17 @@ static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
             if (s != 0)
             {
                 /* A recycled compartment may still own the window of a
-                 * previous life that died without a close event. This create
-                 * is the live one, so anything else this tid owns is stale;
-                 * reaping here cannot race the child's first create. */
-                (void)wm_destroy_owned_except((uint8_t)sender, id);
-                s->win = id;
+                 * previous life that died without a close event. Only this
+                 * tid's FIRST create after a spawn may say so, and reaping
+                 * here cannot race the child's first create. The app's own
+                 * later creates keep their earlier windows. */
+                if (s->fresh)
+                {
+                    s->fresh = 0;
+                    (void)wm_destroy_owned_except((uint8_t)sender, id);
+                }
+                if (s->win == APP_WIN_NONE)
+                    s->win = id;
             }
         }
         /* Neutral default: the arena is not guaranteed zero on reuse. */
@@ -834,7 +858,7 @@ static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
             return;
         }
         wm_paint_color[id] = 0x00303030u;
-        app_window_gone(id);
+        app_window_gone(sender); /* the ownership check above made it the owner */
         if (sender == 0u && selftest_windows > 0)
         {
             selftest_windows--;
@@ -932,7 +956,13 @@ static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
     {
         int okay = wm_raise(id) == 0;
         if (okay)
+        {
+            /* Raising is the app asking for the user's attention - the Files
+             * app raises the window a role maps to - so it also takes the
+             * keyboard, exactly like a click on its title bar. */
+            (void)wm_set_focus((int)id);
             frame_dirty = 1;
+        }
         window_reply(sender, okay ? GUI_R_OK : GUI_R_DENY, silent);
     }
     else if (tag == GUI_RPC_WM_TITLE)
@@ -1738,32 +1768,6 @@ static void surf_button(uint32_t sid, uint32_t x, uint32_t y, uint32_t w, uint32
     tx = x + (w - ui_text_w(fit)) / 2u;
     ty = y + (h - (uint32_t)FONT_H) / 2u + 2u;
     surf_text(sid, tx, ty, fit, enabled ? WIN98_TEXT : WIN98_TEXT_DIS, WIN98_FACE);
-}
-
-/* Explorer type column, derived from the node name so the node table stays
- * the single source of truth for what an entry is. "Directory" is the Linux
- * word for a folder; there is no drive type here because the tree starts at
- * the filesystem root rather than at a drive letter. */
-static const char *ex_type_name(uint32_t id)
-{
-    const char *s = ex_name(id);
-    uint32_t n = 0;
-    if (ex_kind(id) == (uint8_t)EX_KIND_FOLDER || ex_kind(id) == (uint8_t)EX_KIND_ROOT)
-        return "Directory";
-    while (s[n] != '\0' && n < 64u) /* bound: 64 */
-        n++;
-    if (n >= 4u && s[n - 4u] == '.' && s[n - 1u] == 't')
-        return "Text Document";
-    if (n >= 4u && s[n - 4u] == '.' && s[n - 1u] == 'g')
-        return "Log File";
-    return "File";
-}
-
-static const char *const *ex_icon_art(uint32_t id)
-{
-    if (ex_kind(id) == (uint8_t)EX_KIND_FOLDER || ex_kind(id) == (uint8_t)EX_KIND_ROOT)
-        return icon_folder;
-    return icon_file;
 }
 
 /* The live modifier state the key handlers read. Declared up here (rather
@@ -2845,10 +2849,11 @@ static int charmap_key(uint16_t code)
     return 1;
 }
 
-/* ---- File System (window id 2) --------------------------------------- */
+/* ---- File System (window id 2) --------------------------------------- *
+ * Hosted fallback: apps/files owns both windows when the image ships it (see
+ * desktop_open_files), and these painters only run for an image without
+ * build/files.elf. */
 #define EXPLORER_WIN_ID 2u
-#define EXPLORER_WIN_X 296u
-#define EXPLORER_WIN_Y 132u
 #define EXPLORER_WIN_W (EX_CLIENT_W + 2u * (uint32_t)CHROME_BORDER)
 #define EXPLORER_WIN_H (EX_CLIENT_H + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER)
 
@@ -2986,8 +2991,6 @@ static void explorer_click(uint32_t lx, uint32_t ly)
 
 /* ---- Trash (window id 3) --------------------------------------------- */
 #define TRASH_WIN_ID 3u
-#define TRASH_WIN_X 88u
-#define TRASH_WIN_Y 156u
 #define TRASH_WIN_W (TR_CLIENT_W + 2u * (uint32_t)CHROME_BORDER)
 #define TRASH_WIN_H (TR_CLIENT_H + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER)
 
@@ -3878,16 +3881,34 @@ static void desktop_open_panel(uint32_t id, uint32_t x, uint32_t y, uint32_t w, 
     frame_dirty = 1;
 }
 
+/* File System and Trash are one app (apps/files): one compartment, one
+ * model, two windows. The desktop asks for a role; the app creates that
+ * window or raises it. The hosted panels stay as the fallback for an image
+ * built without build/files.elf, the same rule as every other app. */
+static void desktop_open_files(uint32_t role)
+{
+    app_slot_t *s = &app_slots[APP_FILES];
+    if (app_launch(s) == 0)
+    {
+        gui_send_event((unsigned long)s->tid, GUI_EV_OPEN, role, 0u, 0u);
+        return;
+    }
+    if (role == EX_ROLE_TRASH)
+        desktop_open_panel(TRASH_WIN_ID, TR_WIN_X, TR_WIN_Y, TRASH_WIN_W, TRASH_WIN_H, "Trash",
+                           trash_fill);
+    else
+        desktop_open_panel(EXPLORER_WIN_ID, EX_WIN_X, EX_WIN_Y, EXPLORER_WIN_W, EXPLORER_WIN_H,
+                           "File System", explorer_fill);
+}
+
 static void desktop_open_explorer(void)
 {
-    desktop_open_panel(EXPLORER_WIN_ID, EXPLORER_WIN_X, EXPLORER_WIN_Y, EXPLORER_WIN_W, EXPLORER_WIN_H,
-                       "File System", explorer_fill);
+    desktop_open_files(EX_ROLE_FILES);
 }
 
 static void desktop_open_trash(void)
 {
-    desktop_open_panel(TRASH_WIN_ID, TRASH_WIN_X, TRASH_WIN_Y, TRASH_WIN_W, TRASH_WIN_H,
-                       "Trash", trash_fill);
+    desktop_open_files(EX_ROLE_TRASH);
 }
 
 /* Calculator is a standalone app ELF. The hosted panel stays as a fallback

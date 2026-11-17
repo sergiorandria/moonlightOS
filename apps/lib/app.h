@@ -37,21 +37,35 @@
 /* Events buffered while a call waits for its reply. Input is advisory: a
  * full queue drops the newest event rather than blocking the app. */
 #define APP_EVQ 16u
+/* Windows one compartment can own. One is the common case (a single window
+ * app); the Files app is the reason for two - File System and Trash are one
+ * model, so they are one compartment, not two that would need a service to
+ * share the delete bits. */
+#define APP_WINS 2u
 
 typedef struct
 {
     uint64_t w[4];
 } app_event_t;
 
+/* One window: the id the server allocated and the client size it paints. */
+typedef struct
+{
+    uint32_t id; /* APP_NO_WIN when the server closed it */
+    uint32_t cw, ch;
+} app_win_t;
+
 typedef struct
 {
     unsigned long tid; /* own tid, from V2_INV_SELF: the RECV endpoint */
-    uint32_t win;      /* allocated window id, or APP_NO_WIN */
-    uint32_t cw, ch;   /* client size the app paints */
-    uint8_t closed;    /* the server closed the window */
+    uint32_t win;      /* window the paint calls address, or APP_NO_WIN */
+    uint32_t cw, ch;   /* client size of that window */
+    uint8_t closed;    /* the server closed a window of this app */
     uint8_t npen;      /* silent calls since the last barrier */
+    uint8_t nwin;      /* windows registered (ids stay in their slot) */
     uint8_t head;      /* event ring */
     uint8_t qn;
+    app_win_t wins[APP_WINS];
     app_event_t q[APP_EVQ];
 } app_t;
 
@@ -145,6 +159,8 @@ static inline void app_sync(app_t *a)
 
 /* ---- window ------------------------------------------------------------ */
 
+/* Retitle the window the paint calls address. The server stores whole
+ * 4-byte words, so the title is sent in batches of up to four bytes. */
 static inline void app_title(app_t *a, const char *title)
 {
     uint32_t off = 0;
@@ -164,41 +180,145 @@ static inline void app_title(app_t *a, const char *title)
     }
 }
 
-/* Create the window centred in the desktop's work area and title it. The
- * server picks the id (GUI_WM_ANY_ID) and replies with it, so an app never
- * depends on a slot number that another app may already own. */
-static inline int app_open(app_t *a, uint32_t cw, uint32_t ch, const char *title)
+/* Bring the selected window to the top and give it the keyboard. The server
+ * treats WM_RAISE as a click on the title bar for focus purposes. */
+static inline void app_raise(app_t *a)
 {
     uint64_t m[4];
-    long id;
+    if (a->win == APP_NO_WIN)
+        return;
+    m[0] = GUI_RPC_W0(GUI_RPC_WM_RAISE, a->win);
+    m[1] = m[2] = m[3] = 0;
+    (void)app_call(a, m);
+}
+
+/* Register the compartment: the app's own tid (its RECV endpoint), an empty
+ * event queue and no windows. app_open() does this and then creates one. */
+static inline int app_connect(app_t *a)
+{
+    a->win = APP_NO_WIN;
+    a->cw = 0u;
+    a->ch = 0u;
+    a->npen = 0u;
+    a->qn = 0u;
+    a->nwin = 0u;
+    a->head = 0u;
+    a->closed = 0u;
+    a->tid = (unsigned long)u_self();
+    return (long)a->tid <= 0 ? -1 : 0;
+}
+
+/* A window the app owns, by id, or NULL. Paint calls read a->win/a->cw/ch,
+ * so an app with two windows selects the one it is painting. */
+static inline app_win_t *app_win_of(app_t *a, uint32_t id)
+{
+    uint32_t i;
+    for (i = 0; i < (uint32_t)a->nwin; i++) /* bound: APP_WINS */
+        if (a->wins[i].id == id)
+            return &a->wins[i];
+    return 0;
+}
+
+/* Point the paint calls at `id`. 0 when the app does not own that window. */
+static inline int app_select(app_t *a, uint32_t id)
+{
+    app_win_t *w = app_win_of(a, id);
+    if (w == 0)
+        return 0;
+    a->win = w->id;
+    a->cw = w->cw;
+    a->ch = w->ch;
+    return 1;
+}
+
+/* Forget a window the server closed. Its id stays in the slot and becomes
+ * APP_NO_WIN, so a role that maps to a slot index keeps its index. */
+static inline void app_drop(app_t *a, uint32_t id)
+{
+    app_win_t *w = app_win_of(a, id);
+    if (w != 0)
+        w->id = APP_NO_WIN;
+    if (a->win == id)
+    {
+        a->win = APP_NO_WIN;
+        a->cw = 0u;
+        a->ch = 0u;
+    }
+    a->closed = 1u;
+}
+
+/* Open windows the app still owns; 0 means it may exit. */
+static inline int app_live(const app_t *a)
+{
+    uint32_t i, n = 0;
+    for (i = 0; i < (uint32_t)a->nwin; i++) /* bound: APP_WINS */
+        if (a->wins[i].id != APP_NO_WIN)
+            n++;
+    return (int)n;
+}
+
+/* Create one window at a fixed outer position and title it. The server picks
+ * the id when `id` is GUI_WM_ANY_ID and replies with it, so an app never
+ * depends on a slot number another app may already own. */
+static inline int app_create_at(app_t *a, uint32_t id, uint32_t x, uint32_t y, uint32_t cw, uint32_t ch,
+                                const char *title)
+{
+    uint64_t m[4];
+    long got;
     uint32_t ow = cw + 2u * (uint32_t)CHROME_BORDER;
     uint32_t oh = ch + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER;
-    uint32_t x, y;
+    uint32_t slot = (uint32_t)a->nwin;
+    uint32_t i;
 
-    a->win = APP_NO_WIN;
-    a->cw = cw;
-    a->ch = ch;
-    a->npen = 0;
-    a->qn = 0;
-    a->head = 0;
-    a->closed = 0;
-    a->tid = (unsigned long)u_self();
-    if ((long)a->tid <= 0)
-        return -1;
-
-    x = ow < (uint32_t)GUI_W ? ((uint32_t)GUI_W - ow) / 2u : 0u;
-    y = oh < (uint32_t)CHROME_WORK_H ? ((uint32_t)CHROME_WORK_H - oh) / 2u : 0u;
-
-    m[0] = GUI_RPC_W0(GUI_RPC_WM_CREATE, GUI_WM_ANY_ID);
+    /* Reuse the slot of a window the server closed: a role that is reopened
+     * must not run out of APP_WINS entries over the app's lifetime. */
+    for (i = 0; i < (uint32_t)a->nwin; i++) /* bound: APP_WINS */
+        if (a->wins[i].id == APP_NO_WIN)
+        {
+            slot = i;
+            break;
+        }
+    if (slot == (uint32_t)a->nwin)
+    {
+        if (a->nwin >= (uint8_t)APP_WINS)
+            return -1;
+        a->nwin++;
+    }
+    m[0] = GUI_RPC_W0(GUI_RPC_WM_CREATE, id);
     m[1] = ((uint64_t)x << 16) | y;
     m[2] = ((uint64_t)ow << 16) | oh;
     m[3] = 0;
-    id = app_call(a, m);
-    if (id < 0 || (uint32_t)id == GUI_WM_ANY_ID)
+    got = app_call(a, m);
+    if (got < 0 || (uint32_t)got == GUI_WM_ANY_ID)
+    {
+        if (slot + 1u == (uint32_t)a->nwin)
+            a->nwin--;
         return -1;
-    a->win = (uint32_t)id;
+    }
+    a->wins[slot].id = (uint32_t)got;
+    a->wins[slot].cw = cw;
+    a->wins[slot].ch = ch;
+    (void)app_select(a, (uint32_t)got);
     app_title(a, title);
     return 0;
+}
+
+/* One window centred in the desktop's work area. */
+static inline int app_create(app_t *a, uint32_t id, uint32_t cw, uint32_t ch, const char *title)
+{
+    uint32_t ow = cw + 2u * (uint32_t)CHROME_BORDER;
+    uint32_t oh = ch + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER;
+    uint32_t x = ow < (uint32_t)GUI_W ? ((uint32_t)GUI_W - ow) / 2u : 0u;
+    uint32_t y = oh < (uint32_t)CHROME_WORK_H ? ((uint32_t)CHROME_WORK_H - oh) / 2u : 0u;
+    return app_create_at(a, id, x, y, cw, ch, title);
+}
+
+/* One window, centred in the desktop's work area: connect and create. */
+static inline int app_open(app_t *a, uint32_t cw, uint32_t ch, const char *title)
+{
+    if (app_connect(a) != 0)
+        return -1;
+    return app_create(a, GUI_WM_ANY_ID, cw, ch, title);
 }
 
 /* ---- paint primitives -------------------------------------------------- */
@@ -443,11 +563,11 @@ static inline void app_type(const char *s)
 
 /* ---- input ------------------------------------------------------------- */
 
-/* Next event, or 0 when the window was closed. Blocks when the queue is
- * empty. A close event belongs to this window only: the server addresses
- * events to the owner, but the id check keeps two windows in one app from
- * confusing each other. */
-static inline int app_next(app_t *a, app_event_t *out)
+/* Next event, close included. Blocks when the queue is empty. A GUI_EV_CLOSE
+ * event is delivered to the caller (after the window is forgotten), so an
+ * app with two windows can keep running for the other one; a close that is
+ * not for a window this app owns is dropped. */
+static inline int app_next_any(app_t *a, app_event_t *out)
 {
     for (;;) /* bound: blocks until an event or close */
     {
@@ -456,6 +576,8 @@ static inline int app_next(app_t *a, app_event_t *out)
             *out = a->q[a->head];
             a->head = (uint8_t)((a->head + 1u) % APP_EVQ);
             a->qn--;
+            if ((uint32_t)out->w[0] == GUI_EV_CLOSE)
+                app_drop(a, (uint32_t)out->w[1]);
             return 1;
         }
         {
@@ -466,11 +588,10 @@ static inline int app_next(app_t *a, app_event_t *out)
                 return 0;
             if (sender != APP_GUI_TID || !app_is_event(in, rc))
                 continue; /* stray reply from a call that already returned */
-            if ((uint32_t)in[0] == GUI_EV_CLOSE && (uint32_t)in[1] == a->win)
-            {
-                a->closed = 1;
-                return 0;
-            }
+            if ((uint32_t)in[0] == GUI_EV_CLOSE && app_win_of(a, (uint32_t)in[1]) == 0)
+                continue; /* another app's window, or one already dropped */
+            if ((uint32_t)in[0] == GUI_EV_CLOSE)
+                app_drop(a, (uint32_t)in[1]);
             out->w[0] = in[0];
             out->w[1] = in[1];
             out->w[2] = in[2];
@@ -478,6 +599,17 @@ static inline int app_next(app_t *a, app_event_t *out)
             return 1;
         }
     }
+}
+
+/* One-window contract, kept for the apps that own a single window: an event,
+ * or 0 when the server closed the window and the app should exit. */
+static inline int app_next(app_t *a, app_event_t *out)
+{
+    if (!app_next_any(a, out))
+        return 0;
+    if ((uint32_t)out->w[0] == GUI_EV_CLOSE)
+        return 0;
+    return 1;
 }
 
 /* Non-blocking dequeue for apps that poll between paints. */

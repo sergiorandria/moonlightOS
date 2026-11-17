@@ -93,6 +93,7 @@
 #define GUI_EV_MOUSE_MOVE 0xE003u /* [tag, id, xy, buttons] bitmask */
 #define GUI_EV_KEY 0xE004u        /* [tag, id, code, value | mods << 16] */
 #define GUI_EV_CLOSE 0xE005u      /* [tag, id]: the server closed the window */
+#define GUI_EV_OPEN 0xE006u       /* [tag, role]: create/raise that window */
 
 /* 12-bit RGB -> 8-bit components (0..15 -> 0..255, exact). */
 #define GUI_RGB12(r, g, b) ((((uint32_t)(r) & 0xFu) << 8) | (((uint32_t)(g) & 0xFu) << 4) | ((uint32_t)(b) & 0xFu))
