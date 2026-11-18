@@ -339,7 +339,7 @@ static int br_tunnel_fetch(br_net_t *net, br_state *s)
     uint32_t rctr = 0x80000001u;
     unsigned long total = 0;
     unsigned long i;
-    int stage = 0, failed = 0, err_page = 0;
+    int stage = 0, failed = 0, err_page = 0, started = 0;
 
     s->status = 1;
     s->status_code = 0;
@@ -427,13 +427,19 @@ static int br_tunnel_fetch(br_net_t *net, br_state *s)
             rctr++;
             if (ctlen == 0)
                 break; /* EOF frame authenticated */
+            /* The first payload frame starts the new document. Until then
+             * the previous page stays on screen (the caller paints it before
+             * the fetch starts). Without this reset a fetch appended its
+             * text to the page already there, so a 24 KB results page landed
+             * below the start page and the reader never saw it. */
+            if (!started)
+            {
+                br_text_reset(s);
+                started = 1;
+            }
             if (br_pt[0] == 1u)
             {
-                if (!err_page)
-                {
-                    br_text_reset(s);
-                    err_page = 1;
-                }
+                err_page = 1;
                 for (i = 1; i < (unsigned long)ctlen; i++) /* bound: BR_CT_MAX */
                 {
                     if (br_pt[i] == '\n')

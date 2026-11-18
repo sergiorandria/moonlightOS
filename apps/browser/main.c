@@ -173,7 +173,9 @@ static void paint_all(void)
             n += ui_num_str((uint32_t)br.nlines, ind + n);
             ind[n] = '\0';
         }
-        app_text(&app, 360u, BR_STATUS_Y + 3u, ind, 34u, WIN98_TEXT_DIS);
+        /* nlines can reach BR_MAX_LINES (3 digits), so leave room for
+         * "999/999": 34 px showed only four glyphs ("1/150" read "1/15"). */
+        app_text(&app, 338u, BR_STATUS_Y + 3u, ind, 56u, WIN98_TEXT_DIS);
     }
     app_sync(&app);
 }

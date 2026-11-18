@@ -703,7 +703,13 @@ host-tested by `tests/test_browser.c`: URL normalisation (a bare host gains
 `http://`, the boot default is the proxy's own page), a streaming HTML
 stripper that drops tags and decodes the common entities as bytes arrive,
 word wrap, a 15-row viewport with scroll bounds, Back/Forward history, and
-the start and error pages. `gui/browser_tunnel.h` is the transport, one
+the start and error pages. The one address bar doubles as the search box: a
+word or phrase with no scheme and no dot before its first `/` is
+percent-encoded into a DuckDuckGo Lite URL (`moonlight os` becomes
+`https://lite.duckduckgo.com/lite/?q=moonlight+os`). Turning it into
+`http://moonlightos` instead would only be a DNS failure. There are no
+clickable links: the results page prints each hit's URL as text, and the
+reader types the one they want. `gui/browser_tunnel.h` is the transport, one
 copy shared by the app and the server-hosted fallback (the two differ only
 in what they do with a foreign message while a fetch waits: the app queues
 it as input, the server dispatches it as a client RPC). The app's main is
