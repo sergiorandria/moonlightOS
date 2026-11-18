@@ -13,7 +13,16 @@
  *   recv      S_TRYRECV [10, id, 0, 0] -> [S_DATA, len, slot, 0] with the
  *             payload granted into the kernel-chosen slot: MAP slot, copy,
  *             UNMAP, PT_FREE
- *   close     S_CLOSE [11, id, 0, 0]                    -> [S_OK]
+ *   release   S_ABORT [21, id, 0, 0]                    -> [S_OK]
+ *
+ * The release is abortive, not graceful. This client sends
+ * `Connection: close`, so the peer's FIN is the end of the response and the
+ * socket is in CLOSE_WAIT when the loop exits: an S_CLOSE there sends a FIN,
+ * parks the TCB in LAST_ACK and keeps local port 49153 bound until the
+ * peer's ACK retires it. The next `wget` binds the same port and hits the
+ * duplicate-port check, so one fetch used to wedge every later one. An
+ * abort releases the TCB and the port at once, and the RST costs nothing
+ * because no payload follows a `Connection: close` response.
  *
  * Slot discipline is part of the protocol: the kernel picks the destination
  * slot (GRANT_ANY) and reports it, so neither side reserves a slot number its
@@ -39,12 +48,12 @@
 #define SH_HTTP_S_OPEN 8
 #define SH_HTTP_S_SEND 9
 #define SH_HTTP_S_TRYRECV 10
-#define SH_HTTP_S_CLOSE 11
 #define SH_HTTP_S_OK 12
 #define SH_HTTP_S_DATA 13
 #define SH_HTTP_S_EMPTY 14
 #define SH_HTTP_S_ERR 15
 #define SH_HTTP_S_CONNECT 20
+#define SH_HTTP_S_ABORT 21
 
 /* Payload transfer slots/tags (mirrors v2_main.c's T_FWD + slot protocol). */
 #define SH_HTTP_T_FWD 6
@@ -58,8 +67,13 @@
 #define SH_HTTP_VPN_SLOTS 64
 #define SH_HTTP_MAX_REQ 256   /* a GET request is ~80B; the wire MSS is 536 */
 #define SH_HTTP_MAX_BODY 4096 /* printed response budget (streamed, not buffered) */
-#define SH_HTTP_POLLS 400     /* bound: receive attempts before giving up */
-#define SH_HTTP_EP 1          /* the shell's own endpoint (its tid) */
+/* A real site adds slirp's host-side connect and fetch to the round trip, so
+ * the first DATA can land well after 400 quick polls even though 10.0.2.2
+ * answers at once (that used to print "no response"). The loop still exits
+ * on the first FIN/EMPTY or at SH_HTTP_MAX_BODY, so a bigger bound only
+ * changes how long a silent peer takes to give up. */
+#define SH_HTTP_POLLS 4000
+#define SH_HTTP_EP 1 /* the shell's own endpoint (its tid) */
 
 #if defined(__riscv)
 static inline int sh_http_send(uint32_t ep, void *m) { return moonlight_send(ep, m); }
@@ -423,7 +437,7 @@ static SH_NOINLINE int cmd_wget(int argc, char **argv)
             sh_print_ulong(code);
         }
         sh_puts(")\n");
-        (void)sh_http_call(SH_HTTP_S_CLOSE, sid, 0, 0, &rtag, &w1);
+        (void)sh_http_call(SH_HTTP_S_ABORT, sid, 0, 0, &rtag, &w1);
         return 1;
     }
 
@@ -456,7 +470,7 @@ static SH_NOINLINE int cmd_wget(int argc, char **argv)
         sh_puts("wget: send phase refused (rc=");
         sh_print_ulong((unsigned long)(unsigned int)(rtag == (uint64_t)SH_HTTP_S_ERR ? w1 : sh_http_rc));
         sh_puts(")\n");
-        (void)sh_http_call(SH_HTTP_S_CLOSE, sid, 0, 0, &rtag, &w1);
+        (void)sh_http_call(SH_HTTP_S_ABORT, sid, 0, 0, &rtag, &w1);
         return 1;
     }
     if (sh_http_put(sh_http_req, reqlen, &rtag, &w1) != 0)
@@ -464,7 +478,7 @@ static SH_NOINLINE int cmd_wget(int argc, char **argv)
         sh_puts("wget: send failed (rc=");
         sh_print_ulong((unsigned long)(unsigned int)sh_http_rc);
         sh_puts(")\n");
-        (void)sh_http_call(SH_HTTP_S_CLOSE, sid, 0, 0, &rtag, &w1);
+        (void)sh_http_call(SH_HTTP_S_ABORT, sid, 0, 0, &rtag, &w1);
         return 1;
     }
 
@@ -495,7 +509,7 @@ static SH_NOINLINE int cmd_wget(int argc, char **argv)
         if (total >= (unsigned long)SH_HTTP_MAX_BODY)
             break;
     }
-    (void)sh_http_call(SH_HTTP_S_CLOSE, sid, 0, 0, &rtag, &w1);
+    (void)sh_http_call(SH_HTTP_S_ABORT, sid, 0, 0, &rtag, &w1);
     if (total == 0)
     {
         sh_puts("wget: no response\n");

@@ -259,10 +259,14 @@ releases the socket at once. A client whose protocol is already complete at
 the application layer does not need the FIN handshake, and skipping it also
 skips the 2MSL TIME_WAIT that would otherwise keep the local port and one of
 the four TCB entries busy — the browser after the tunnel's authenticated
-terminator is that client, and it takes a fresh ephemeral port per fetch. Next-hop resolution is real routing: an on-link peer
-uses its own ARP entry, anything else is addressed to the gateway MAC, and
-only a missing gateway entry is reported as "no route". QEMU runs the single
-cmdline with `-device virtio-net-device,netdev=n0 -netdev user,id=n0`
+terminator and `wget` after a `Connection: close` response are those clients,
+and the browser takes a fresh ephemeral port per fetch. Next-hop resolution
+is real routing: an on-link peer uses its own ARP entry, anything else is
+addressed to the gateway MAC, and a missing entry is re-resolved with one ARP
+request plus a bounded RX pump. That last part matters because the cache tick
+drops entries after 60 s: without the re-resolution the first connect or ping
+after an idle minute reported "no route" until the next boot. QEMU runs the
+single cmdline with `-device virtio-net-device,netdev=n0 -netdev user,id=n0`
 plus `-global virtio-mmio.force-legacy=off` (modern transports; the
 `-global` also flips blk to modern mode, which the block driver already
 probes via `vmm_probe`).

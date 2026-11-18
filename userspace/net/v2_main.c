@@ -311,6 +311,14 @@ _Static_assert(sizeof(struct net_dma_desc) == 16u, "net_dma_desc must mirror v2_
  * not a retry. Both probes return the moment a usable answer lands, so the
  * longer limit costs nothing on the common path. */
 #define NET_BOOT_PROBE_TICKS 60000000UL /* ~6s @10MHz */
+/* A client-driven active open crosses the same host path DNS does: slirp
+ * opens a real host socket, and on a distant route the first SYN can be lost
+ * and retransmitted a second later, so the handshake can outlive the in-guest
+ * 2 s round trip. Give S_CONNECT the boot probes' ceiling; a reachable peer
+ * returns the moment its SYN-ACK lands, so the longer limit costs nothing on
+ * the common path and turns a slow-but-working connect into a success instead
+ * of a retry. */
+#define NET_CONNECT_TICKS 60000000UL /* ~6s @10MHz */
 
 /* Used ring, written by the DEVICE at NET_USED_OFF inside our ring frame
  * (the kernel writes desc[16] @0 and avail @256; kernel/dma_window.h owns the
@@ -1170,6 +1178,66 @@ static void net_boot_dhcp(struct net_wire *w, uint8_t *tmp, unsigned long tcap, 
     }
 }
 
+/* Resolve the next hop for dst_ip, re-ARPing when the 60 s cache tick has
+ * expired the entry. The boot path resolves the gateway once, but a long
+ * session is not boot: after one idle minute net_arp_tick drops every entry
+ * and the first client open or ping then failed "no route" until reboot,
+ * because the lookup has no re-resolution path. This is that path. An
+ * off-link destination asks for the gateway, an on-link peer for itself, so
+ * an unroutable target costs one local ARP wait, not a wrong request. Only
+ * the NIC owner can see the reply, so the RX ring is pumped here with the
+ * same bounded loop the boot resolver uses. 0 when dmac is usable, -1 when
+ * the pump expires (the frame is never sent to a guessed MAC). */
+static int net_resolve_hop(struct net_wire *w, uint32_t dst_ip, uint8_t *dmac, uint8_t *tmp,
+                          unsigned long tcap, uint16_t *rx_seen)
+{
+    uint64_t t0;
+    uint32_t hop;
+    int p;
+    if (!w || !dmac || !tmp || tcap < (unsigned long)NET_PKT_MAX || !rx_seen)
+        return -1;
+    if (net_arp_lookup(dst_ip, dmac) == 0)
+        return 0;
+    hop = ((dst_ip ^ NET_IP_SELF) & NET_IP_SUBNET) != 0u ? NET_IP_GW : dst_ip;
+    if (net_arp_lookup(hop, dmac) == 0)
+        return 0;
+    if (net_arp_build_request(hop, tmp) != (int)NET_ARP_FRAME_LEN)
+        return -1;
+    if (net_tx_frame(w, tmp, (unsigned long)NET_ARP_FRAME_LEN) != 0)
+        return -1;
+    t0 = u_rdtime();
+    for (p = 0; p < NET_POLL_BOUND; p++)
+    { /* bound: NET_POLL_BOUND */
+        if (w->rxu->idx != *rx_seen)
+        {
+            unsigned long wlen = (unsigned long)w->rxu->ring[*rx_seen % w->rx_qnum].len;
+            uint32_t isr;
+            net_fence();
+            (*rx_seen)++;
+            isr = net_r(w->regs, NET_R_ISTATUS);
+            if (isr)
+                net_w(w->regs, NET_R_IACK, isr);
+            net_fence();
+            if (wlen >= (unsigned long)NET_VIRTIO_HDR + 14u &&
+                wlen <= (unsigned long)NET_VIRTIO_HDR + (unsigned long)NET_PKT_MAX)
+            {
+                unsigned long pktlen = wlen - (unsigned long)NET_VIRTIO_HDR;
+                unsigned long i;
+                for (i = 0; i < pktlen; i++) /* bound: 1514 */
+                    tmp[i] = w->rxf[NET_RX_PAY_OFF + i];
+                (void)net_stack_rx(tmp, pktlen); /* ARP branch learns the MAC */
+            }
+            (void)net_rx_post(w);
+            if (net_arp_lookup(hop, dmac) == 0)
+                return 0;
+        }
+        u_yield();
+        if (u_rdtime() - t0 > (uint64_t)NET_IRQ_TIMEOUT_TICKS)
+            break;
+    }
+    return -1;
+}
+
 /* One ICMP echo round-trip to dst_ip: build, transmit, then pump our own RX
  * ring until the matching reply lands or the ~2s deadline expires. Returns 0
  * with the round-trip in *ms_out, -1 when the next hop is not resolvable (no
@@ -1186,14 +1254,11 @@ static int net_ping_once(struct net_wire *w, uint8_t *tmp, unsigned long tcap, u
     int p;
     if (!w || !tmp || tcap < (unsigned long)NET_PKT_MAX || !rx_seen || !rx_ok_done)
         return -2; /* defensive: no caller state, no frame */
-    if (net_arp_lookup(dst_ip, dmac) != 0)
-    {
-        /* No direct entry: route via the gateway (off-link destination, or a
-         * host we have not ARP'd yet). Only a missing GATEWAY entry is a real
-         * "no route" - the request is otherwise addressed to the next hop. */
-        if (net_arp_lookup(NET_IP_GW, dmac) != 0)
-            return -1;
-    }
+    /* Next hop, re-resolving an entry the 60 s tick dropped (off-link peers
+     * go via the gateway). A genuinely unreachable next hop is the only
+     * "no route" here. */
+    if (net_resolve_hop(w, dst_ip, dmac, tmp, tcap, rx_seen) != 0)
+        return -1;
     if (net_icmp_build_request(dmac, dst_ip, 1u, seq, pay, sizeof(pay), tmp, &flen) != 0)
         return -2;
     if (net_tx_frame(w, tmp, flen) != 0)
@@ -1417,8 +1482,10 @@ static int net_tcp_connect_once(struct net_wire *w, int sid, uint8_t *tmp, unsig
     c = net_sock_tcp(sid);
     if (!c)
         return -2;
-    if (net_arp_lookup(dst_ip, dmac) != 0 && net_arp_lookup(NET_IP_GW, dmac) != 0)
-        return -1; /* no next hop: nothing is sent */
+    /* Next hop, re-resolving an entry the 60 s tick dropped. The SYN is not
+     * built until a MAC is known, so nothing is sent to a guessed address. */
+    if (net_resolve_hop(w, dst_ip, dmac, tmp, tcap, rx_seen) != 0)
+        return -1;
     if (net_sock_tcp_syn(sid, dmac, dst_ip, dport, (uint32_t)u_rdtime(), tmp, &flen) != 0)
         return -2;
     if (net_tx_frame(w, tmp, flen) != 0)
@@ -1469,7 +1536,7 @@ static int net_tcp_connect_once(struct net_wire *w, int sid, uint8_t *tmp, unsig
             (void)net_rx_post(w);
         }
         u_yield();
-        if (u_rdtime() - t0 > (uint64_t)NET_IRQ_TIMEOUT_TICKS)
+        if (u_rdtime() - t0 > (uint64_t)NET_CONNECT_TICKS)
             break;
     }
     return -3;
