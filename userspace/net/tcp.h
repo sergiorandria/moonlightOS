@@ -20,6 +20,12 @@
 #define TCP_OPT_MSS 2u
 #define TCP_MSS_DEFAULT 536u
 #define TCP_RX_SEG_MAX 1460u /* largest in-order RX payload spooled (1500B MTU) */
+/* Advertised receive window, in bytes. The data queue is NET_TCP_QDEPTH
+ * (16) MSS-sized slots, so 8 KiB fits without overstating it. EVERY ACK
+ * advertises this value: the queue holds 16 segments now, and an ACK left
+ * at the old 2048 capped a transfer after about 10 KB (a 24 KB page
+ * stalled there). */
+#define TCP_RX_WINDOW 0x2000u
 #define TCP_SYN_HDR_OPT 4u /* MSS kind+len+value */
 
 #define NET_TCP_CLOSED 0
@@ -189,8 +195,8 @@ static inline int net_tcp_syn(struct net_tcp_conn *c, const uint8_t *dmac, uint3
     out[45] = 0u;
     out[46] = (uint8_t)(6u << 4);
     out[47] = (uint8_t)TCP_SYN;
-    out[48] = 0x08u;
-    out[49] = 0x00u; /* window 2048 */
+    out[48] = (uint8_t)(TCP_RX_WINDOW >> 8);
+    out[49] = (uint8_t)(TCP_RX_WINDOW & 0xFFu);
     out[50] = 0u;
     out[51] = 0u;
     out[52] = 0u;

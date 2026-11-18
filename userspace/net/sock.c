@@ -417,8 +417,8 @@ static int tcp_data_build(struct net_tcp_conn *c, const uint8_t *buf, unsigned l
     out[45] = (uint8_t)c->rcv_nxt;
     out[46] = (uint8_t)(5u << 4);
     out[47] = (uint8_t)(TCP_PSH | TCP_ACK);
-    out[48] = 0x08u;
-    out[49] = 0x00u; /* window 2048, same as the SYN path */
+    out[48] = (uint8_t)(TCP_RX_WINDOW >> 8);
+    out[49] = (uint8_t)(TCP_RX_WINDOW & 0xFFu); /* same window as the SYN path */
     out[50] = 0u;
     out[51] = 0u;
     for (i = 0; i < (unsigned)len; i++) /* bound: 536 */
@@ -499,8 +499,8 @@ static int tcp_fin_build(struct net_tcp_conn *c, uint8_t *out, unsigned long *ou
     out[45] = (uint8_t)c->rcv_nxt;
     out[46] = (uint8_t)(5u << 4);
     out[47] = (uint8_t)(TCP_FIN | TCP_ACK);
-    out[48] = 0x08u;
-    out[49] = 0x00u; /* window 2048, same as the SYN/data paths */
+    out[48] = (uint8_t)(TCP_RX_WINDOW >> 8);
+    out[49] = (uint8_t)(TCP_RX_WINDOW & 0xFFu); /* same window as SYN/data */
     out[50] = 0u;
     out[51] = 0u;
     out[52] = 0u;
@@ -581,8 +581,8 @@ static int tcp_rst_build(struct net_tcp_conn *c, uint8_t *out, unsigned long *ou
     out[45] = (uint8_t)c->rcv_nxt;
     out[46] = (uint8_t)(5u << 4);
     out[47] = (uint8_t)(TCP_RST | TCP_ACK);
-    out[48] = 0x08u;
-    out[49] = 0x00u; /* window 2048, same as the SYN/data paths */
+    out[48] = (uint8_t)(TCP_RX_WINDOW >> 8);
+    out[49] = (uint8_t)(TCP_RX_WINDOW & 0xFFu); /* same window as SYN/data */
     out[50] = 0u;
     out[51] = 0u;
     out[52] = 0u;

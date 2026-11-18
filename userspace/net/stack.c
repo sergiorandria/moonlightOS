@@ -49,7 +49,9 @@ static unsigned s_qcount;
  * until the peer retransmits. snd_nxt advances on TX only (RFC 793: RX
  * advances rcv_nxt; the Task 2 send seam owns snd_nxt); pure ACKs (no
  * payload) are accepted with no queue change. */
-#define NET_TCP_QDEPTH 4u
+#define NET_TCP_QDEPTH 16u
+_Static_assert((unsigned long)NET_TCP_QDEPTH * TCP_MSS_DEFAULT >= TCP_RX_WINDOW,
+               "advertised window must fit the receive queue");
 
 struct tcp_slot
 {
@@ -67,11 +69,11 @@ static unsigned s_tqcount;
 /* Parked pure ACK for the last ESTABLISHED data decision (in-order ACK
  * or duplicate ACK; v2_main transmits then clears, exactly once). The
  * builder mirrors the tcp.h pure-ACK bytes (IP id 0x12/0x34, TTL 64,
- * window 2048). net_stack_rx has no frame out-param, so the frame parks
+ * window TCP_RX_WINDOW). net_stack_rx has no frame out-param, so the frame parks
  * here like the net_sock_tcp_tx seam. */
 /* Per-dport parked ACKs (back-to-back arrivals for different ports must
  * not clobber each other; Ref: RFC 793 duplicate-ACK duty). 4 slots
- * mirror NET_TCP_QDEPTH; same-dport parks overwrite. */
+ * are enough for the concurrent sockets; same-dport parks overwrite. */
 #define NET_TCP_ACK_SLOTS 4u
 struct tcp_ack_slot
 {
@@ -208,8 +210,8 @@ static void tcp_ack_build(const struct net_tcp_conn *c, const uint8_t *f, uint16
     fr[45] = (uint8_t)c->rcv_nxt;
     fr[46] = (uint8_t)(5u << 4);
     fr[47] = (uint8_t)TCP_ACK;
-    fr[48] = 0x08u;
-    fr[49] = 0x00u;
+    fr[48] = (uint8_t)(TCP_RX_WINDOW >> 8);
+    fr[49] = (uint8_t)(TCP_RX_WINDOW & 0xFFu);
     fr[50] = 0u;
     fr[51] = 0u;
     fr[52] = 0u;

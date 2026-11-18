@@ -1533,21 +1533,21 @@ int main(void)
         CHECK(n == (int)sizeof(hello));
         CHECK(trunc == 0);
         CHECK(memcmp(buf, hello, sizeof(hello)) == 0);
-        /* Queue-full drops newest: 4 chained 1B segments queue in order,
-         * the 5th drops, rcv_nxt covers only the 4 kept. */
+        /* Queue-full drops newest: NET_TCP_QDEPTH chained 1B segments queue
+         * in order, the next drops, rcv_nxt covers only the kept ones. */
         {
             uint32_t base = t->rcv_nxt;
             uint8_t one[1];
             unsigned k;
-            for (k = 0; k < 5; k++) /* bound: 5 */
+            for (k = 0; k < NET_TCP_QDEPTH + 1u; k++) /* bound: NET_TCP_QDEPTH + 1 */
             {
                 one[0] = (uint8_t)('0' + k);
                 flen = t3_mk_tcp(fr, gwmac, rip, 80u, 8080u, base + k, snd0, (uint8_t)(TCP_PSH | TCP_ACK), one,
                                  sizeof(one));
                 CHECK(net_stack_rx(fr, flen) == NET_CLASS_TCP);
             }
-            CHECK(t->rcv_nxt == base + 4u);
-            for (k = 0; k < 4; k++) /* bound: 4 */
+            CHECK(t->rcv_nxt == base + NET_TCP_QDEPTH);
+            for (k = 0; k < NET_TCP_QDEPTH; k++) /* bound: NET_TCP_QDEPTH */
             {
                 trunc = -1;
                 n = net_tcp_recv_from(8080, buf, sizeof(buf), &sip, &sport, &trunc);
