@@ -101,6 +101,12 @@ static void br_status_text(char *buf, uint32_t cap)
             n += br_str_put(buf + n, cap - n, " (stage ");
             n += ui_num_str((uint32_t)br.status_code, buf + n);
             buf[n] = '\0';
+            if (br.err_rc != 0u)
+            {
+                n += br_str_put(buf + n, cap - n, ": ");
+                n += br_str_put(buf + n, cap - n, br_err_reason(br.err_rc));
+                buf[n] = '\0';
+            }
             n += br_str_put(buf + n, cap - n, ")");
         }
         else if (br.status_code == 0u)

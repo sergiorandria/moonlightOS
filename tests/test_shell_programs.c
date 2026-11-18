@@ -32,7 +32,7 @@ const initrd_file_entry_t initrd_files[20] = {
     {112712, 26552}, /* 16 solitaire (Solitaire app) */
     {139264, 18120}, /* 17 paint (Paint app) */
     {157384, 26592}, /* 18 files (Files app: File System + Trash) */
-    {183976, 31464}, /* 19 browser (Browser app) */
+    {183976, 35560}, /* 19 browser (Browser app) */
 };
 
 #define CHECK(c)                                                                                                       \
@@ -88,7 +88,7 @@ int main(void)
     CHECK(shell_get_program_size("solitaire") == 26552);
     CHECK(shell_get_program_size("paint") == 18120);
     CHECK(shell_get_program_size("files") == 26592);
-    CHECK(shell_get_program_size("browser") == 31464);
+    CHECK(shell_get_program_size("browser") == 35560);
     CHECK(shell_get_program_size("cat") == 0); /* unpacked */
     CHECK(shell_get_program_size("") == 0);
 

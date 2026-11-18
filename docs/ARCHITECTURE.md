@@ -708,7 +708,10 @@ copy shared by the app and the server-hosted fallback (the two differ only
 in what they do with a foreign message while a fetch waits: the app queues
 it as input, the server dispatches it as a client RPC). The app's main is
 the window: toolbar (Back, Home, Reload, Go), address bar, text rows and
-the status line (`Tunnel ok: N bytes`, or the stage that failed).
+the status line (`Tunnel ok: N bytes`, or the stage that failed). A failed
+connect also carries the net service's reason, so the strip reads
+`Tunnel error (stage 2: refused)` and the page says what to start, instead
+of leaving the reader with a bare stage number.
 
 A fetch is one TCP connection to the host proxy at `10.0.2.2:8088` (the QEMU
 slirp gateway) from the next ephemeral local port (49154..49185; the shell's

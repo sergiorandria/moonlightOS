@@ -64,8 +64,26 @@ typedef struct
 
     /* Status line: 0 idle, 1 fetching, 2 ok, 3 error. */
     uint8_t status;
-    uint16_t status_code; /* bytes fetched, or the transport error code */
+    uint16_t status_code; /* bytes fetched, or the transport stage that failed */
+    /* On status 3 from a connect failure, the net service's reason in word 1:
+     * 1 no route, 2 SYN send failed, 3 timeout, 4 refused. 0 when the failure
+     * was not a connect (the stage alone says where it broke). */
+    uint16_t err_rc;
 } br_state;
+
+/* Short label for err_rc, for the status strip. */
+static const char *br_err_reason(uint16_t rc)
+{
+    if (rc == 4u)
+        return "refused";
+    if (rc == 3u)
+        return "timeout";
+    if (rc == 1u)
+        return "no route";
+    if (rc == 2u)
+        return "send failed";
+    return "";
+}
 
 static inline int br_url_ok_char(char c)
 {
@@ -621,6 +639,7 @@ static void br_init(br_state *s)
         s->hist[i][0] = '\0';
     s->status = 0;
     s->status_code = 0;
+    s->err_rc = 0;
     br_url_set(s, "");
     br_start_page(s);
 }

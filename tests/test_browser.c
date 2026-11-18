@@ -228,6 +228,22 @@ static void test_bounds(void)
     CHECK(s.nlines > 0);
 }
 
+/* The status strip names a connect failure instead of only its stage: the
+ * net service already answered with the reason (word 1 of the S_ERR reply),
+ * and an unlabeled "stage 2" sent the reader looking in the wrong place. */
+static void test_status_reasons(void)
+{
+    br_state s;
+    br_init(&s);
+    CHECK(s.err_rc == 0);
+    CHECK(strcmp(br_err_reason(0), "") == 0);
+    CHECK(strcmp(br_err_reason(1), "no route") == 0);
+    CHECK(strcmp(br_err_reason(2), "send failed") == 0);
+    CHECK(strcmp(br_err_reason(3), "timeout") == 0);
+    CHECK(strcmp(br_err_reason(4), "refused") == 0);
+    CHECK(strcmp(br_err_reason(9), "") == 0);
+}
+
 int main(void)
 {
     test_urls();
@@ -236,6 +252,7 @@ int main(void)
     test_wrap();
     test_scroll_back();
     test_bounds();
+    test_status_reasons();
     if (failures)
     {
         printf("%d browser test(s) failed\n", failures);

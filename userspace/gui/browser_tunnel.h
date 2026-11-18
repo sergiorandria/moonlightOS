@@ -299,8 +299,37 @@ static void br_put_be32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)v;
 }
 
+/* What the failure page says. One sentence per reason: br_wrap breaks it at
+ * spaces, and the status strip carries the short label (br_err_reason). */
+static const char *br_fail_body(int stage, uint16_t rc)
+{
+    if (stage == 2)
+    {
+        if (rc == 4u)
+            return "Connection refused: nothing is listening on the host at "
+                   "127.0.0.1:8088. Start the proxy with python3 "
+                   "tools/moon_proxy.py, then press Enter to retry.";
+        if (rc == 3u)
+            return "Connect timeout: 10.0.2.2:8088 did not answer within 6 s. "
+                   "Check that the boot log printed NET: dhcp and NET: link up, "
+                   "then press Enter to retry.";
+        if (rc == 1u)
+            return "No route: the guest could not resolve the next hop to "
+                   "10.0.2.2. Check the boot log for NET: up and NET: link up, "
+                   "then press Enter to retry.";
+        if (rc == 2u)
+            return "The network device refused the SYN. Check the boot log for "
+                   "NET: tx ok, then press Enter to retry.";
+    }
+    return "The browser could not reach the host proxy. Start "
+           "tools/moon_proxy.py on the host, then press Home or "
+           "Enter to retry. The guest has no TLS stack: the proxy "
+           "fetches the page and encrypts the answer.";
+}
+
 /* Exchange the current s->url for a page. 0 on success, negative stage on a
- * transport failure; the stage is kept in s->status_code for the UI. */
+ * transport failure; the stage is kept in s->status_code for the UI and a
+ * failed connect also keeps the net service's reason in s->err_rc. */
 static int br_tunnel_fetch(br_net_t *net, br_state *s)
 {
     uint8_t nonce[12];
@@ -314,6 +343,7 @@ static int br_tunnel_fetch(br_net_t *net, br_state *s)
 
     s->status = 1;
     s->status_code = 0;
+    s->err_rc = 0;
     br_rx_off = 0;
     br_rx_len = 0;
 
@@ -327,9 +357,13 @@ static int br_tunnel_fetch(br_net_t *net, br_state *s)
         }
     }
     br_sock = (uint32_t)w1;
+    w1 = 0; /* no reply must not leave the socket id looking like a reason */
     if (br_net_call(net, BR_S_CONNECT, br_sock, BR_PROXY_IP, BR_PROXY_PORT, &rtag, &w1, NULL) != 0 ||
         rtag != (uint64_t)BR_S_OK)
     {
+        /* Word 1 is the negated net rc: 1 no route, 2 SYN send, 3 timeout,
+         * 4 peer refused. Name it instead of reporting only the stage. */
+        s->err_rc = (uint16_t)w1;
         stage = 2;
         goto close;
     }
@@ -442,12 +476,10 @@ close:
 fail:
     s->status = 3;
     s->status_code = (uint16_t)(err_page ? 0 : stage);
-    if (!err_page)
-        br_message(s, "Tunnel error",
-                   "The browser could not reach the host proxy. Start "
-                   "tools/moon_proxy.py on the host, then press Home or "
-                   "Enter to retry. The guest has no TLS stack: the proxy "
-                   "fetches the page and encrypts the answer.");
+    if (err_page)
+        s->err_rc = 0; /* a proxy error page is a good tunnel, not a connect rc */
+    else
+        br_message(s, "Tunnel error", br_fail_body(stage, s->err_rc));
     s->status = 3;
     s->status_code = (uint16_t)stage;
     return -1;
