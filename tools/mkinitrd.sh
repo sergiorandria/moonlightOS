@@ -68,6 +68,9 @@ ELFS=(
     "paint.elf"           # 17 Paint app
     "files.elf"           # 18 Files app: File System + Trash in one
                           #    compartment, one window each
+    "browser.elf"         # 19 Browser app: owns its window and the tunnel
+                          #    round trip, so a host fetch blocks a
+                          #    compartment instead of the display server
 )
 REQUIRED="mem_server.elf"
 

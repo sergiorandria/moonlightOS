@@ -55,9 +55,8 @@
 #include "mines.h"
 #include "moon_wall.h"
 #include "browser.h"
-#include "../crypt/aead.h"
+#include "browser_tunnel.h"
 #include "../lib/moonlight.h"
-#include "../../kernel/qube.h"
 #include "paint.h"
 #include "solitaire.h"
 #include "icons.h"
@@ -650,6 +649,7 @@ typedef struct
 #define APP_SOL 4
 #define APP_PAINT 5
 #define APP_FILES 6
+#define APP_BROWSER 7
 static app_slot_t app_slots[] = {
     {12, 0, 0, APP_WIN_NONE}, /* Calculator (initrd 12) */
     {13, 0, 0, APP_WIN_NONE}, /* Minesweeper (initrd 13) */
@@ -658,6 +658,7 @@ static app_slot_t app_slots[] = {
     {16, 0, 0, APP_WIN_NONE}, /* Solitaire (initrd 16) */
     {17, 0, 0, APP_WIN_NONE}, /* Paint (initrd 17) */
     {18, 0, 0, APP_WIN_NONE}, /* Files: File System + Trash (initrd 18) */
+    {19, 0, 0, APP_WIN_NONE}, /* Browser (initrd 19) */
 };
 #define APP_N ((int)(sizeof(app_slots) / sizeof(app_slots[0])))
 
@@ -1080,441 +1081,33 @@ static void gui_rpc_dispatch(const uint64_t *m, unsigned long sender)
      * PUTS runs and FILL rectangles. */
 }
 
-/* ---- Browser: state and encrypted tunnel ------------------------------- *
- * The browser is a server-hosted window (slot 8). Its model (browser.h) is
- * transport-free; this section is the transport: one TCP connection to the
- * host proxy, a salt read, AEAD-framed requests and responses, and the HTML
- * stripper fed straight from each decrypted frame. No response-sized
- * buffer is needed: br_feed() consumes one plaintext byte at a time.
- *
- * The proxy is a transport proxy, not a TLS endpoint the guest can verify.
- * The PSK below is compiled into both ends for a loopback demo; it gives
- * confidentiality against a passive guest-side observer of the slirp link,
- * not forward secrecy or host authentication. docs/ARCHITECTURE.md says so.
+/* ---- Browser: server-hosted fallback ----------------------------------- *
+ * The Browser is a standalone app (apps/browser) and this is the panel the
+ * server opens when the image has no browser.elf, the same fallback rule as
+ * every other app. Its model (browser.h) is transport-free and the
+ * transport (browser_tunnel.h) is shared with the app, so the fallback is
+ * only the window: the same layout, the same key handling, the same
+ * tunnel. It blocks the desktop while it fetches; the app does not, which
+ * is one more reason the app is the real path.
  */
-#define BR_NET_TID 6
-#define BR_PROXY_IP 0x0A000202u /* 10.0.2.2: QEMU slirp's host gateway */
-#define BR_PROXY_PORT 8088
-#define BR_LOCAL_PORT 49154 /* first ephemeral port; shell wget owns 49153 */
-#define BR_PORT_SPAN 32u    /* ports 49154..49185: one per fetch */
-#define BR_S_OPEN 8
-#define BR_S_SEND 9
-#define BR_S_TRYRECV 10
-#define BR_S_CLOSE 11
-#define BR_S_RECV 16
-#define BR_S_TIMEOUT 17
-#define BR_S_CONNECT 20
-/* Abortive close (net S_ABORT): the tunnel's empty terminator IS the end of
- * the stream at the application layer, so the FIN handshake buys nothing and
- * its 2MSL TIME_WAIT would keep the local port and one of the net service's
- * four TCB slots busy until the next fetch could no longer open a socket. */
-#define BR_S_ABORT 21
-#define BR_T_FWD 6
-#define BR_S_OK 12
-#define BR_S_DATA 13
-#define BR_S_EMPTY 14
-#define BR_CT_MAX 1200 /* proxy chunks at 1000 plaintext bytes */
-#define BR_RECV_TICKS 40000000UL /* ~4s @10MHz: covers host fetch + delayed ACK */
-#define BR_RECV_TRIES 6          /* consecutive 4s waits before giving up */
-#define BR_TUNNEL_USER_VA 0x80800000UL /* v2_user.ld BASE */
-#define BR_TUNNEL_VPN_SLOTS 64         /* kernel/caps.h V2_VPN_SLOTS */
-
-static const uint8_t br_psk[32] = {
-    0x4D, 0x6F, 0x6F, 0x6E, 0x6C, 0x69, 0x67, 0x68, 0x74, 0x4F, 0x53, 0x20,
-    0x74, 0x75, 0x6E, 0x6E, 0x65, 0x6C, 0x20, 0x64, 0x65, 0x6D, 0x6F, 0x20,
-    0x6B, 0x65, 0x79, 0x20, 0x30, 0x30, 0x30, 0x31};
-static const uint8_t br_ad_req[9] = {'M', 'L', 'O', 'S', '-', 'R', 'E', 'Q', '1'};
-static const uint8_t br_ad_res[9] = {'M', 'L', 'O', 'S', '-', 'R', 'E', 'S', '1'};
-
-static br_state br;
-static uint32_t br_sock;
-/* Next local port for a fetch. The abortive close frees the TCB at once, so
- * this is not about the table: the guest's RX demux keys a segment by the
- * local port alone, and a port that has just carried a tunnel must not also
- * carry the next one while a duplicate of the old stream could still arrive.
- * 32 ports is far more than the four-entry TCP table can hold anyway. */
-static uint16_t br_port_seq;
-static uint8_t br_salt[8];
-static uint8_t br_ct[BR_CT_MAX];
-static uint8_t br_pt[BR_CT_MAX];
-static uint8_t br_frame[BR_CT_MAX + 16];
-static uint8_t br_rx[4096];
-static uint16_t br_rx_len, br_rx_off;
-
-/* First free VPN above the linked image, and its VA. The GUI ELF is much
- * larger than the shell but still lives inside the kernel's 64-page user
- * window; the wall asset and browser buffers are static data inside it. */
-static unsigned long br_tunnel_scratch(volatile uint8_t **va)
+/* The transport (socket RPC, AEAD framing, abortive close) lives in
+ * browser_tunnel.h so the standalone Browser app and this fallback run the
+ * same code. The server's only difference is what happens to a foreign
+ * message while the fetch blocks: another client's display RPC is
+ * dispatched here instead of being dropped, so a long fetch cannot wedge
+ * the desktop. */
+static int br_server_foreign(void *ctx, const uint64_t *in, long n,
+                             unsigned long sender)
 {
-    extern uint8_t _v2_end[];
-    unsigned long end = (unsigned long)_v2_end;
-    unsigned long vpn = (end - BR_TUNNEL_USER_VA + 4095UL) / 4096UL;
-    if (end <= BR_TUNNEL_USER_VA || vpn >= (unsigned long)BR_TUNNEL_VPN_SLOTS)
-        return 0;
-    *va = (volatile uint8_t *)(BR_TUNNEL_USER_VA + vpn * 4096UL);
-    return vpn;
-}
-
-/* One request/reply round trip to the net service. Foreign messages on the
- * GUI endpoint are display RPCs from other clients; they are dispatched
- * here instead of being dropped, so a long fetch cannot wedge the desktop. */
-static int br_net_call(uint64_t tag, uint64_t a, uint64_t b, uint64_t c,
-                       uint64_t *rtag, uint64_t *w1, uint64_t *w2)
-{
-    uint64_t out[4];
-    uint64_t in[4];
-    unsigned long sender;
-    unsigned long spins;
-    long rc;
-
-    out[0] = tag;
-    out[1] = a;
-    out[2] = b;
-    out[3] = c;
-    if (u_send((unsigned long)BR_NET_TID, out, 4u) < 0)
-        return -1;
-    for (spins = 0; spins < 4096UL; spins++) /* bound: 4096 */
-    {
-        rc = u_recv((unsigned long)GUI_TID, in, 4u, &sender, NULL, NULL);
-        if (rc < 0)
-            return -1;
-        if (sender != (unsigned long)BR_NET_TID)
-        {
-            gui_rpc_dispatch(in, sender);
-            continue;
-        }
-        if (rc < 1)
-            return -1;
-        if (rtag)
-            *rtag = in[0];
-        if (w1)
-            *w1 = rc > 1 ? in[1] : 0;
-        if (w2)
-            *w2 = rc > 2 ? in[2] : 0;
-        return 0;
-    }
-    return -1;
-}
-
-/* One blocking receive. 1 = bytes copied, 0 = timed out, -1 = transport
- * error. S_RECV parks a net-side waiter (no poll loop), so a slow host
- * fetch or the peer's delayed ACK never loses a race against a busy loop;
- * S_TIMEOUT answers once the wait budget expires. */
-static int br_net_recv_seg(uint8_t *dst, unsigned long cap, unsigned long *got)
-{
-    volatile uint8_t *va = 0;
-    unsigned long vpn;
-    uint64_t tag = 0, len = 0, slot = 0;
-    unsigned long i;
-
-    if (br_net_call(BR_S_RECV, br_sock, (uint64_t)BR_RECV_TICKS, 0, &tag, &len, &slot) != 0)
-        return -1;
-    if (tag == (uint64_t)BR_S_TIMEOUT || tag == (uint64_t)BR_S_EMPTY)
-        return 0;
-    if (tag != (uint64_t)BR_S_DATA || len == 0)
-        return -1;
-    if (len > cap || slot >= 64u)
-        return -1;
-    vpn = br_tunnel_scratch(&va);
-    if (vpn == 0 || !va)
-        return -1;
-    if (moonlight_invoke(MOONLIGHT_INV_MAP, (long)slot, (long)vpn, 0) != 0)
-        return -1;
-    for (i = 0; i < len; i++) /* bound: cap */
-        dst[i] = va[i];
-    (void)moonlight_invoke(MOONLIGHT_INV_UNMAP, (long)vpn, 0, 0);
-    (void)moonlight_invoke(MOONLIGHT_INV_PT_FREE, (long)slot, 0, 0);
-    *got = len;
+    (void)ctx;
+    (void)n;
+    gui_rpc_dispatch(in, sender);
     return 1;
 }
 
-static int br_rx_fill(void)
-{
-    unsigned long got = 0;
-    int rc;
+static br_net_t br_net = {BR_NET_TID, GUI_TID, br_server_foreign, 0};
 
-    if (br_rx_off > 0)
-    {
-        unsigned long i, n = (unsigned long)(br_rx_len - br_rx_off);
-        for (i = 0; i < n; i++) /* bound: sizeof(br_rx) */
-            br_rx[i] = br_rx[br_rx_off + i];
-        br_rx_len = (uint16_t)n;
-        br_rx_off = 0;
-    }
-    if (br_rx_len >= sizeof(br_rx))
-        return -1;
-    rc = br_net_recv_seg(br_rx + br_rx_len, sizeof(br_rx) - br_rx_len, &got);
-    if (rc == 1)
-    {
-        if (got > 0xFFFFu - br_rx_len)
-            return -1;
-        br_rx_len = (uint16_t)(br_rx_len + got);
-    }
-    return rc;
-}
-
-static int br_read_exact(uint8_t *dst, unsigned long n)
-{
-    unsigned long i = 0;
-    int timeouts = 0;
-    while (i < n) /* bound: caller's frame length */
-    {
-        if (br_rx_off == br_rx_len)
-        {
-            int rc;
-            br_rx_off = 0;
-            br_rx_len = 0;
-            do
-            {
-                rc = br_rx_fill();
-                if (rc == 0 && ++timeouts > BR_RECV_TRIES)
-                    return -1; /* host silent for the whole wait budget */
-            } while (rc == 0);
-            if (rc < 0)
-                return -1;
-            timeouts = 0;
-        }
-        dst[i++] = br_rx[br_rx_off++];
-    }
-    return 0;
-}
-
-/* S_SEND routing phase + a granted T_FWD payload, the same two-step the
- * shell's wget uses. */
-static int br_net_put(const uint8_t *pay, unsigned long len)
-{
-    volatile uint8_t *va = 0;
-    unsigned long vpn;
-    long slot, dst_slot;
-    unsigned long i;
-    uint64_t tag = 0, w1 = 0;
-
-    if (!pay || len < 1u || len > (unsigned long)BR_CT_MAX + 20u)
-        return -1;
-    if (br_net_call(BR_S_SEND, br_sock, BR_PROXY_IP, BR_PROXY_PORT, &tag, &w1, NULL) != 0 ||
-        tag != (uint64_t)BR_S_OK)
-        return -1;
-    vpn = br_tunnel_scratch(&va);
-    if (vpn == 0 || !va)
-        return -1;
-    slot = moonlight_invoke(MOONLIGHT_INV_PT_ALLOC, 0, 0, 0);
-    if (slot < 0)
-        return -1;
-    if (moonlight_invoke(MOONLIGHT_INV_MAP, slot, (long)vpn, 0) != 0)
-    {
-        (void)moonlight_invoke(MOONLIGHT_INV_PT_FREE, slot, 0, 0);
-        return -1;
-    }
-    for (i = 0; i < len; i++) /* bound: BR_CT_MAX + 20 */
-        va[i] = pay[i];
-    (void)moonlight_invoke(MOONLIGHT_INV_UNMAP, (long)vpn, 0, 0);
-    dst_slot = moonlight_invoke(MOONLIGHT_INV_GRANT, slot, (long)BR_NET_TID,
-                                (long)MOONLIGHT_GRANT_ANY);
-    if (dst_slot < 0)
-    {
-        (void)moonlight_invoke(MOONLIGHT_INV_PT_FREE, slot, 0, 0);
-        return -1;
-    }
-    tag = 0;
-    if (br_net_call(BR_T_FWD, (uint64_t)dst_slot, (uint64_t)len,
-                    qube_fnv1a(pay, len), &tag, &w1, NULL) != 0 ||
-        tag != (uint64_t)BR_S_OK)
-    {
-        (void)moonlight_invoke(MOONLIGHT_INV_PT_FREE, slot, 0, 0);
-        return -1;
-    }
-    (void)moonlight_invoke(MOONLIGHT_INV_PT_FREE, slot, 0, 0);
-    return 0;
-}
-
-static void br_nonce(uint8_t nonce[12], uint32_t ctr)
-{
-    uint8_t i;
-    for (i = 0; i < 8u; i++) /* bound: 8 */
-        nonce[i] = br_salt[i];
-    nonce[8] = (uint8_t)(ctr >> 24);
-    nonce[9] = (uint8_t)(ctr >> 16);
-    nonce[10] = (uint8_t)(ctr >> 8);
-    nonce[11] = (uint8_t)ctr;
-}
-
-static uint32_t br_be32(const uint8_t *p)
-{
-    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
-           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
-}
-
-static void br_put_be32(uint8_t *p, uint32_t v)
-{
-    p[0] = (uint8_t)(v >> 24);
-    p[1] = (uint8_t)(v >> 16);
-    p[2] = (uint8_t)(v >> 8);
-    p[3] = (uint8_t)v;
-}
-
-/* Exchange the current br.url for a page. 0 on success, negative stage on a
- * transport failure; the stage is kept in br.status_code for the UI. */
-static int br_tunnel_fetch(void)
-{
-    uint8_t nonce[12];
-    uint8_t tag[16];
-    uint8_t hdr[4];
-    uint64_t rtag = 0, w1 = 0, w2 = 0;
-    uint32_t rctr = 0x80000001u;
-    unsigned long total = 0;
-    unsigned long i;
-    int stage = 0, failed = 0, err_page = 0;
-
-    br.status = 1;
-    br.status_code = 0;
-    br_rx_off = 0;
-    br_rx_len = 0;
-
-    {
-        uint16_t lport = (uint16_t)((uint32_t)BR_LOCAL_PORT + (uint32_t)(br_port_seq % BR_PORT_SPAN));
-        br_port_seq++;
-        if (br_net_call(BR_S_OPEN, 2u, lport, 0, &rtag, &w1, &w2) != 0 ||
-            rtag != (uint64_t)BR_S_OK)
-        {
-            stage = 1;
-            goto fail;
-        }
-    }
-    br_sock = (uint32_t)w1;
-    if (br_net_call(BR_S_CONNECT, br_sock, BR_PROXY_IP, BR_PROXY_PORT,
-                    &rtag, &w1, NULL) != 0 ||
-        rtag != (uint64_t)BR_S_OK)
-    {
-        stage = 2;
-        goto close;
-    }
-    if (br_read_exact(br_salt, sizeof(br_salt)) != 0)
-    {
-        stage = 3;
-        goto close;
-    }
-
-    /* Request frame: nonce = salt || 1, AD = MLOS-REQ1. */
-    for (i = 0; i < (unsigned long)br.url_len; i++) /* bound: BR_MAX_URL */
-        br_pt[i] = (uint8_t)br.url[i];
-    br_nonce(nonce, 1u);
-    if (aead_seal(br_psk, nonce, br_ad_req, sizeof(br_ad_req),
-                  br_pt, (unsigned long)br.url_len, br_ct, tag) != 0)
-    {
-        stage = 4;
-        goto close;
-    }
-    br_put_be32(br_frame, (uint32_t)br.url_len);
-    for (i = 0; i < (unsigned long)br.url_len; i++) /* bound: BR_MAX_URL */
-        br_frame[4u + i] = br_ct[i];
-    for (i = 0; i < sizeof(tag); i++) /* bound: 16 */
-        br_frame[4u + (unsigned long)br.url_len + i] = tag[i];
-    if (br_net_put(br_frame, 4u + (unsigned long)br.url_len + sizeof(tag)) != 0)
-    {
-        stage = 5;
-        goto close;
-    }
-
-    /* Response frames until the proxy's empty terminator. */
-    for (;;)
-    {
-        if (br_read_exact(hdr, 4u) != 0)
-        {
-            stage = 6;
-            failed = 1;
-            break;
-        }
-        {
-            uint32_t ctlen = br_be32(hdr);
-            if (ctlen > (uint32_t)BR_CT_MAX)
-            {
-                stage = 7;
-                failed = 1;
-                break;
-            }
-            if (br_read_exact(br_frame, (unsigned long)ctlen + 16u) != 0)
-            {
-                stage = 8;
-                failed = 1;
-                break;
-            }
-            br_nonce(nonce, rctr);
-            if (aead_open(br_psk, nonce, br_ad_res, sizeof(br_ad_res),
-                          br_frame, (unsigned long)ctlen, br_frame + ctlen,
-                          br_pt) != 0)
-            {
-                stage = 9;
-                failed = 1;
-                break;
-            }
-            rctr++;
-            if (ctlen == 0)
-                break; /* EOF frame authenticated */
-            if (br_pt[0] == 1u)
-            {
-                if (!err_page)
-                {
-                    br_text_reset(&br);
-                    err_page = 1;
-                }
-                for (i = 1; i < (unsigned long)ctlen; i++) /* bound: BR_CT_MAX */
-                {
-                    if (br_pt[i] == '\n')
-                        br_newline(&br);
-                    else
-                        br_out(&br, (char)br_pt[i]);
-                }
-            }
-            else
-            {
-                for (i = 1; i < (unsigned long)ctlen; i++) /* bound: BR_CT_MAX */
-                    br_feed(&br, br_pt[i]);
-                total += (unsigned long)ctlen - 1u;
-            }
-        }
-        if (br.text_len >= (uint16_t)BR_MAX_TEXT)
-        {
-            br.truncated = 1;
-            break;
-        }
-    }
-
-close:
-    /* Abortive close, not S_CLOSE: the tunnel is self-delimiting, so waiting
-     * for the peer's FIN and then lingering in TIME_WAIT would only keep the
-     * port and a TCB slot out of the next fetch's reach. */
-    (void)br_net_call(BR_S_ABORT, br_sock, 0, 0, &rtag, &w1, NULL);
-    if (failed || stage != 0)
-    {
-        failed = 1;
-        goto fail;
-    }
-    br_finish(&br);
-    if (err_page)
-    {
-        br.status = 3;
-        br.status_code = 0;
-    }
-    else
-    {
-        br.status = 2;
-        br.status_code = (uint16_t)(total > 0xFFFFu ? 0xFFFFu : total);
-    }
-    return 0;
-
-fail:
-    br.status = 3;
-    br.status_code = (uint16_t)(err_page ? 0 : stage);
-    if (!err_page)
-        br_message(&br, "Tunnel error",
-                   "The browser could not reach the host proxy. Start "
-                   "tools/moon_proxy.py on the host, then press Home or "
-                   "Enter to retry. The guest has no TLS stack: the proxy "
-                   "fetches the page and encrypts the answer.");
-    br.status = 3;
-    br.status_code = (uint16_t)stage;
-    return -1;
-}
+static br_state br;
 
 /* ---- chrome text + desktop (S4e) --------------------------------------- */
 
@@ -3693,7 +3286,7 @@ static void browser_fetch(void)
     browser_fill();
     frame_dirty = 1;
     gui_present();
-    (void)br_tunnel_fetch();
+    (void)br_tunnel_fetch(&br_net, &br);
     browser_loaded();
     browser_fill();
     frame_dirty = 1;
@@ -4011,7 +3604,15 @@ static void desktop_open_charmap(void)
 static void desktop_open_browser(void)
 {
     wm_info_t wi;
-    int fresh = wm_get(BROWSER_WIN_ID, &wi) != 0;
+    int fresh;
+    /* Standalone app (apps/browser). It creates its own window, fetches the
+     * home page on the first frame and does the tunnel round trip in its own
+     * compartment, so a slow host fetch no longer freezes the desktop. The
+     * hosted panel below remains the fallback for an image without
+     * build/browser.elf, same rule as every other app. */
+    if (app_launch(&app_slots[APP_BROWSER]) == 0)
+        return;
+    fresh = wm_get(BROWSER_WIN_ID, &wi) != 0;
     if (fresh)
     {
         br_init(&br);

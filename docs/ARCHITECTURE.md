@@ -644,11 +644,12 @@ Adding an app is four edits: a rule in `userspace/Makefile`, an entry in
 `shell_programs.h` row pinned by `tests/test_shell_programs.c`, and an
 `app_slots[]` row. Calculator (initrd 12), Minesweeper (initrd 13), the Text
 Editor (initrd 14), Character Map (initrd 15), Solitaire (initrd 16), Paint
-(initrd 17) and Files (initrd 18) are migrated; a build without
-`build/calc.elf`, `build/mines.elf`, `build/editor.elf`,
-`build/charmap.elf`, `build/solitaire.elf`, `build/paint.elf` or
-`build/files.elf` still gets the old server-hosted panel, so those fallbacks
-are what remains to remove once every image ships the ELFs. The Editor app
+(initrd 17), Files (initrd 18) and the Browser (initrd 19) are migrated; a
+build without `build/calc.elf`, `build/mines.elf`, `build/editor.elf`,
+`build/charmap.elf`, `build/solitaire.elf`, `build/paint.elf`,
+`build/files.elf` or `build/browser.elf` still gets the old server-hosted
+panel, so those fallbacks are what remains to remove once every image ships
+the ELFs. The Editor app
 keeps the same
 `gui/editor.h` page the hosted window used, and its Save types
 `write -x /note.txt <hex>` at the shell prompt (the desktop's existing
@@ -692,15 +693,18 @@ cost dozens of calls instead of one per pixel.
 
 ### Browser and the encrypted tunnel (built)
 
-The browser is another server-hosted window (window id 8, 400×300 client,
-Start-menu row 1). `gui/browser.h` is the transport-free document model,
+The Browser is a standalone app (`apps/browser`, initrd 19, Start-menu row
+1, a 400×300 client). `gui/browser.h` is the transport-free document model,
 host-tested by `tests/test_browser.c`: URL normalisation (a bare host gains
 `http://`, the boot default is the proxy's own page), a streaming HTML
 stripper that drops tags and decodes the common entities as bytes arrive,
 word wrap, a 15-row viewport with scroll bounds, Back/Forward history, and
-the start and error pages. `gui_hw.c` owns the transport and the pixels:
-toolbar (Back, Home, Reload, Go), address bar, text rows and the status line
-(`Tunnel ok: N bytes`, or the stage that failed).
+the start and error pages. `gui/browser_tunnel.h` is the transport, one
+copy shared by the app and the server-hosted fallback (the two differ only
+in what they do with a foreign message while a fetch waits: the app queues
+it as input, the server dispatches it as a client RPC). The app's main is
+the window: toolbar (Back, Home, Reload, Go), address bar, text rows and
+the status line (`Tunnel ok: N bytes`, or the stage that failed).
 
 A fetch is one TCP connection to the host proxy at `10.0.2.2:8088` (the QEMU
 slirp gateway) from the next ephemeral local port (49154..49185; the shell's
@@ -733,14 +737,17 @@ vector and a frame round trip, and `tools/verify.sh` runs it.
 Receive is a real blocking wait: the browser issues `S_RECV` with a 4 s
 waiter (six consecutive waits before it gives up), so the host's TLS fetch
 latency and the slirp delayed-ACK/Nagle timer cannot lose a race against a
-poll loop. That wait is also why a fetch is synchronous and why the display
-server cannot repaint while one is in flight: `browser_fetch()` paints the
-`Tunnel: fetching...` status, presents that frame, and only then enters the
-tunnel, so a slow site shows a window that says what it is doing rather than
-a frozen one. Between fetches the event loop is untouched. The guest's TCP
-stack advertises a 536-byte MSS but spools an in-order segment up to the
-1460-byte Ethernet maximum across consecutive queue slots, because slirp
-forwards a whole host write as one segment regardless of the advertised MSS.
+poll loop. That wait is why a fetch is synchronous, and why it belongs in
+the app: a fetch blocks one compartment, not the display server, so the
+desktop keeps painting and routing input while the host does the fetch.
+`browser_fetch()` paints the `Tunnel: fetching...` status, presents that
+frame, and only then enters the tunnel, so a slow site shows a window that
+says what it is doing rather than a stale page. The server-hosted fallback
+still blocks the desktop for the length of the fetch, which is one more
+reason it is only a fallback. The guest's TCP stack advertises a 536-byte
+MSS but spools an in-order segment up to the 1460-byte Ethernet maximum
+across consecutive queue slots, because slirp forwards a whole host write as
+one segment regardless of the advertised MSS.
 
 Opening the Browser for the first time fetches the proxy's home page itself,
 so the window shows a real page (or the proxy-unreachable page that names
@@ -803,9 +810,8 @@ machine does not have. Deleting marks a node and Trash lists the marked
 nodes; restore clears the mark, so a restored folder brings its children
 back because nothing was ever copied. The server still hosts the windows
 it owns (ids 0..8: Editor 1, Explorer 2, Trash 3, Minesweeper 4, Paint 5,
-Solitaire 6, Character Map 7, Browser 8); ids 1..7 are now only the hosted
-fallbacks for an image without the matching app ELF, and the Browser is
-still the server's own window. Icon cells are redrawn
+Solitaire 6, Character Map 7, Browser 8); ids 1..8 are now only the hosted
+fallbacks for an image without the matching app ELF. Icon cells are redrawn
 through `desktop_icon_redraw` when a selection changes.
 
 The boot demo (`kernel/user.c`, immediates only, no literals, no globals)
