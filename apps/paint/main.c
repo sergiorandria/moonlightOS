@@ -27,6 +27,14 @@
 static app_t app;
 static pa_t pa;
 
+/* Menu command ids (our own; the bar shape follows Paint's 98 template). */
+#define PA_CMD_NEW 1u
+#define PA_CMD_EXIT 3u
+#define PA_CMD_CLEAR 10u
+#define PA_CMD_TOOLBOX 20u  /* checked + grayed: always shown */
+#define PA_CMD_COLORBOX 21u /* checked + grayed: always shown */
+#define PA_CMD_ABOUT 30u
+
 /* The colour a stroke plots: the eraser paints the background. */
 static uint32_t pen_rgb(void)
 {
@@ -299,13 +307,59 @@ static void key_press(uint32_t code)
     app_sync(&app);
 }
 
+static void send_menu(void)
+{
+    (void)app_menu_bar(&app, 0u, "&File");
+    (void)app_menu_item(&app, 0u, 0u, PA_CMD_NEW, 0u, "&New");
+    (void)app_menu_sep(&app, 0u, 1u);
+    (void)app_menu_item(&app, 0u, 2u, PA_CMD_EXIT, 0u, "E&xit");
+
+    (void)app_menu_bar(&app, 1u, "&Image");
+    (void)app_menu_item(&app, 1u, 0u, PA_CMD_CLEAR, 0u, "&Clear Image");
+
+    (void)app_menu_bar(&app, 2u, "&View");
+    (void)app_menu_item(&app, 2u, 0u, PA_CMD_TOOLBOX, MENU_F_CHECK | MENU_F_DISABLE,
+                        "&Tool Box");
+    (void)app_menu_item(&app, 2u, 1u, PA_CMD_COLORBOX, MENU_F_CHECK | MENU_F_DISABLE,
+                        "&Color Box");
+
+    (void)app_menu_bar(&app, 3u, "&Help");
+    (void)app_menu_item(&app, 3u, 0u, PA_CMD_ABOUT, 0u, "&About Paint...");
+}
+
+/* One menu command. Returns 0 to keep running, -1 to exit. */
+static int do_command(uint32_t cmd)
+{
+    switch (cmd)
+    {
+    case PA_CMD_NEW:
+    case PA_CMD_CLEAR:
+        clear_canvas();
+        app_sync(&app);
+        return 0;
+    case PA_CMD_ABOUT:
+        (void)app_message(&app,
+                          "MoonlightOS Paint\n"
+                          "Draw with the pencil, brush, line,\n"
+                          "rectangle and ellipse tools.",
+                          0);
+        return 0;
+    case PA_CMD_EXIT:
+        app_destroy(&app);
+        return -1;
+    default:
+        return 0;
+    }
+}
+
 int app_main(void)
 {
     app_event_t ev;
 
     pa_init(&pa);
-    if (app_open(&app, PA_CLIENT_W, PA_CLIENT_H, "Paint") != 0)
+    if (app_open_menu(&app, PA_CLIENT_W, PA_CLIENT_H, "Paint") != 0)
         return 1;
+    send_menu();
     paint_all();
 
     for (;;) /* bound: event loop; close returns 0 */
@@ -314,6 +368,10 @@ int app_main(void)
             break;
         switch ((uint32_t)ev.w[0])
         {
+        case GUI_EV_COMMAND:
+            if (do_command((uint32_t)ev.w[2]) < 0)
+                return 0;
+            break;
         case GUI_EV_MOUSE_DOWN:
             if (app_ev_button(&ev) == 1u)
                 press(app_ev_x(&ev), app_ev_y(&ev));

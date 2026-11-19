@@ -76,6 +76,12 @@ int main(void)
     CHECK(wm_get(2, &wi) == 0, "get ok");
     CHECK(wi.id == 2 && wi.x == 100 && wi.y == 50 && wi.w == 300 && wi.h == 200,
           "get values");
+    CHECK(wi.menubar == 0, "new window has no menu band");
+    CHECK(wm_set_menubar(2, 1) == 0, "set menubar");
+    CHECK(wm_get(2, &wi) == 0 && wi.menubar == 1, "menubar copied");
+    CHECK(wm_set_menubar(2, 0) == 0, "clear menubar");
+    CHECK(wm_get(2, &wi) == 0 && wi.menubar == 0, "menubar cleared");
+    CHECK(wm_set_menubar(0, 1) == -1, "menubar unused");
     CHECK(wm_get(0, &wi) == -1, "get unused");
     CHECK(wm_get(2, NULL) == -1, "get null");
 

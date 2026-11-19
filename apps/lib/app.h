@@ -25,6 +25,7 @@
 #include "gui/chrome.h"
 #include "gui/display.h"
 #include "gui/font_ui.h"
+#include "gui/menu.h"
 #include "gui/text.h"
 #include "services/ipc_protocol.h"
 #include "services/v2_uabi.h"
@@ -265,14 +266,17 @@ static inline int app_live(const app_t *a)
 
 /* Create one window at a fixed outer position and title it. The server picks
  * the id when `id` is GUI_WM_ANY_ID and replies with it, so an app never
- * depends on a slot number another app may already own. */
-static inline int app_create_at(app_t *a, uint32_t id, uint32_t x, uint32_t y, uint32_t cw, uint32_t ch,
-                                const char *title)
+ * depends on a slot number another app may already own. `menubar` is 1 when
+ * the window declares a menu band: the band is non-client, so the outer
+ * height grows by CHROME_MENUBAR_H while the client stays `cw`x`ch`. */
+static inline int app_create_full(app_t *a, uint32_t id, uint32_t x, uint32_t y, uint32_t cw,
+                                  uint32_t ch, const char *title, int menubar)
 {
     uint64_t m[4];
     long got;
     uint32_t ow = cw + 2u * (uint32_t)CHROME_BORDER;
-    uint32_t oh = ch + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER;
+    uint32_t oh = ch + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER +
+                  (menubar ? (uint32_t)CHROME_MENUBAR_H : 0u);
     uint32_t slot = (uint32_t)a->nwin;
     uint32_t i;
 
@@ -293,7 +297,7 @@ static inline int app_create_at(app_t *a, uint32_t id, uint32_t x, uint32_t y, u
     m[0] = GUI_RPC_W0(GUI_RPC_WM_CREATE, id);
     m[1] = ((uint64_t)x << 16) | y;
     m[2] = ((uint64_t)ow << 16) | oh;
-    m[3] = 0;
+    m[3] = menubar ? GUI_WM_MENUBAR : 0u;
     got = app_call(a, m);
     if (got < 0 || (uint32_t)got == GUI_WM_ANY_ID)
     {
@@ -309,6 +313,13 @@ static inline int app_create_at(app_t *a, uint32_t id, uint32_t x, uint32_t y, u
     return 0;
 }
 
+/* A window with no menu band (the common case). */
+static inline int app_create_at(app_t *a, uint32_t id, uint32_t x, uint32_t y, uint32_t cw,
+                                uint32_t ch, const char *title)
+{
+    return app_create_full(a, id, x, y, cw, ch, title, 0);
+}
+
 /* One window centred in the desktop's work area. */
 static inline int app_create(app_t *a, uint32_t id, uint32_t cw, uint32_t ch, const char *title)
 {
@@ -319,12 +330,121 @@ static inline int app_create(app_t *a, uint32_t id, uint32_t cw, uint32_t ch, co
     return app_create_at(a, id, x, y, cw, ch, title);
 }
 
+/* Centring for a window that carries a menu band above its client. */
+static inline int app_create_menu(app_t *a, uint32_t id, uint32_t cw, uint32_t ch,
+                                  const char *title)
+{
+    uint32_t ow = cw + 2u * (uint32_t)CHROME_BORDER;
+    uint32_t oh = ch + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER +
+                  (uint32_t)CHROME_MENUBAR_H;
+    uint32_t x = ow < (uint32_t)GUI_W ? ((uint32_t)GUI_W - ow) / 2u : 0u;
+    uint32_t y = oh < (uint32_t)CHROME_WORK_H ? ((uint32_t)CHROME_WORK_H - oh) / 2u : 0u;
+    return app_create_full(a, id, x, y, cw, ch, title, 1);
+}
+
 /* One window, centred in the desktop's work area: connect and create. */
 static inline int app_open(app_t *a, uint32_t cw, uint32_t ch, const char *title)
 {
     if (app_connect(a) != 0)
         return -1;
     return app_create(a, GUI_WM_ANY_ID, cw, ch, title);
+}
+
+/* Same, with the menu band the app is about to fill. */
+static inline int app_open_menu(app_t *a, uint32_t cw, uint32_t ch, const char *title)
+{
+    if (app_connect(a) != 0)
+        return -1;
+    return app_create_menu(a, GUI_WM_ANY_ID, cw, ch, title);
+}
+
+/* ---- menus ------------------------------------------------------------- *
+ * One record per call, in the order the app wants them: a bar first, then
+ * its items and separators. Indexes are the app's own; the server stores
+ * them by index and paints/hit-tests what it was given. */
+static inline int app_menu(app_t *a, uint32_t kind, uint32_t bar, uint32_t item,
+                           uint32_t cmd, uint32_t flags, const char *label)
+{
+    uint64_t m[4];
+    if (a->win == APP_NO_WIN)
+        return -1;
+    m[0] = GUI_RPC_W0(GUI_RPC_WM_MENU, a->win);
+    m[1] = menu_w1(kind, bar, item, cmd, flags);
+    m[2] = menu_label_word(label, 0);
+    m[3] = menu_label_word(label, 1);
+    return app_call(a, m) < 0 ? -1 : 0;
+}
+
+static inline int app_menu_bar(app_t *a, uint32_t bar, const char *label)
+{
+    return app_menu(a, MENU_KIND_BAR, bar, 0u, 0u, 0u, label);
+}
+
+static inline int app_menu_item(app_t *a, uint32_t bar, uint32_t item, uint32_t cmd,
+                                uint32_t flags, const char *label)
+{
+    return app_menu(a, MENU_KIND_ITEM, bar, item, cmd, flags, label);
+}
+
+static inline int app_menu_sep(app_t *a, uint32_t bar, uint32_t item)
+{
+    return app_menu(a, MENU_KIND_SEP, bar, item, 0u, 0u, 0);
+}
+
+/* ---- common message box ------------------------------------------------ *
+ * The text travels in 16-byte chunks; GUI_MSG_MORE marks every chunk but the
+ * last, and the last call opens the server-owned modal. The app keeps
+ * running and receives GUI_EV_MBOX with the result. Returns 0 when the box
+ * was opened, -1 on a short write. */
+static inline int app_message(app_t *a, const char *text, int question)
+{
+    uint32_t off = 0;
+    if (a->win == APP_NO_WIN)
+        return -1;
+    for (;;) /* bound: CHROME_MBOX_TEXT_MAX bytes */
+    {
+        uint64_t m[4], lo = 0, hi = 0;
+        uint32_t i, n = 0;
+        for (i = 0; i < 16u; i++) /* bound: 16 */
+        {
+            char c = text[off + i];
+            if (c == '\0')
+                break;
+            n++;
+            if (i < 8u)
+                lo |= (uint64_t)(uint8_t)c << (8u * i);
+            else
+                hi |= (uint64_t)(uint8_t)c << (8u * (i - 8u));
+            if (off + i >= (uint32_t)CHROME_MBOX_TEXT_MAX)
+                break;
+        }
+        m[0] = GUI_RPC_W0(GUI_RPC_WM_MSG, a->win);
+        m[1] = (question ? GUI_MSG_QUESTION : 0u) |
+               ((uint32_t)(off + n) < (uint32_t)CHROME_MBOX_TEXT_MAX &&
+                        text[off + n] != '\0'
+                    ? GUI_MSG_MORE
+                    : 0u);
+        m[2] = lo;
+        m[3] = hi;
+        if (app_call(a, m) < 0)
+            return -1;
+        off += n;
+        if (text[off] == '\0' || off >= (uint32_t)CHROME_MBOX_TEXT_MAX)
+            return 0;
+    }
+}
+
+/* Close this app's window on demand. The server answers with a close event
+ * like a caption click; the app exits after app_live() reaches 0. */
+static inline void app_destroy(app_t *a)
+{
+    uint64_t m[4];
+    if (a->win == APP_NO_WIN)
+        return;
+    m[0] = GUI_RPC_W0(GUI_RPC_WM_DESTROY, a->win);
+    m[1] = m[2] = m[3] = 0;
+    (void)app_call(a, m);
+    app_drop(a, a->win);
 }
 
 /* ---- paint primitives -------------------------------------------------- */

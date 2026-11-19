@@ -18,6 +18,7 @@ typedef struct
     uint8_t used;
     uint8_t minimized;
     uint8_t owner; /* creating tid, or WM_OWNER_SERVER */
+    uint8_t menubar;
 } wm_window_t;
 
 static wm_window_t wm_win[WM_N];
@@ -157,6 +158,7 @@ int wm_create_owned(uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
     wm_win[id].used = 1;
     wm_win[id].minimized = 0;
     wm_win[id].owner = owner;
+    wm_win[id].menubar = 0;
     wm_title_default(&wm_win[id], id);
     wm_focus_id = (int)id; /* a new window takes the keyboard, as 98 does */
     return 0;
@@ -236,6 +238,7 @@ int wm_destroy(uint32_t id)
     wm_win[id].used = 0;
     wm_win[id].minimized = 0;
     wm_win[id].owner = WM_OWNER_NONE;
+    wm_win[id].menubar = 0;
     wm_win[id].x = wm_win[id].y = wm_win[id].w = wm_win[id].h = 0;
     wm_win[id].z = 0;
     wm_win[id].title[0] = '\0';
@@ -280,6 +283,14 @@ int wm_move(uint32_t id, uint32_t x, uint32_t y)
         return -1;
     wm_win[id].x = x;
     wm_win[id].y = y;
+    return 0;
+}
+
+int wm_set_menubar(uint32_t id, int on)
+{
+    if (!wm_id_ok(id) || !wm_win[id].used)
+        return -1;
+    wm_win[id].menubar = on ? 1u : 0u;
     return 0;
 }
 
@@ -359,6 +370,7 @@ int wm_get(uint32_t id, wm_info_t *out)
     out->y = wm_win[id].y;
     out->w = wm_win[id].w;
     out->h = wm_win[id].h;
+    out->menubar = wm_win[id].menubar;
     for (i = 0; i < (uint32_t)WM_TITLE_MAX; i++) /* bound: WM_TITLE_MAX */
         out->title[i] = wm_win[id].title[i];
     return 0;

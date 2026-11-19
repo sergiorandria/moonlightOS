@@ -29,6 +29,26 @@ static int title_dirty; /* the caption still says a different dirty state */
 #define ED_SAVE_CHUNK 40u /* document bytes per write command */
 #define ED_CMD_MAX 128u
 
+/* Menu command ids. The bar/item split mirrors Notepad's template (File,
+ * Edit, Search, Help); only the ids are ours. A command the app cannot
+ * honour is still listed and grayed, the way Notepad shows Undo/Cut with
+ * nothing to act on. */
+#define ED_CMD_NEW 1u
+#define ED_CMD_SAVE 2u
+#define ED_CMD_SAVE_AS 3u /* grayed: one fixed document path */
+#define ED_CMD_EXIT 5u
+#define ED_CMD_UNDO 10u /* grayed */
+#define ED_CMD_CUT 11u  /* grayed */
+#define ED_CMD_COPY 12u /* grayed */
+#define ED_CMD_PASTE 13u
+#define ED_CMD_DELETE 14u
+#define ED_CMD_SELECT_ALL 15u /* grayed */
+#define ED_CMD_FIND 20u       /* grayed: no find dialog yet */
+#define ED_CMD_FIND_NEXT 21u  /* grayed */
+#define ED_CMD_WORD_WRAP 22u  /* checked + grayed: this page never wraps */
+#define ED_CMD_HELP_TOPICS 30u
+#define ED_CMD_ABOUT 31u
+
 static const char ed_hexdig[16] = {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
 
 /* Notepad's caption tells the user the page has unsaved edits. */
@@ -220,15 +240,87 @@ static int key_press(uint32_t code, char ch)
     return 1;
 }
 
+/* Declare the Notepad-shaped menu. Records are sent in paint order: a bar,
+ * then its rows, so the server's item indexes match the template. */
+static void send_menu(void)
+{
+    (void)app_menu_bar(&app, 0u, "&File");
+    (void)app_menu_item(&app, 0u, 0u, ED_CMD_NEW, 0u, "&New");
+    (void)app_menu_item(&app, 0u, 1u, ED_CMD_SAVE, 0u, "&Save");
+    (void)app_menu_item(&app, 0u, 2u, ED_CMD_SAVE_AS, MENU_F_DISABLE, "Save &As...");
+    (void)app_menu_sep(&app, 0u, 3u);
+    (void)app_menu_item(&app, 0u, 4u, ED_CMD_EXIT, 0u, "E&xit");
+
+    (void)app_menu_bar(&app, 1u, "&Edit");
+    (void)app_menu_item(&app, 1u, 0u, ED_CMD_UNDO, MENU_F_DISABLE, "&Undo");
+    (void)app_menu_sep(&app, 1u, 1u);
+    (void)app_menu_item(&app, 1u, 2u, ED_CMD_CUT, MENU_F_DISABLE, "Cu&t");
+    (void)app_menu_item(&app, 1u, 3u, ED_CMD_COPY, MENU_F_DISABLE, "&Copy");
+    (void)app_menu_item(&app, 1u, 4u, ED_CMD_PASTE, MENU_F_DISABLE, "&Paste");
+    (void)app_menu_item(&app, 1u, 5u, ED_CMD_DELETE, 0u, "De&lete");
+    (void)app_menu_sep(&app, 1u, 6u);
+    (void)app_menu_item(&app, 1u, 7u, ED_CMD_SELECT_ALL, MENU_F_DISABLE, "Select &All");
+
+    (void)app_menu_bar(&app, 2u, "&Search");
+    (void)app_menu_item(&app, 2u, 0u, ED_CMD_FIND, MENU_F_DISABLE, "&Find...");
+    (void)app_menu_item(&app, 2u, 1u, ED_CMD_FIND_NEXT, MENU_F_DISABLE, "Find &Next");
+    (void)app_menu_sep(&app, 2u, 2u);
+    (void)app_menu_item(&app, 2u, 3u, ED_CMD_WORD_WRAP,
+                        MENU_F_CHECK | MENU_F_DISABLE, "&Word Wrap");
+
+    (void)app_menu_bar(&app, 3u, "&Help");
+    (void)app_menu_item(&app, 3u, 0u, ED_CMD_HELP_TOPICS, MENU_F_DISABLE, "&Help Topics");
+    (void)app_menu_sep(&app, 3u, 1u);
+    (void)app_menu_item(&app, 3u, 2u, ED_CMD_ABOUT, 0u, "&About Editor...");
+}
+
+/* One menu command. Returns 0 when the app should keep running, -1 to exit. */
+static int do_command(uint32_t cmd)
+{
+    switch (cmd)
+    {
+    case ED_CMD_NEW:
+        ed_init(&ed);
+        title_dirty = -1;
+        paint_all();
+        title_dirty = 0;
+        return 0;
+    case ED_CMD_SAVE:
+        save_page();
+        return 0;
+    case ED_CMD_DELETE:
+    {
+        int row0 = (int)ed.row;
+        uint8_t used = ed.used;
+        (void)ed_delete(&ed);
+        repaint_after(row0, (int)ed.row, ed.used != used);
+        return 0;
+    }
+    case ED_CMD_ABOUT:
+        (void)app_message(&app,
+                          "MoonlightOS Editor\n"
+                          "A small Win98-style text editor.\n"
+                          "Menus and message boxes are server chrome.",
+                          0);
+        return 0;
+    case ED_CMD_EXIT:
+        app_destroy(&app);
+        return -1;
+    default:
+        return 0;
+    }
+}
+
 int app_main(void)
 {
     app_event_t ev;
 
     ed_init(&ed);
     title_dirty = -1;
-    if (app_open(&app, (uint32_t)ED_CLIENT_W, (uint32_t)ED_CLIENT_H, "Editor") != 0)
+    if (app_open_menu(&app, (uint32_t)ED_CLIENT_W, (uint32_t)ED_CLIENT_H, "Editor") != 0)
         return 1;
     title_dirty = 0;
+    send_menu();
     paint_all();
 
     for (;;) /* bound: event loop; close returns 0 */
@@ -237,6 +329,10 @@ int app_main(void)
             break;
         switch ((uint32_t)ev.w[0])
         {
+        case GUI_EV_COMMAND:
+            if (do_command((uint32_t)ev.w[2]) < 0)
+                return 0;
+            break;
         case GUI_EV_MOUSE_DOWN:
             if (app_ev_button(&ev) != 1u)
                 break;

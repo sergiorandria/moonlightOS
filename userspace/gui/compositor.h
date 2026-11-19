@@ -11,6 +11,7 @@ typedef struct
     uint32_t id;
     uint32_t x, y, w, h; /* outer rect (chrome included) */
     char title[WM_TITLE_MAX];
+    uint8_t menubar; /* 1 when the menu band sits between caption and client */
 } wm_info_t;
 
 /* Owner of a window created by the display server itself (the legacy
@@ -48,6 +49,10 @@ int wm_set_title(uint32_t id, uint32_t off, uint32_t chars);
 /* Move the outer rect (title-bar drag). The size is unchanged, so a drag
  * can never resize the client surface; the caller clamps via wm_drag_*(). */
 int wm_move(uint32_t id, uint32_t x, uint32_t y);
+/* Declare (or clear) the non-client menu band. The outer rect already
+ * includes it when the window was created; the flag exists so painting and
+ * input agree on where the client starts. */
+int wm_set_menubar(uint32_t id, int on);
 /* Hide a window without destroying it; the taskbar button brings it back. */
 int wm_minimize(uint32_t id);
 int wm_restore(uint32_t id);

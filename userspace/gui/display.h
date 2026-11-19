@@ -26,6 +26,8 @@
  *   WM_PAINT   [16,                         xy,       wh,     rgb24]
  *   WM_TEXT_RGB[17,                         xy,       len|fg, chars]
  *   DRAIN      [22]                                   no present
+ *   WM_MENU    [23,                         packed,   label[0..7], label[8..15]]
+ *   WM_MSG     [24,                         flags,    chars[0..7], chars[8..15]]
  *
  * DRAIN is the batch flush: the reply proves every earlier silent paint is
  * applied, so a client can keep sending after a full ASEND queue, but the
@@ -51,6 +53,17 @@
  * WM_* coordinates are client-local; the server adds the frame origin from
  * chrome.h, so a client never needs to know where its window ended up.
  *
+ * WM_MENU defines one menu record: a bar title, an item or a separator. The
+ * packed word is menu_w1() from gui/menu.h (kind, bar, item index, command
+ * id, checked/disabled flags) and the label travels as 16 NUL-padded bytes
+ * in the last two words. A window asks for the band in WM_CREATE by setting
+ * GUI_WM_MENUBAR in word 3; the server then subtracts CHROME_MENUBAR_H from
+ * the declared outer height before it computes the client rect, so the app
+ * keeps its fixed client surface. WM_MSG feeds the server-owned modal
+ * message box: up to 16 bytes per call, GUI_MSG_MORE in word 1 while more
+ * chunks follow, and the last call opens the box. GUI_MSG_QUESTION asks for
+ * OK/Cancel instead of a single OK.
+ *
  * Server -> client events are ASEND messages on the client's own endpoint
  * (its tid, which a spawned app learns with V2_INV_SELF). ASEND never
  * blocks: a busy or dead app drops an event instead of stalling the
@@ -75,6 +88,8 @@
 #define GUI_RPC_WM_PAINT 16u
 #define GUI_RPC_WM_TEXT_RGB 17u
 #define GUI_RPC_DRAIN 22u
+#define GUI_RPC_WM_MENU 23u
+#define GUI_RPC_WM_MSG 24u
 
 #define GUI_R_OK 0
 #define GUI_R_DENY (-1)
@@ -90,6 +105,16 @@
 
 /* WM_CREATE id sentinel: let the server choose the first free window. */
 #define GUI_WM_ANY_ID 0xFFFFFFFFu
+/* WM_CREATE word 3 bit: the window declares a menu bar band. */
+#define GUI_WM_MENUBAR 0x1u
+
+/* WM_MSG word 1 flags: more 16-byte chunks follow, and the box wants a
+ * Cancel button beside OK (MB_OKCANCEL instead of MB_OK). */
+#define GUI_MSG_MORE 0x80000000u
+#define GUI_MSG_QUESTION 0x40000000u
+/* GUI_EV_MBOX result values. */
+#define GUI_MBOX_OK 1u
+#define GUI_MBOX_CANCEL 2u
 
 #define GUI_RPC_W0(tag, id) ((uint64_t)(uint32_t)(tag) | ((uint64_t)(uint32_t)(id) << 32))
 #define GUI_RPC_TAG(w0) ((uint32_t)((w0) & 0xFFFFFFFFu))
@@ -102,6 +127,8 @@
 #define GUI_EV_KEY 0xE004u        /* [tag, id, code, value | mods << 16] */
 #define GUI_EV_CLOSE 0xE005u      /* [tag, id]: the server closed the window */
 #define GUI_EV_OPEN 0xE006u       /* [tag, role]: create/raise that window */
+#define GUI_EV_COMMAND 0xE007u    /* [tag, id, cmd, 0]: menu item chosen */
+#define GUI_EV_MBOX 0xE008u       /* [tag, id, result, 0]: message box dismissed */
 
 /* 12-bit RGB -> 8-bit components (0..15 -> 0..255, exact). */
 #define GUI_RGB12(r, g, b) ((((uint32_t)(r) & 0xFu) << 8) | (((uint32_t)(g) & 0xFu) << 4) | ((uint32_t)(b) & 0xFu))

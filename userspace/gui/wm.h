@@ -28,7 +28,15 @@
 #define WM_MIN_W (2u * CHROME_BORDER + 8u)               /* border + one title cell */
 #define WM_MIN_H ((uint32_t)CHROME_H + (uint32_t)CHROME_BORDER + 16u) /* one client row */
 #define WM_MAX_W (SURF_MAX_W + 2u * CHROME_BORDER) /* the surface is the cap */
-#define WM_MAX_H (SURF_MAX_H + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER)
+/* A menu window is frame + menu band + client: the surface still caps the
+ * CLIENT, so the largest legal outer height is the largest client (300)
+ * plus every chrome band above it. A non-menu client of that height would
+ * exceed SURF_MAX_H and is rejected by surf_window_ok() at create time. */
+#define WM_MAX_H (SURF_MAX_H + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER + (uint32_t)CHROME_MENUBAR_H)
+/* Caption + client band for a window with no menu bar. */
+#define WM_CHROME_H (CHROME_H + (uint32_t)CHROME_BORDER)
+/* Caption + menu bar + client band for a window that has one. */
+#define WM_CHROME_H_MENU (CHROME_H + (uint32_t)CHROME_BORDER + (uint32_t)CHROME_MENUBAR_H)
 
 _Static_assert(WM_N == SURF_N + 1, "window ids are the surface slots plus the console");
 _Static_assert(WM_MAX_H <= CHROME_WORK_H, "a capped window must fit the work area");
@@ -129,6 +137,21 @@ static inline uint32_t wm_client_x(uint32_t x)
 static inline uint32_t wm_client_y(uint32_t y)
 {
     return chrome_client_y(y);
+}
+
+/* Client origin/height for a window whose menu band (if any) sits between
+ * the caption and the client. `menubar` is 0 or 1. The height guard keeps a
+ * too-short outer rect from wrapping into a huge client that a surface
+ * bound check would then read as valid. */
+static inline uint32_t wm_client_y_menu(uint32_t y, int menubar)
+{
+    return y + (uint32_t)CHROME_H + (menubar ? (uint32_t)CHROME_MENUBAR_H : 0u);
+}
+
+static inline uint32_t wm_client_h_menu(uint32_t h, int menubar)
+{
+    uint32_t band = (uint32_t)WM_CHROME_H + (menubar ? (uint32_t)CHROME_MENUBAR_H : 0u);
+    return h > band ? h - band : 0u;
 }
 
 static inline uint32_t wm_client_w(uint32_t w)

@@ -250,6 +250,9 @@ run_test moon_proxy bash -c "python3 tools/moon_proxy.py --selftest"
 # Child controls: the USER window-tree model (userspace/gui/ctrl.h) that
 # the calculator's buttons and any future dialog use.
 run_test test_ctrl bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_ctrl tests/test_ctrl.c 2>&1 && /tmp/test_ctrl"
+# Window menus: wire records, title columns, popup geometry and keyboard
+# order (userspace/gui/menu.h), shared by the server and the apps.
+run_test test_menu bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_menu tests/test_menu.c 2>&1 && /tmp/test_menu"
 run_test test_compositor bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_compositor tests/test_compositor.c 2>&1 && /tmp/test_compositor"
 run_test test_irq bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_irq tests/test_irq.c 2>&1 && /tmp/test_irq"
 run_test test_dev_leaves bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_dev_leaves tests/test_dev_leaves.c 2>&1 && /tmp/test_dev_leaves"

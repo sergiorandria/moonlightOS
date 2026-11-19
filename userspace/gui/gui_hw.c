@@ -53,6 +53,7 @@
 #include "explorer.h"
 #include "charmap.h"
 #include "mines.h"
+#include "menu.h"
 #include "moon_wall.h"
 #include "browser.h"
 #include "browser_tunnel.h"
@@ -509,6 +510,19 @@ static uint32_t gui_rw(const uint64_t *m, unsigned o)
     return (uint32_t)b[o] | ((uint32_t)b[o + 1] << 8) | ((uint32_t)b[o + 2] << 16) | ((uint32_t)b[o + 3] << 24);
 }
 
+/* A whole 64-bit message word. Payloads that carry eight bytes of text (the
+ * menu label halves and the message-box chunks) must not be narrowed to 32
+ * bits: the second half of every four-byte run would vanish. */
+static uint64_t gui_rq(const uint64_t *m, unsigned o)
+{
+    const uint8_t *b = (const uint8_t *)m;
+    uint64_t v = 0;
+    unsigned i;
+    for (i = 0; i < 8u; i++) /* bound: 8 */
+        v |= (uint64_t)b[o + i] << (8u * i);
+    return v;
+}
+
 /* VGA 16-color palette for PUTS indices. Authority: console.h
  * vga_palette — keep in sync (mismatch paints wrong colors, not garble).
  * PUTC carries raw RGB and never touches this table. */
@@ -758,6 +772,127 @@ static void window_reply(unsigned long sender, long status, int silent)
         gui_reply(sender, status);
 }
 
+/* ---- window menus (non-client) ----------------------------------------- *
+ * The app names its menu and the server owns the rest: the band under the
+ * caption, the popup, the highlight and the command event. One model per
+ * window id, so a menu dies with its window and no allocation is needed. */
+static menu_t menus[WM_N];
+/* The open popup: window, bar and highlighted row, or -1 for closed. */
+static int open_menu_win = -1;
+static int open_menu_bar = -1;
+static int open_menu_item = -1;
+
+/* Input helpers defined with the mouse routing; declared here because the
+ * pointer-motion path (earlier in the file) tracks the popup highlight. */
+static void menu_popup_close(void);
+static void menu_popup_open(int win, int bar);
+static int gui_menu_click(uint32_t px, uint32_t py);
+static void gui_menu_hover(uint32_t px, uint32_t py);
+
+/* Client size/origin of a window that may carry a menu band. */
+static inline uint32_t win_client_y(const wm_info_t *wi)
+{
+    return wm_client_y_menu(wi->y, wi->menubar);
+}
+
+static inline uint32_t win_client_h(const wm_info_t *wi)
+{
+    return wm_client_h_menu(wi->h, wi->menubar);
+}
+
+/* ---- message box (server-owned modal) ---------------------------------- *
+ * Chunks arrive one WM_MSG at a time; the last one opens the box and the app
+ * keeps running until GUI_EV_MBOX answers it. Only one box exists, so a
+ * second request while it is up is refused instead of queued. */
+static int mbox_open;
+static int mbox_pending;
+static unsigned long mbox_pending_from;
+static unsigned long mbox_owner;
+static uint32_t mbox_win;
+static uint32_t mbox_buttons = 1u; /* 1 = OK, 2 = OK/Cancel */
+static uint32_t mbox_len;
+static char mbox_text[CHROME_MBOX_TEXT_MAX + 1];
+
+static void mbox_close(uint32_t result)
+{
+    unsigned long owner = mbox_owner;
+    uint32_t win = mbox_win;
+
+    if (!mbox_open)
+        return;
+    mbox_open = 0;
+    mbox_len = 0u;
+    mbox_text[0] = '\0';
+    mbox_owner = 0;
+    frame_dirty = 1;
+    if (owner != 0u)
+        gui_send_event(owner, GUI_EV_MBOX, win, result, 0u);
+}
+
+/* Append up to 16 wire bytes, then open on the final chunk. The text is
+ * capped at CHROME_MBOX_TEXT_MAX and stays terminated; a box that overflows
+ * shows the start of the message, never a jagged tail. */
+static void mbox_chunk(uint32_t id, uint32_t flags, uint64_t lo, uint64_t hi,
+                       unsigned long sender, int silent)
+{
+    uint32_t i;
+
+    if (mbox_open)
+    {
+        window_reply(sender, GUI_R_DENY, silent);
+        return;
+    }
+    if (!mbox_pending || mbox_pending_from != sender)
+    {
+        mbox_pending = 1;
+        mbox_pending_from = sender;
+        mbox_len = 0u;
+        mbox_text[0] = '\0';
+        mbox_buttons = (flags & GUI_MSG_QUESTION) ? 2u : 1u;
+    }
+    else if ((flags & GUI_MSG_QUESTION) != 0u)
+    {
+        mbox_buttons = 2u;
+    }
+    for (i = 0; i < 16u; i++) /* bound: 16 wire bytes */
+    {
+        uint64_t w = (i < 8u) ? lo : hi;
+        char c = (char)((w >> (8u * (i & 7u))) & 0xFFu);
+        if (c == '\0')
+            break;
+        if (mbox_len < (uint32_t)CHROME_MBOX_TEXT_MAX)
+            mbox_text[mbox_len++] = c;
+    }
+    mbox_text[mbox_len] = '\0';
+
+    if ((flags & GUI_MSG_MORE) != 0u)
+    {
+        window_reply(sender, GUI_R_OK, silent);
+        return;
+    }
+    mbox_pending = 0;
+    mbox_win = id;
+    mbox_owner = sender;
+    mbox_open = 1;
+    frame_dirty = 1;
+    window_reply(sender, GUI_R_OK, silent);
+}
+
+/* Drop a menu that belonged to a window that is going away (destroy, or a
+ * create reaping an older window). */
+static void menu_forget(uint32_t id)
+{
+    if (id >= (uint32_t)WM_N)
+        return;
+    menu_init(&menus[id]);
+    if (open_menu_win == (int)id)
+    {
+        open_menu_win = -1;
+        open_menu_bar = -1;
+        open_menu_item = -1;
+    }
+}
+
 /* One window call: authorize by ownership, then paint. The reply is the
  * window id for WM_CREATE and a status for every other call. */
 static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
@@ -769,12 +904,15 @@ static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
     if (tag == GUI_RPC_WM_CREATE)
     {
         uint32_t xy = w1, wh = w2;
-        uint32_t cw = wm_client_w(wh >> 16), ch = wm_client_h(wh & 0xFFFFu);
+        int menubar = (w3 & GUI_WM_MENUBAR) != 0u;
+        uint32_t cw = wm_client_w(wh >> 16), ch = wm_client_h_menu(wh & 0xFFFFu, menubar);
         if (id == GUI_WM_ANY_ID)
             id = (uint32_t)wm_alloc_id();
         /* The client must fit the SLOT's own surface, not just the largest
          * one: slot 4 is 240x200, so a 400x300 create would paint past the
-         * end of the arena. The console is server-only (no surface slot). */
+         * end of the arena. The console is server-only (no surface slot).
+         * A menu band is non-client height, so it is subtracted before the
+         * surface check; an app's client size never grows with its menu. */
         if (id == GUI_WM_ANY_ID || id == WM_CONSOLE_ID ||
             !surf_window_ok(id, cw, ch))
         {
@@ -788,6 +926,9 @@ static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
             window_reply(sender, GUI_R_DENY, silent);
             return;
         }
+        (void)wm_set_menubar(id, menubar);
+        wi.menubar = menubar ? 1u : 0u;
+        menu_forget(id);
         {
             app_slot_t *s = app_by_tid(sender);
             if (s != 0)
@@ -808,7 +949,7 @@ static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
         }
         /* Neutral default: the arena is not guaranteed zero on reuse. */
         wm_paint_color[id] = 0x00303030u;
-        surf_fill_rect(id, 0, 0, wm_client_w(wi.w), wm_client_h(wi.h),
+        surf_fill_rect(id, 0, 0, wm_client_w(wi.w), win_client_h(&wi),
                        wm_paint_color[id]);
         /* Thread 0 is the compositor self-test, not an app: its windows must
          * not reach the screen (see selftest_windows). */
@@ -816,6 +957,15 @@ static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
         {
             selftest_windows++;
             selftest_quiet = 0;
+        }
+        /* A reaped window must not leave its menu (or an open popup) behind:
+         * drop the model of every id the desktop no longer holds. */
+        {
+            uint32_t k;
+            wm_info_t t;
+            for (k = 0; k < (uint32_t)WM_N; k++) /* bound: WM_N */
+                if (wm_get(k, &t) != 0)
+                    menu_forget(k);
         }
         frame_dirty = 1;
         window_reply(sender, (long)id, silent);
@@ -859,6 +1009,14 @@ static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
             return;
         }
         wm_paint_color[id] = 0x00303030u;
+        menu_forget(id);
+        if (mbox_open && mbox_win == id)
+        {
+            mbox_open = 0;
+            mbox_len = 0u;
+            mbox_text[0] = '\0';
+            mbox_owner = 0;
+        }
         app_window_gone(sender); /* the ownership check above made it the owner */
         if (sender == 0u && selftest_windows > 0)
         {
@@ -869,11 +1027,29 @@ static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
         frame_dirty = 1;
         window_reply(sender, GUI_R_OK, silent);
     }
+    else if (tag == GUI_RPC_WM_MENU)
+    {
+        if (!wi.menubar || menu_store(&menus[id], (uint32_t)w1, gui_rq(m, 16),
+                                      gui_rq(m, 24)) != 0)
+        {
+            window_reply(sender, GUI_R_DENY, silent);
+            return;
+        }
+        /* Model state, not pixels: the band is composed from menus[] on the
+         * next present. A menu is declared in WM_CREATE's wake, before the
+         * app's first paint, so the whole bar and client appear in one frame
+         * instead of one composite per record. */
+        window_reply(sender, GUI_R_OK, silent);
+    }
+    else if (tag == GUI_RPC_WM_MSG)
+    {
+        mbox_chunk(id, (uint32_t)w1, gui_rq(m, 16), gui_rq(m, 24), sender, silent);
+    }
     else if (tag == GUI_RPC_WM_FILL)
     {
         uint32_t x = w1 >> 16, y = w1 & 0xFFFFu;
         uint32_t w = (w2 >> 10) & 0x3FFu, h = w2 & 0x3FFu;
-        if (!surf_fill_ok(id, wm_client_w(wi.w), wm_client_h(wi.h), x, y, w, h))
+        if (!surf_fill_ok(id, wm_client_w(wi.w), win_client_h(&wi), x, y, w, h))
         {
             window_reply(sender, GUI_R_DENY, silent);
             return;
@@ -891,7 +1067,7 @@ static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
     {
         uint32_t x = w1 >> 16, y = w1 & 0xFFFFu;
         uint32_t w = w2 >> 16, h = w2 & 0xFFFFu;
-        if (!surf_fill_ok(id, wm_client_w(wi.w), wm_client_h(wi.h), x, y, w, h))
+        if (!surf_fill_ok(id, wm_client_w(wi.w), win_client_h(&wi), x, y, w, h))
         {
             window_reply(sender, GUI_R_DENY, silent);
             return;
@@ -904,7 +1080,7 @@ static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
     {
         uint32_t x = w1 >> 16, y = w1 & 0xFFFFu;
         uint32_t w = w2 >> 16, h = w2 & 0xFFFFu;
-        if (!surf_fill_ok(id, wm_client_w(wi.w), wm_client_h(wi.h), x, y, w, h))
+        if (!surf_fill_ok(id, wm_client_w(wi.w), win_client_h(&wi), x, y, w, h))
         {
             window_reply(sender, GUI_R_DENY, silent);
             return;
@@ -924,7 +1100,7 @@ static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
         for (i = 0; i < len; i++) /* bound: 4 */
             buf[i] = (char)(w3 >> (8u * i));
         if (x + ui_text_n_w(buf, len) > wm_client_w(wi.w) ||
-            y + (uint32_t)FONT_H > wm_client_h(wi.h))
+            y + (uint32_t)FONT_H > win_client_h(&wi))
         {
             window_reply(sender, GUI_R_DENY, silent);
             return;
@@ -944,7 +1120,7 @@ static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
         for (i = 0; i < len; i++) /* bound: 4 */
             buf[i] = (char)(w3 >> (8u * i));
         if (x + ui_text_n_w(buf, len) > wm_client_w(wi.w) ||
-            y + (uint32_t)FONT_H > wm_client_h(wi.h))
+            y + (uint32_t)FONT_H > win_client_h(&wi))
         {
             window_reply(sender, GUI_R_DENY, silent);
             return;
@@ -1072,7 +1248,7 @@ static void gui_rpc_dispatch(const uint64_t *m, unsigned long sender)
         defer_quiet = 0;
         window_reply(sender, GUI_R_OK, 0);
     }
-    else if (tag >= GUI_RPC_FILL && tag <= GUI_RPC_WM_TEXT_RGB)
+    else if (tag >= GUI_RPC_FILL && tag <= GUI_RPC_WM_MSG)
     {
         gui_window_rpc(tag, id, m, sender, silent);
     }
@@ -2047,12 +2223,12 @@ static void paint_drag(uint32_t px, uint32_t py)
         return;
     if (wm_get(PAINT_WIN_ID, &wi) != 0)
         return;
-    if (px < wm_client_x(wi.x) || py < wm_client_y(wi.y) ||
+    if (px < wm_client_x(wi.x) || py < win_client_y(&wi) ||
         px >= wm_client_x(wi.x) + wm_client_w(wi.w) ||
-        py >= wm_client_y(wi.y) + wm_client_h(wi.h))
+        py >= win_client_y(&wi) + win_client_h(&wi))
         return;
     lx = px - wm_client_x(wi.x);
-    ly = py - wm_client_y(wi.y);
+    ly = py - win_client_y(&wi);
     ox = pa_state.lx;
     oy = pa_state.ly;
     if (!pa_move(&pa_state, lx, ly))
@@ -2074,12 +2250,12 @@ static void paint_release(uint32_t px, uint32_t py)
         return;
     lx = (uint32_t)pa_state.lx;
     ly = (uint32_t)pa_state.ly;
-    if (wm_get(PAINT_WIN_ID, &wi) == 0 && px >= wm_client_x(wi.x) && py >= wm_client_y(wi.y) &&
+    if (wm_get(PAINT_WIN_ID, &wi) == 0 && px >= wm_client_x(wi.x) && py >= win_client_y(&wi) &&
         px < wm_client_x(wi.x) + wm_client_w(wi.w) &&
-        py < wm_client_y(wi.y) + wm_client_h(wi.h))
+        py < win_client_y(&wi) + win_client_h(&wi))
     {
         lx = px - wm_client_x(wi.x);
-        ly = py - wm_client_y(wi.y);
+        ly = py - win_client_y(&wi);
     }
     shape = pa_release(&pa_state, lx, ly);
     if (!shape)
@@ -3844,15 +4020,40 @@ static void lfb_button(uint32_t bx, uint32_t by, int which, int active)
     }
 }
 
+/* A menu label in the UI font: '&' is a mnemonic marker, never ink, and the
+ * marked letter gets the 1px underline 98 draws. The caller guarantees the
+ * run fits, exactly like ink_text. */
+static void lfb_menu_label(uint32_t x, uint32_t y, const char *s, uint32_t fg)
+{
+    uint32_t i, cx = x;
+    int mnemonic = 0;
+
+    for (i = 0; i + 1u < (uint32_t)MENU_LABEL && s[i] != '\0'; i++) /* bound: MENU_LABEL */
+    {
+        uint32_t adv;
+        if (s[i] == '&')
+        {
+            mnemonic = (s[i + 1u] != '\0' && s[i + 1u] != '&');
+            continue;
+        }
+        adv = ui_adv(s[i]);
+        glyph_span((uint32_t *)lfb, FB_WIDTH, cx, y, s[i], adv, fg, 0);
+        if (mnemonic)
+            lfb_fill(cx, y + 13u, adv, 1u, fg);
+        mnemonic = 0;
+        cx += adv;
+    }
+}
+
 /* One window, in 98's paint order: face-grey body, 2px raised relief, a
  * flat caption between the side borders (navy when focused, grey when not),
  * the caption buttons, then the client surface inside a 1px sunken line. */
 static void lfb_window(const wm_info_t *wi, int active)
 {
     uint32_t cw = wm_client_w(wi->w);
-    uint32_t ch = wm_client_h(wi->h);
+    uint32_t ch = win_client_h(wi);
     uint32_t cx = wm_client_x(wi->x);
-    uint32_t cy = wm_client_y(wi->y);
+    uint32_t cy = win_client_y(wi);
     /* The console is the one window whose client is not a SURF slot: its
      * 640x400 backing store lives in the desktop surface at CONSOLE_PX_*,
      * where the console service paints it. Same stride/bounds arithmetic,
@@ -3876,6 +4077,32 @@ static void lfb_window(const wm_info_t *wi, int active)
              chrome_title_chars(wi->w), active ? WIN98_TITLE_FG : WIN98_TITLE_FG_IN, 1);
     for (r = 0; r < (uint32_t)CHROME_BTN_COUNT; r++) /* bound: 2 */
         lfb_button(chrome_btn_x(wi->x, wi->w, r), chrome_btn_y(wi->y), (int)r, active);
+    if (wi->menubar)
+    {
+        /* Non-client band: face grey like the frame, titles inset from the
+         * border. The open title is inked selected, and a title stays
+         * highlighted while its popup is up (the popup itself is a separate
+         * layer painted after every window). */
+        const menu_t *mm = &menus[wi->id];
+        uint32_t by = wi->y + (uint32_t)CHROME_H;
+        uint32_t ty = chrome_text_y((uint32_t)CHROME_MENUBAR_H, (uint32_t)FONT_H);
+
+        lfb_fill(tx, by, tw, (uint32_t)CHROME_MENUBAR_H, WIN98_FACE);
+        for (r = 0; r < (uint32_t)mm->nbars && r < (uint32_t)MENU_BARS; r++) /* bound: 4 */
+        {
+            uint32_t bx = tx + menu_title_x(mm, r);
+            uint32_t bw = menu_title_w(mm, r);
+            int sel = (open_menu_win == (int)wi->id && open_menu_bar == (int)r);
+            /* A title that would cross the inner frame is not drawn: the
+             * band is non-client, so it must never ink into the desktop. */
+            if (bx + bw > wi->x + wi->w - (uint32_t)CHROME_BORDER)
+                break;
+            if (sel)
+                lfb_fill(bx, by + 1u, bw, (uint32_t)CHROME_MENUBAR_H - 1u, WIN98_SELECT);
+            lfb_menu_label(bx + (uint32_t)CHROME_MENUBAR_TITLE_PAD, by + ty,
+                           mm->bar[r].label, sel ? WIN98_SELECT_FG : WIN98_TEXT);
+        }
+    }
     for (r = 0; r < ch; r++) /* bound: CHROME_WORK_H */
         for (c = 0; c < cw; c++) /* bound: FB_WIDTH */
             lfb[(cy + r) * FB_WIDTH + (cx + c)] = src[(sy0 + r) * st + sx0 + c];
@@ -3885,6 +4112,140 @@ static void lfb_window(const wm_info_t *wi, int active)
     lfb_fill(cx - 1u, cy - 1u, 1u, ch + 2u, WIN98_SHADOW);
     lfb_fill(cx - 1u, cy + ch, cw + 2u, 1u, WIN98_HI);
     lfb_fill(cx + cw, cy - 1u, 1u, ch + 2u, WIN98_HI);
+}
+
+/* The popup attached to the open bar. It is not clipped to its window: a
+ * menu near the bottom opens upward (menu_popup_box), and 98 lets the popup
+ * cross the frame. It is painted after every window, so it is always on top
+ * of the desktop chrome it overlaps. */
+static void lfb_menu_popup(void)
+{
+    wm_info_t wi;
+    const menu_t *mm;
+    menu_box_t b;
+    uint32_t row, i;
+
+    if (open_menu_win < 0 || open_menu_bar < 0)
+        return;
+    if (wm_get((uint32_t)open_menu_win, &wi) != 0 || !wi.menubar)
+        return;
+    mm = &menus[open_menu_win];
+    if ((uint32_t)open_menu_bar >= (uint32_t)mm->nbars)
+        return;
+    b = menu_popup_box(mm, (uint32_t)open_menu_bar, wi.x, wi.y);
+    lfb_fill(b.x, b.y, b.w, b.h, WIN98_FACE);
+    lfb_bevel(b.x, b.y, b.w, b.h, 1);
+
+    row = b.y + (uint32_t)MENU_POPUP_BORDER;
+    for (i = 0; i < (uint32_t)mm->bar[open_menu_bar].nitems; i++) /* bound: MENU_ITEMS */
+    {
+        const menu_item_t *it = &mm->bar[open_menu_bar].item[i];
+        uint32_t h = menu_item_h(mm, (uint32_t)open_menu_bar, i);
+        if (it->kind == (uint8_t)MENU_KIND_SEP)
+        {
+            /* A separator is two grooves: shadow over highlight, inset from
+             * both frame edges so it reads as a divider, not a row. */
+            lfb_fill(b.x + (uint32_t)MENU_POPUP_BORDER + 4u, row + h / 2u,
+                     b.w - 2u * (uint32_t)MENU_POPUP_BORDER - 8u, 1u, WIN98_SHADOW);
+            lfb_fill(b.x + (uint32_t)MENU_POPUP_BORDER + 4u, row + h / 2u + 1u,
+                     b.w - 2u * (uint32_t)MENU_POPUP_BORDER - 8u, 1u, WIN98_HI);
+        }
+        else
+        {
+            int sel = (open_menu_item == (int)i);
+            int dis = (it->flags & MENU_F_DISABLE) != 0u;
+            uint32_t fg = sel ? WIN98_SELECT_FG : (dis ? WIN98_TEXT_DIS : WIN98_TEXT);
+            if (sel)
+                lfb_fill(b.x + (uint32_t)MENU_POPUP_BORDER, row,
+                         b.w - 2u * (uint32_t)MENU_POPUP_BORDER, h, WIN98_SELECT);
+            if ((it->flags & MENU_F_CHECK) != 0u)
+            {
+                /* A six-pixel tick in the gutter, the width the check column
+                 * leaves between the frame and the text. */
+                uint32_t gx = b.x + (uint32_t)MENU_POPUP_BORDER + 5u;
+                uint32_t gy = row + 5u;
+                lfb_fill(gx, gy + 5u, 1u, 1u, fg);
+                lfb_fill(gx + 1u, gy + 6u, 1u, 1u, fg);
+                lfb_fill(gx + 2u, gy + 5u, 1u, 1u, fg);
+                lfb_fill(gx + 3u, gy + 4u, 1u, 1u, fg);
+                lfb_fill(gx + 4u, gy + 3u, 1u, 1u, fg);
+                lfb_fill(gx + 5u, gy + 2u, 1u, 1u, fg);
+            }
+            lfb_menu_label(b.x + (uint32_t)MENU_POPUP_BORDER + (uint32_t)MENU_POPUP_GUTTER,
+                           row + chrome_text_y((uint32_t)MENU_ITEM_H, (uint32_t)FONT_H),
+                           it->label, fg);
+        }
+        row += h;
+    }
+}
+
+/* The common message box: caption, a text block split on the '\n' the app
+ * sent, and the right-aligned button row. Server-owned and modal, exactly
+ * like the Run dialog. */
+static void lfb_mbox(void)
+{
+    wm_info_t wi;
+    const char *title = "Message";
+    uint32_t x, y, tx, ty, i, line;
+    uint32_t count = mbox_buttons;
+
+    if (!mbox_open)
+        return;
+    if (wm_get(mbox_win, &wi) == 0)
+        title = wi.title;
+    x = chrome_mbox_x();
+    y = chrome_mbox_y();
+    tx = chrome_mbox_text_x();
+    ty = chrome_mbox_text_y();
+
+    lfb_fill(x, y, (uint32_t)CHROME_MBOX_W, (uint32_t)CHROME_MBOX_H, WIN98_FACE);
+    lfb_fill(x + 1u, y + 1u, (uint32_t)CHROME_MBOX_W - 2u,
+             (uint32_t)CHROME_H - 2u, WIN98_TITLE);
+    ink_text((uint32_t *)lfb, FB_WIDTH, x + 6u, y + 4u, title, (uint32_t)WM_TITLE_MAX - 1u,
+             WIN98_TITLE_FG, 1);
+
+    /* Lines break only where the message says so; the text is already the
+     * three lines the caller wants to show. A line wider than the box is
+     * clipped at the margin instead of inking over the desktop behind it. */
+    line = 0u;
+    i = 0u;
+    while (i <= mbox_len && line < (uint32_t)CHROME_MBOX_LINES) /* bound: 96 */
+    {
+        uint32_t start = i, n = 0u;
+        uint32_t wpx = 0u;
+        uint32_t avail = (uint32_t)CHROME_MBOX_W - 2u * (uint32_t)CHROME_MBOX_MARGIN;
+        while (i < mbox_len && mbox_text[i] != '\n')
+        {
+            uint32_t adv = ui_adv(mbox_text[i]);
+            if (wpx + adv <= avail)
+            {
+                wpx += adv;
+                n++;
+            }
+            i++;
+        }
+        ink_text((uint32_t *)lfb, FB_WIDTH, tx, ty + line * (uint32_t)CHROME_MBOX_LINE_H,
+                 &mbox_text[start], n, WIN98_TEXT, 0);
+        line++;
+        if (i < mbox_len && mbox_text[i] == '\n')
+            i++;
+        else
+            break;
+    }
+
+    for (i = 0; i < count; i++) /* bound: 2 */
+    {
+        uint32_t bx = chrome_mbox_btn_x(count, i);
+        uint32_t by = chrome_mbox_btn_y();
+        const char *label = (i == (uint32_t)CHROME_MBOX_BTN_OK) ? "OK" : "Cancel";
+        uint32_t lw = ui_text_w(label);
+        lfb_fill(bx, by, (uint32_t)CHROME_RUN_BTN_W, (uint32_t)CHROME_RUN_BTN_H, WIN98_FACE);
+        lfb_bevel(bx, by, (uint32_t)CHROME_RUN_BTN_W, (uint32_t)CHROME_RUN_BTN_H, 1);
+        ink_text((uint32_t *)lfb, FB_WIDTH, bx + ((uint32_t)CHROME_RUN_BTN_W - lw) / 2u,
+                 by + chrome_text_y((uint32_t)CHROME_RUN_BTN_H, (uint32_t)FONT_H), label, 6u,
+                 WIN98_TEXT, 0);
+    }
+    lfb_bevel(x, y, (uint32_t)CHROME_MBOX_W, (uint32_t)CHROME_MBOX_H, 1);
 }
 
 static int start_open;
@@ -4447,8 +4808,11 @@ static void gui_present(void)
     lfb_taskbar();
     if (start_open)
         lfb_start_panel(menu_hover);
+    lfb_menu_popup();
     if (run_open)
         lfb_run_dialog();
+    if (mbox_open)
+        lfb_mbox();
     cursor_draw();
 
     /* Flip: the frame just composed becomes the visible 600-row half. */
@@ -4504,18 +4868,26 @@ static void gui_pointer_moved(void)
         if (wm_get((uint32_t)client_grab, &cw) == 0 &&
             gui_is_client((uint32_t)client_grab) &&
             (uint32_t)mouse.x >= wm_client_x(cw.x) &&
-            (uint32_t)mouse.y >= wm_client_y(cw.y) &&
+            (uint32_t)mouse.y >= win_client_y(&cw) &&
             (uint32_t)mouse.x < wm_client_x(cw.x) + wm_client_w(cw.w) &&
-            (uint32_t)mouse.y < wm_client_y(cw.y) + wm_client_h(cw.h))
+            (uint32_t)mouse.y < win_client_y(&cw) + win_client_h(&cw))
         {
             uint32_t lx = (uint32_t)mouse.x - wm_client_x(cw.x);
-            uint32_t ly = (uint32_t)mouse.y - wm_client_y(cw.y);
+            uint32_t ly = (uint32_t)mouse.y - win_client_y(&cw);
             gui_send_event((unsigned long)wm_owner((uint32_t)client_grab),
                            GUI_EV_MOUSE_MOVE, (uint32_t)client_grab,
                            (lx << 16) | ly, 1u);
             frame_dirty = 1;
             return;
         }
+    }
+    /* An open window menu tracks the pointer over its popup and titles. Its
+     * own highlight is the only feedback, and no other region (Paint stroke,
+     * Start row) may react while it owns the input. */
+    if (open_menu_win >= 0)
+    {
+        gui_menu_hover((uint32_t)mouse.x, (uint32_t)mouse.y);
+        return;
     }
     /* A held left button that is not moving a window is a Paint stroke: the
      * canvas follows the pointer until the button is released. */
@@ -4586,6 +4958,134 @@ static void start_menu_activate(int item)
     frame_dirty = 1;
 }
 
+/* ---- window menu input -------------------------------------------------- */
+
+static void menu_popup_close(void)
+{
+    if (open_menu_win < 0 && open_menu_bar < 0 && open_menu_item < 0)
+        return;
+    open_menu_win = -1;
+    open_menu_bar = -1;
+    open_menu_item = -1;
+    frame_dirty = 1;
+}
+
+/* Open (or switch to) a bar and highlight its first usable row, the way
+ * 98 leaves the keyboard on the first command when a title is clicked. */
+static void menu_popup_open(int win, int bar)
+{
+    if (win < 0 || win >= (int)WM_N || bar < 0 || bar >= (int)MENU_BARS)
+        return;
+    if ((uint32_t)bar >= (uint32_t)menus[win].nbars)
+        return;
+    open_menu_win = win;
+    open_menu_bar = bar;
+    open_menu_item = menu_item_first(&menus[win], (uint32_t)bar);
+    frame_dirty = 1;
+}
+
+/* Send the highlighted command and close. The app sees only the id, exactly
+ * like a WM_COMMAND from a 98 menu. */
+static void menu_popup_activate(void)
+{
+    int win = open_menu_win, bar = open_menu_bar, item = open_menu_item;
+    uint16_t cmd;
+
+    if (win < 0 || bar < 0 || item < 0)
+    {
+        menu_popup_close();
+        return;
+    }
+    if (!menu_item_selectable(&menus[win], (uint32_t)bar, (uint32_t)item))
+    {
+        menu_popup_close();
+        return;
+    }
+    cmd = menus[win].bar[bar].item[item].cmd;
+    menu_popup_close();
+    if (cmd != 0u)
+    {
+        wm_info_t wi;
+        if (wm_get((uint32_t)win, &wi) == 0)
+            gui_send_event((unsigned long)wm_owner((uint32_t)win), GUI_EV_COMMAND,
+                           (uint32_t)win, (uint32_t)cmd, 0u);
+    }
+    frame_dirty = 1;
+}
+
+/* 1 when the press belonged to an open menu. A click on another title
+ * switches bars, a click on a row chooses it, and a click anywhere else
+ * dismisses the menu and is swallowed - the press that closes a menu must
+ * not also hit the window it was over. */
+static int gui_menu_click(uint32_t px, uint32_t py)
+{
+    wm_info_t wi;
+    menu_box_t b;
+    int item, bar;
+
+    if (open_menu_win < 0)
+        return 0;
+    if (wm_get((uint32_t)open_menu_win, &wi) != 0)
+    {
+        menu_popup_close();
+        return 1;
+    }
+    b = menu_popup_box(&menus[open_menu_win], (uint32_t)open_menu_bar, wi.x, wi.y);
+    item = menu_popup_hit(&menus[open_menu_win], (uint32_t)open_menu_bar, &b, px, py);
+    if (item >= 0)
+    {
+        open_menu_item = item;
+        menu_popup_activate();
+        return 1;
+    }
+    bar = menu_bar_hit(&menus[open_menu_win], wi.x, wi.y, px, py);
+    if (bar >= 0)
+    {
+        if (bar == open_menu_bar)
+            menu_popup_close();
+        else
+            menu_popup_open(open_menu_win, bar);
+        return 1;
+    }
+    menu_popup_close();
+    return 1;
+}
+
+/* Track the highlighted row while a popup is open. Moving across the title
+ * row switches bars (98's click-and-slide behaviour); moving onto a
+ * separator or a disabled row leaves nothing highlighted. */
+static void gui_menu_hover(uint32_t px, uint32_t py)
+{
+    wm_info_t wi;
+    menu_box_t b;
+    int item, bar;
+
+    if (open_menu_win < 0)
+        return;
+    if (wm_get((uint32_t)open_menu_win, &wi) != 0)
+    {
+        menu_popup_close();
+        return;
+    }
+    bar = menu_bar_hit(&menus[open_menu_win], wi.x, wi.y, px, py);
+    if (bar >= 0)
+    {
+        if (bar != open_menu_bar)
+            menu_popup_open(open_menu_win, bar);
+        return;
+    }
+    b = menu_popup_box(&menus[open_menu_win], (uint32_t)open_menu_bar, wi.x, wi.y);
+    item = menu_popup_hit(&menus[open_menu_win], (uint32_t)open_menu_bar, &b, px, py);
+    if (item >= 0 && !menu_item_selectable(&menus[open_menu_win], (uint32_t)open_menu_bar,
+                                           (uint32_t)item))
+        item = -1;
+    if (item != open_menu_item)
+    {
+        open_menu_item = item;
+        frame_dirty = 1;
+    }
+}
+
 static void gui_mouse_press(uint32_t px, uint32_t py)
 {
     int slot;
@@ -4595,8 +5095,23 @@ static void gui_mouse_press(uint32_t px, uint32_t py)
 
     drag_slot = -1;
 
+    /* The message box is the topmost modal: a press on a button answers it,
+     * any other press is swallowed so it cannot reach the window below. */
+    if (mbox_open)
+    {
+        int b = chrome_mbox_btn_hit(px, py, mbox_buttons);
+        if (b == (int)CHROME_MBOX_BTN_OK)
+            mbox_close(GUI_MBOX_OK);
+        else if (b == (int)CHROME_MBOX_BTN_CANCEL)
+            mbox_close(GUI_MBOX_CANCEL);
+        return;
+    }
+
     if (chrome_in_taskbar(py))
     {
+        /* The taskbar is chrome, not the modal: a click here closes an open
+         * window menu first, then does its normal job. */
+        menu_popup_close();
         if (chrome_in_start(px, py))
         {
             start_open = !start_open;
@@ -4651,6 +5166,11 @@ static void gui_mouse_press(uint32_t px, uint32_t py)
             run_close();
         return;
     }
+
+    /* An open window menu is modal for one press: it either chooses a row,
+     * switches bars or dismisses, and never also reaches what is underneath. */
+    if (gui_menu_click(px, py))
+        return;
 
     if (start_open)
     {
@@ -4720,6 +5240,22 @@ static void gui_mouse_press(uint32_t px, uint32_t py)
      * it (so a click on Delete both focuses and deletes). */
     if (wm_set_focus(slot) == 0)
         frame_dirty = 1;
+    /* The non-client menu band sits between the caption and the client. A
+     * press on a title opens (or toggles) its bar; a press on the band but
+     * between titles closes any open menu. */
+    if (wi.menubar && py >= wi.y + (uint32_t)CHROME_H &&
+        py < wi.y + (uint32_t)CHROME_H + (uint32_t)CHROME_MENUBAR_H)
+    {
+        int bar = menu_bar_hit(&menus[slot], wi.x, wi.y, px, py);
+        wm_raise((uint32_t)slot);
+        if (bar < 0)
+            menu_popup_close();
+        else if (open_menu_win == slot && open_menu_bar == bar)
+            menu_popup_close();
+        else
+            menu_popup_open(slot, bar);
+        return;
+    }
     if (py >= wi.y && py < wi.y + (uint32_t)CHROME_H)
     {
         int btn = chrome_btn_hit(wi.x, wi.y, wi.w, px, py);
@@ -4754,11 +5290,11 @@ static void gui_mouse_press(uint32_t px, uint32_t py)
      * The server keeps the frame, caption and close button, so the app never
      * implements window management. */
     if (gui_is_client((uint32_t)slot) &&
-        px >= wm_client_x(wi.x) && py >= wm_client_y(wi.y) &&
+        px >= wm_client_x(wi.x) && py >= win_client_y(&wi) &&
         px < wm_client_x(wi.x) + wm_client_w(wi.w) &&
-        py < wm_client_y(wi.y) + wm_client_h(wi.h))
+        py < win_client_y(&wi) + win_client_h(&wi))
     {
-        uint32_t lx = px - wm_client_x(wi.x), ly = py - wm_client_y(wi.y);
+        uint32_t lx = px - wm_client_x(wi.x), ly = py - win_client_y(&wi);
         client_grab = slot;
         gui_send_event((unsigned long)wm_owner((uint32_t)slot), GUI_EV_MOUSE_DOWN,
                        (uint32_t)slot, (lx << 16) | ly, 1u);
@@ -4774,10 +5310,10 @@ static void gui_mouse_press(uint32_t px, uint32_t py)
          (uint32_t)slot == MINES_WIN_ID || (uint32_t)slot == PAINT_WIN_ID ||
          (uint32_t)slot == SOL_WIN_ID || (uint32_t)slot == CHARMAP_WIN_ID ||
          (uint32_t)slot == BROWSER_WIN_ID) &&
-        px >= wm_client_x(wi.x) && py >= wm_client_y(wi.y) &&
-        px < wm_client_x(wi.x) + wm_client_w(wi.w) && py < wm_client_y(wi.y) + wm_client_h(wi.h))
+        px >= wm_client_x(wi.x) && py >= win_client_y(&wi) &&
+        px < wm_client_x(wi.x) + wm_client_w(wi.w) && py < win_client_y(&wi) + win_client_h(&wi))
     {
-        uint32_t lx = px - wm_client_x(wi.x), ly = py - wm_client_y(wi.y);
+        uint32_t lx = px - wm_client_x(wi.x), ly = py - win_client_y(&wi);
         if ((uint32_t)slot == EXPLORER_WIN_ID)
             explorer_click(lx, ly);
         else if ((uint32_t)slot == EDITOR_WIN_ID)
@@ -4806,32 +5342,43 @@ static void gui_mouse_press(uint32_t px, uint32_t py)
 static void gui_mouse_press_right(uint32_t px, uint32_t py)
 {
     wm_info_t wi;
-    int slot = wm_hit(px, py);
+    int slot;
+
+    /* Modals and menus own the input: a right press only dismisses an open
+     * menu, and cannot reach a window under a dialog. */
+    if (mbox_open || run_open)
+        return;
+    if (open_menu_win >= 0)
+    {
+        menu_popup_close();
+        return;
+    }
+    slot = wm_hit(px, py);
     if (slot < 0 || wm_get((uint32_t)slot, &wi) != 0)
         return;
     if (gui_is_client((uint32_t)slot))
     {
-        if (px < wm_client_x(wi.x) || py < wm_client_y(wi.y) ||
+        if (px < wm_client_x(wi.x) || py < win_client_y(&wi) ||
             px >= wm_client_x(wi.x) + wm_client_w(wi.w) ||
-            py >= wm_client_y(wi.y) + wm_client_h(wi.h))
+            py >= win_client_y(&wi) + win_client_h(&wi))
             return;
         wm_raise((uint32_t)slot);
         gui_send_event((unsigned long)wm_owner((uint32_t)slot), GUI_EV_MOUSE_DOWN,
                        (uint32_t)slot,
                        ((px - wm_client_x(wi.x)) << 16) |
-                           (py - wm_client_y(wi.y)),
+                           (py - win_client_y(&wi)),
                        2u);
         frame_dirty = 1;
         return;
     }
     if ((uint32_t)slot != MINES_WIN_ID)
         return;
-    if (px < wm_client_x(wi.x) || py < wm_client_y(wi.y) ||
+    if (px < wm_client_x(wi.x) || py < win_client_y(&wi) ||
         px >= wm_client_x(wi.x) + wm_client_w(wi.w) ||
-        py >= wm_client_y(wi.y) + wm_client_h(wi.h))
+        py >= win_client_y(&wi) + win_client_h(&wi))
         return;
     wm_raise((uint32_t)slot);
-    mines_click_right(px - wm_client_x(wi.x), py - wm_client_y(wi.y));
+    mines_click_right(px - wm_client_x(wi.x), py - win_client_y(&wi));
     frame_dirty = 1;
 }
 
@@ -4854,6 +5401,63 @@ static void gui_find_input(volatile uint32_t **m, volatile uint32_t **k)
 }
 
 /* ---- keyboard event handler ------------------------------------------- */
+
+/* Keys while a window menu is open: arrows move between bars/rows, Enter
+ * chooses, Esc closes, a mnemonic letter chooses its row, anything else
+ * dismisses the menu and is swallowed (98 does the same). Returns 1 because
+ * the menu owns every key while it is up. */
+static int gui_menu_key(uint16_t code)
+{
+    char ch;
+
+    if (open_menu_win < 0)
+        return 0;
+    if (code == KEY_ESC)
+    {
+        menu_popup_close();
+        return 1;
+    }
+    if (code == KEY_LEFT || code == KEY_RIGHT)
+    {
+        int n = (int)menus[open_menu_win].nbars;
+        if (n > 0)
+        {
+            int bar = (open_menu_bar + (code == KEY_LEFT ? n - 1 : 1)) % n;
+            menu_popup_open(open_menu_win, bar);
+        }
+        return 1;
+    }
+    if (code == KEY_UP || code == KEY_DOWN)
+    {
+        int nx = menu_item_next(&menus[open_menu_win], (uint32_t)open_menu_bar,
+                                open_menu_item, code == KEY_UP ? -1 : 1);
+        if (nx >= 0 && nx != open_menu_item)
+        {
+            open_menu_item = nx;
+            frame_dirty = 1;
+        }
+        return 1;
+    }
+    if (code == KEY_ENTER || code == 96 /* KEY_KPENTER */ || code == KEY_SPACE)
+    {
+        menu_popup_activate();
+        return 1;
+    }
+    ch = keycode_to_ascii(code, &kbd_mods);
+    if (ch != 0)
+    {
+        int item = menu_item_mnemonic(&menus[open_menu_win], (uint32_t)open_menu_bar, ch);
+        if (item >= 0)
+        {
+            open_menu_item = item;
+            menu_popup_activate();
+            return 1;
+        }
+    }
+    menu_popup_close();
+    return 1;
+}
+
 static void gui_handle_key(uint16_t code, uint32_t value)
 {
     int pressed = (value != 0); /* 2 is the Linux input repeat value */
@@ -4866,6 +5470,20 @@ static void gui_handle_key(uint16_t code, uint32_t value)
     u_log_once(&key_announced, "GUI: KEY\n");
     update_modifiers(&kbd_mods, code, pressed);
 
+    /* Message box first: it is the topmost modal, so Enter answers OK and
+     * Esc answers Cancel (or OK when there is no Cancel). Releases are
+     * dropped, exactly as the Run dialog does. */
+    if (mbox_open)
+    {
+        if (!pressed)
+            return;
+        if (code == KEY_ESC)
+            mbox_close(mbox_buttons > 1u ? GUI_MBOX_CANCEL : GUI_MBOX_OK);
+        else if (code == KEY_ENTER || code == 96 /* KEY_KPENTER */ || code == KEY_SPACE)
+            mbox_close(GUI_MBOX_OK);
+        return;
+    }
+
     /* Modal surface: the dialog owns the keyboard while it is open, so a
      * half-typed command can never reach the TTY. Release events are dropped
      * too - there is nothing for the console to un-press. */
@@ -4873,6 +5491,15 @@ static void gui_handle_key(uint16_t code, uint32_t value)
     {
         if (pressed)
             run_key(code);
+        return;
+    }
+
+    /* An open window menu owns every key until it closes: a press acts on
+     * it and a release is swallowed so the app never sees half a gesture. */
+    if (open_menu_win >= 0)
+    {
+        if (pressed)
+            (void)gui_menu_key(code);
         return;
     }
 
@@ -4919,6 +5546,28 @@ static void gui_handle_key(uint16_t code, uint32_t value)
         start_open = 0;
         menu_hover = -1;
         frame_dirty = 1;
+    }
+
+    /* Alt+letter opens the matching title of the focused window's menu, the
+     * other half of 98's menu keyboard model (the arrows then move inside
+     * it). Only a window that declared a menu can claim the key; everything
+     * else falls through to the shortcuts and the app. */
+    if (pressed && kbd_mods.alt && !kbd_mods.ctrl)
+    {
+        char ach = keycode_to_ascii(code, &kbd_mods);
+        int foc = wm_focused();
+        wm_info_t fwi;
+        if (ach != 0 && ach != ' ' && foc >= 0 && wm_get((uint32_t)foc, &fwi) == 0 &&
+            fwi.menubar)
+        {
+            int bar = menu_bar_mnemonic(&menus[foc], ach);
+            if (bar >= 0)
+            {
+                (void)wm_set_focus(foc);
+                menu_popup_open(foc, bar);
+                return;
+            }
+        }
     }
 
     /* Desktop shortcuts the display server consumes instead of forwarding.
@@ -5065,7 +5714,7 @@ static void gui_input_event(const volatile struct virtio_input_event *ev, int *m
                         gui_is_client((uint32_t)client_grab))
                     {
                         int32_t lx = (int32_t)mouse.x - (int32_t)wm_client_x(cw.x);
-                        int32_t ly = (int32_t)mouse.y - (int32_t)wm_client_y(cw.y);
+                        int32_t ly = (int32_t)mouse.y - (int32_t)win_client_y(&cw);
                         if (lx < 0)
                             lx = 0;
                         if (ly < 0)

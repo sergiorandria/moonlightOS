@@ -262,8 +262,8 @@ Windows 98 stack maps like this:
 | Message queue / `WndProc` | none: the event loop calls per-app handlers directly (`desktop_window_key`, `gui_mouse_press`) | **absent** |
 | Child controls / `WM_COMMAND` | `userspace/gui/ctrl.h` (`ctrl_list_t`: type, id, rect, state, Tab order, hit test, activation) used by Calculator | **built** (model + one consumer) |
 | Non-client frame | `chrome.h` (24 px caption, 3 px border, Close/Minimize buttons, title), painted by `gui_hw.c` | built; no resize/maximize |
-| Menus | `chrome.h` Start menu model (11 rows, hover, keyboard); no per-window menu bar | partial |
-| Dialogs | modal Run dialog (server-owned text field + OK/Cancel); no common dialog library | partial |
+| Menus | `gui/menu.h` model (4 bars, 12 rows, 16-byte labels, 16-bit command ids) painted and hit-tested by the server; Editor and Paint declare their bars | built, per window |
+| Dialogs | modal Run box and a common message box (OK / OK-Cancel), both server-owned; no file dialogs yet | partial |
 | Common controls | `surf_button`, `surf_bevel`, `surf_text_grid` are painting primitives, not control objects | partial (now with `ctrl.h`) |
 | `explorer.exe` shell + taskbar | in-server desktop/Explorer/Recycle Bin/taskbar/Start menu; one button per open window | built, in-process |
 | Shell namespace (COM) | fixed `ex_nodes[12]` model with delete/restore LIFO | simplified |
@@ -298,6 +298,17 @@ Four increments were driven by the Win98 evidence rather than by taste:
    WM window, so its title band is painted with the desktop frame. It now
    tracks `wm_focused()` the way `lfb_window()` does, so the console greys
    out while an application owns the keyboard.
+5. **Per-window menus and a common message box.** `notepad.exe`'s menu
+   template supplies the four-bar shape and the checked/grayed idiom, and
+   `user32`'s WindowMetrics menu height (−285 twips ≈ 19 px, rounded up by
+   the 16 px cell) fixes the 20 px band. The band is non-client, so the
+   outer window grows while the client stays 392×231 (Editor) and
+   400×300 (Paint). An app sends one compact record per bar/row
+   (`gui/menu.h`); the server owns the titles, popup, hover, arrows,
+   Esc/Enter, mnemonics and Alt+letter, and answers with `GUI_EV_COMMAND`
+   carrying the id — the `WM_COMMAND` message shape §7 asks for. Message
+   boxes reuse the Run box's server-owned modal and answer with
+   `GUI_EV_MBOX`. Pinned by `tests/test_menu.c` and `tests/test_gui.c`.
 
 ## 6. What is deliberately not copied
 
@@ -323,14 +334,17 @@ Four increments were driven by the Win98 evidence rather than by taste:
    `gui_mouse_press`.
 2. **Message-shaped app callbacks** (`WM_PAINT`, `WM_SIZE`, `WM_KEYDOWN`,
    `WM_COMMAND`) over the existing handlers, so controls can notify parents
-   by id the way `WM_COMMAND` does.
+   by id the way `WM_COMMAND` does. The menu bar already delivers
+   `GUI_EV_COMMAND` by id (§5.5); paint, size and key messages are the
+   missing half.
 3. **Dynamic layout** (`WM_SIZE` in every app) before any resize/maximize
    feature; without it a larger client area has nothing to show.
 4. **A clipboard service** in the display server (text first, then a
    format list) so Character Map, Editor and Paint share data instead of
    typing into the console.
-5. **Common dialogs** (message box, file open/save) as compositions of
-   `ctrl.h`, the shell model and the VFS.
+5. **File dialogs** (open/save) as compositions of `ctrl.h`, the shell
+   model and the VFS; the message box already shares the Run box's modal
+   shape.
 
 Each of these is a separate, testable increment; none of them requires
 changing the microkernel's display invariant (one LFB writer, tid 10).

@@ -363,6 +363,30 @@ int main(void) {
     CHECK(wm_drag_y(200, 10, 100) == 190);
     CHECK(wm_drag_y(5, 10, 100) == 0);
     CHECK(wm_drag_y(590, 10, 100) == 470); /* taskbar edge: 570 - h */
+    /* A menu band is extra NON-CLIENT height: the outer rect grows by
+     * CHROME_MENUBAR_H and the client keeps its size and position relative
+     * to the caption. The surface cap still applies to the client. */
+    CHECK(CHROME_MENUBAR_H == 20);
+    CHECK(wm_client_y_menu(60, 0) == 84);
+    CHECK(wm_client_y_menu(60, 1) == 104);
+    CHECK(wm_client_h_menu(200, 0) == 173);
+    CHECK(wm_client_h_menu(200, 1) == 153);
+    CHECK(wm_client_h_menu(47, 1) == 0); /* caption alone: no client row */
+    CHECK(WM_MAX_H == 347);              /* 300 client + caption + band */
+    CHECK(wm_client_h_menu(WM_MAX_H, 1) == 300);
+    CHECK(wm_place_ok(0, 0, 100, WM_MAX_H));
+    CHECK(!wm_place_ok(0, 0, 100, WM_MAX_H + 1u));
+    /* Common message box: centred in the work area, right-aligned buttons. */
+    CHECK(chrome_mbox_x() == 220 && chrome_mbox_y() == 210);
+    CHECK(chrome_mbox_text_x() == 232 && chrome_mbox_text_y() == 248);
+    CHECK(chrome_mbox_btn_y() == 325);
+    CHECK(chrome_mbox_btn_x(2, 0) == 412 && chrome_mbox_btn_x(2, 1) == 493);
+    CHECK(chrome_mbox_btn_x(1, 0) == 493);
+    CHECK(chrome_mbox_btn_hit(420, 330, 2) == 0);
+    CHECK(chrome_mbox_btn_hit(500, 330, 2) == 1);
+    CHECK(chrome_mbox_btn_hit(420, 330, 1) == -1); /* OK-only: button moved right */
+    CHECK(chrome_mbox_btn_hit(500, 330, 1) == 0);
+    CHECK(chrome_mbox_in_dialog(220, 210) && !chrome_mbox_in_dialog(219, 210));
     /* display RPC tags and 12-bit colour expansion. */
     CHECK(GUI_RPC_FILL == 6u);
     CHECK(GUI_RPC_WM_CREATE == 7u && GUI_RPC_WM_DESTROY == 8u);
@@ -373,6 +397,11 @@ int main(void) {
     CHECK(GUI_RPC_WM_TEXT_RGB == 17u);
     /* DRAIN is the batch flush (reply, no present); COMPOSE is the frame. */
     CHECK(GUI_RPC_DRAIN == 22u);
+    CHECK(GUI_RPC_WM_MENU == 23u && GUI_RPC_WM_MSG == 24u);
+    CHECK(GUI_WM_MENUBAR == 0x1u);
+    CHECK(GUI_MSG_MORE == 0x80000000u && GUI_MSG_QUESTION == 0x40000000u);
+    CHECK(GUI_EV_COMMAND == 0xE007u && GUI_EV_MBOX == 0xE008u);
+    CHECK(GUI_MBOX_OK == 1u && GUI_MBOX_CANCEL == 2u);
     /* Silent paint rides a tag bit, so masking it must give the tag back and
      * leave the id in word 0 untouched: an app batches calls by ASEND with
      * this flag and the server still routes them by (tag, id). */
