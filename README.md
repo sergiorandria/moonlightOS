@@ -42,9 +42,9 @@ tools/run_qemu.sh --gdb  # GDB on :1234
   `gui`, the `sh/moonsh` shell, `example/` (`hello`, `ls`, `cat`, `echo`,
   `linux_demo`), and the driver compartments (`uart`, `plic`, `timer`, `rtc`,
   `power`, `block`, `vga`, `virtio_net`) validated against the ABI headers.
-  `qrexec_server`, `adminvm`, `firewall`, `net`, `vfs_server` and
-  `sched_server` are staged, not in the boot image
-  (`userspace/STAGING.md`). See `docs/BUILD.md` for the build gates.
+  `qrexec_server`, `adminvm`, `firewall`, `vfs_server` and `sched_server`
+  are staged, not in the boot image (`userspace/STAGING.md`; `net` ships as
+  initrd 6). See `docs/BUILD.md` for the build gates.
 - `tests/` - host-sim unit tests; `tools/verify.sh` is the single verification
   entry point (host unit tests, production gates, Isabelle, kernel build,
   QEMU smoke).
@@ -61,28 +61,31 @@ tools/run_qemu.sh --gdb  # GDB on :1234
 The shipped system runs in **32 MB of guest RAM**, which is the supported
 floor (`tools/run_qemu.sh`, override with `MEM=64M` if needed). The physical
 map is fixed: kernel image at `0x80000000`, per-thread stacks at
-`0x81000000` (2 MB region), the 128×4 KiB frame pool at `0x81600000`, and the
-4 MB compositor arena at `0x81800000` — the highest mapped byte is
-`0x81C00000`, leaving 4 MB of the 32 MB spare. The LFB is device VRAM
-(`0x40000000`), not guest RAM.
+`0x81000000` (2 MB region), the 256×4 KiB frame pool at `0x81600000`, the
+6 MB compositor arena at `0x81800000`, and the two window-surface segments
+at `0x81700000`/`0x81E01000` plus the read-only RTC page at `0x81E00000`.
+The map reaches `0x82000000`, the top of the 32 MB floor. The LFB is device
+VRAM (`0x40000000`), not guest RAM.
 
 ## What boots
 
 `tools/run_qemu.sh` boots OpenSBI → the v2 kernel → U-mode services and two
 in-kernel demo threads. The initrd spawns `mem_server` (tid 2), `shell` (1),
-`console` (3), `tty` (4), `vault` (8, qube 6), `cryptblk` (9, qube 7) and
-`gui` (10); every other thread stays in qube 0. The console renders through
-`gui`, which owns the display; thread 0 sends the `WM_CREATE`/`WM_FILL`/
-`WM_TEXT`/`COMPOSE` demo calls and parks, while thread 7 runs the capability
-probe (including a deliberate cross-thread stack read that must fault). The
-shell reaches the `moonsh` prompt, accepts injected keyboard input, and
+`console` (3), `tty` (4), `net` (6), `vault` (8, qube 6), `cryptblk`
+(9, qube 7) and `gui` (10); every other thread stays in qube 0, and app
+compartments (tids 11–19) are spawned on demand by the desktop. The console
+renders through `gui`, which owns the display; thread 0 sends the
+`WM_CREATE`/`WM_FILL`/`WM_TEXT`/`COMPOSE` demo calls and parks, while
+thread 7 runs the capability probe (including a deliberate cross-thread
+stack read that must fault). The shell reaches the `moonsh` prompt, accepts
+injected keyboard input, and
 `poweroff` halts the machine through SBI SRST.
 
 Transcript markers the smoke asserts include `satp Sv39 on`,
 `K9: trap guard unmapped`, `entering U-mode`, `INPUT: kbd found`,
 `INPUT: mouse found`, `GUI: bochs 800x600x32`,
 `DEVMMIO: owner pages distinct`, `[spawn] ... ELF ok` for each service,
-`Services: mem+console+tty+vault+cryptblk+gui up`, `GUI: desktop ready`,
+`Services: mem+console+tty+vault+cryptblk+gui+net up`, `GUI: desktop ready`,
 `GUI: composed ok`, `CRYPT: rw ok`, `SHELL: moonsh prompt up`, and
 `POWER: shutdown requested`.
 

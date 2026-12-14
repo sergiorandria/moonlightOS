@@ -1178,9 +1178,13 @@ or `kernel/include`.
 |---|---|
 | `0x80000000` | kernel image (text RX, data RW, no U) |
 | `0x81000000` + 2 MB | private per-thread stacks (`kernel/stack_layout.h`) |
-| `0x81600000` + 512 KB | frame pool, `V2_FRAMES_MAX` 128 × 4 KiB |
-| `0x81800000` + 6 MB | compositor arena (three 2 MB U-mode leaves) |
+| `0x81600000` + 1 MB | frame pool, `V2_FRAMES_MAX` 256 × 4 KiB |
+| `0x81700000` + 1 MB | window-surface segment 1 (PA; VA `0x82000000`) |
+| `0x81800000` + 6 MB | compositor arena: desktop + window segment 0 (three 2 MB U-mode leaves) |
+| `0x81E00000` + 4 KiB | Goldfish RTC page (read-only, tid 10) |
+| `0x81E01000` + `0x1FF000` | window-surface segment 2 (PA; VA `0x82200000`) |
 | `0x40000000` | bochs LFB — device VRAM, not guest RAM |
 
-The highest mapped byte is `0x81E00000`, so 32 MB boots with 2 MB spare and
-the same image runs unchanged on larger `-m` values.
+The fixed map ends at `0x82000000`, the top of the 32 MB floor, so the floor
+is exactly allocated; larger `-m` values add RAM the map does not use and the
+same image runs unchanged there.

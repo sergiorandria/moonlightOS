@@ -39,9 +39,10 @@ fi
 CHERI_ARGS="-M virt"
 
 # Guest RAM. 32M is the supported floor and the default: the fixed physical
-# map (kernel image at 0x80000000, stacks at 0x81000000, frame pool at
-# 0x81600000, 4M compositor arena at 0x81800000) tops out at 0x81C00000, so
-# 32M leaves 4M spare. Override with MEM=64M etc. for experiments.
+# map (kernel image 0x80000000, stacks 0x81000000, frame pool 0x81600000,
+# window segment 0x81700000, 6M compositor arena 0x81800000, RTC page
+# 0x81E00000, window segment 0x81E01000) ends at 0x82000000, the top of 32M.
+# Override with MEM=64M etc. for experiments.
 MEM=${MEM:-32M}
 
 # Display handling: use a window if DISPLAY/WAYLAND_DISPLAY is set,

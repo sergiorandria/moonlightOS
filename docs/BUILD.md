@@ -98,8 +98,10 @@ tools/build_qemu.sh           # alias for `make -C kernel`
 Guest RAM defaults to **32M** (`MEM=64M tools/run_qemu.sh` overrides it):
 32 MB is the supported floor and the image is identical at larger sizes. The
 fixed physical map is kernel image `0x80000000`, stacks `0x81000000`, frame
-pool `0x81600000`, compositor arena `0x81800000` — the top mapped byte is
-`0x81C00000`, so 32 MB boots with 4 MB spare. The LFB lives in device VRAM at
+pool `0x81600000` (1 MB), window-surface segment 1 `0x81700000`, compositor
+arena `0x81800000` (6 MB), the read-only RTC page `0x81E00000`, and
+window-surface segment 2 `0x81E01000`. It ends at `0x82000000`, the top of
+the 32 MB floor. The LFB lives in device VRAM at
 `0x40000000` and costs no guest RAM. The 256M file
 `kernel/build/moonlight-disk.img` is the FDE block disk, not RAM.
 

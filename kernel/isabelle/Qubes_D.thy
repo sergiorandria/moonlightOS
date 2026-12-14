@@ -22,7 +22,7 @@ begin
      not modeled here.
    - Kernel stamps are total label functions L (qube_of[tid]); U-mode
      cannot forge the (tid, qube) pair, mirroring the RECV stamp.
-   - V2_D.thy frame/slot bounds track the C build: max_frames = 128,
+   - V2_D.thy frame/slot bounds track the C build: max_frames = 256,
      max_slots = 64. This theory does not depend on V2_D frame bounds; its
      sector math uses FDE_NSECTORS only. verify.sh [2a/4] fails on drift.
    - T_KEY moves by GRANT (vault PT_ALLOC + WRITE + GRANT R-only slot 20

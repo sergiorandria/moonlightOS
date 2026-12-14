@@ -35,6 +35,8 @@ are referenced by that plan.
 > `max_slots` 64), `init_dstate` installs `min max_frames max_slots` roots
 > exactly like `v2_caps_init`, and the gate's `[2a/4]` text check fails on
 > any drift between the eleven Isabelle constants and their `#define`s.
+> Both capacities have since grown (`NTHREADS` 20, `V2_FRAMES_MAX` 256); the
+> same check keeps the model and the C headers equal at the current values.
 > This does **not** prove full refinement; it removes the constant drift
 > that made the "refined C implementation" wording false.
 >
@@ -197,7 +199,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 | V2 | **Critical** | **FIXED 2026-10-27 (R0.2, R0.7).** Kernel artifacts are deleted before the build; a failed build cannot leave a stale `moonlight.elf` for QEMU, and the build failure is fatal. | `tools/verify.sh` kernel stage |
 | V3 | **High** | **FIXED 2026-10-27 (R0.4).** QEMU markers are exact-line (`grep -qxF`), and "Services: … up" prints only when every spawn succeeded (otherwise `Services: INCOMPLETE`). | `tools/verify.sh:686-772`, `kernel/kboot.c:184-186` |
 | V4 | **High** | **FIXED 2026-10-27 (R0.3).** The module budget derives `SRC_C`/`SRC_S` from `kernel/Makefile` (fail closed if extraction is empty), so no linked TU escapes the cap or the analysis pass. | `tools/verify.sh:290-347` |
-| V5 | **High** | **FIXED 2026-11-06 (R5.1).** The four drifts are corrected (`max_threads` 11, `max_ipc_q` 32, `max_frames` 128, `max_slots` 64) and `init_dstate` installs `min max_frames max_slots` roots, matching `v2_caps_init`. `tools/verify.sh` `[2a/4]` parses eleven Isabelle `max_*`/`c_max_*` constants and their C macros and fails on any mismatch, so the "refined C implementation" claim is now gated. Scope: bounds only — not a full refinement proof. | `kernel/isabelle/V2_A.thy`, `V2_C.thy`, `V2_D.thy`, `Qubes_A.thy`, `Qubes_B.thy`; `tools/verify.sh` |
+| V5 | **High** | **FIXED 2026-11-06 (R5.1).** The four drifts are corrected (`max_threads` 11, `max_ipc_q` 32, `max_frames` 128, `max_slots` 64 — the values bridged at that date; `NTHREADS` is now 20 and `V2_FRAMES_MAX` 256, under the same check) and `init_dstate` installs `min max_frames max_slots` roots, matching `v2_caps_init`. `tools/verify.sh` `[2a/4]` parses eleven Isabelle `max_*`/`c_max_*` constants and their C macros and fails on any mismatch, so the "refined C implementation" claim is now gated. Scope: bounds only — not a full refinement proof. | `kernel/isabelle/V2_A.thy`, `V2_C.thy`, `V2_D.thy`, `Qubes_A.thy`, `Qubes_B.thy`; `tools/verify.sh` |
 | V6 | **High** | **FIXED 2026-10-27 (R0.6).** `kernel/Makefile` depends on `initrd_data.c`, regenerating it from current ELFs before the kernel build; §1e2 regenerates and fails if the committed blob differs. | `kernel/Makefile`, `tools/verify.sh:100-125` |
 | V7 | **High** | Docs drift — **instances corrected 2026-12-14** (`BUILD.md` initrd order + `Services:` marker, `STAGING.md` net/capacities, D5/D6 below); remains open as the standing docs-truth rule: every marker/path a doc names must exist, checked per change. | `docs/BUILD.md`, `userspace/STAGING.md`, `CONTRIBUTING.md` ("docs in the same commit") |
 | V8 | **Med** | **FIXED 2026-10-27 (R0.3).** The ungated real tests (tcp, elf, frames, qube_destroy_auth, …) are in §1f with sanitizer pins, the v1-rot tests are gone, and the committed x86-64 `test_v2ipc` binary is no longer in the tree. | `tools/verify.sh:234-280,407-428` |
