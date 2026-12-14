@@ -45,6 +45,7 @@
 
 #include "calc.h"
 #include "chrome.h"
+#include "chrome_win.h"
 #include "clock.h"
 #include "compositor.h"
 #include "ctrl.h"
@@ -2843,10 +2844,103 @@ static void lfb_blit_desktop(const wm_info_t *win, int n, uint32_t y0, uint32_t 
  * while the display was reading it). The back frame is one frame stale, so a
  * partial repaint is impossible by construction: every present is a full
  * recompose, and damage tracking only decides WHEN to compose. */
+/* ---- chrome-owned modal windows: the registry ------------------------- *
+ * Server-owned dialogs (message box, Run dialog, future file dialogs) are
+ * not WM windows: they have no surface, no z-order slot and no owner app.
+ * What they share is a lifecycle the input paths must respect — while one
+ * is open it paints last, swallows presses and keys, and blocks input to
+ * everything below it. That lifecycle is this table, so adding a modal is
+ * one descriptor (open test + paint + press + key), not another branch
+ * scattered through gui_mouse_press/gui_handle_key.
+ *
+ * Order is paint order (bottom first); input scans it topmost-first, so
+ * the LAST open entry wins, exactly as the hand-written branches did.
+ * `over_taskbar` marks the entries that also swallow taskbar presses (the
+ * message box): they are dispatched before the taskbar hit test, the rest
+ * after it (the Run dialog still lets the taskbar work). The Start panel
+ * and window-menu popups are deliberately not here: they are non-modal
+ * overlays coupled to the taskbar/menu state, not dialogs. */
+
+static int mbox_is_open(void) { return mbox_open; }
+static int run_is_open(void) { return run_open; }
+
+static int mbox_press(uint32_t px, uint32_t py)
+{
+    int b = chrome_mbox_btn_hit(px, py, mbox_buttons);
+    if (b == (int)CHROME_MBOX_BTN_OK)
+        mbox_close(GUI_MBOX_OK);
+    else if (b == (int)CHROME_MBOX_BTN_CANCEL)
+        mbox_close(GUI_MBOX_CANCEL);
+    return 1; /* modal: any other press is swallowed here too */
+}
+
+static int mbox_key(uint16_t code, int pressed)
+{
+    if (!pressed)
+        return 1; /* releases are dropped, as the Run dialog does */
+    if (code == KEY_ESC)
+        mbox_close(mbox_buttons > 1u ? GUI_MBOX_CANCEL : GUI_MBOX_OK);
+    else if (code == KEY_ENTER || code == 96 /* KEY_KPENTER */ || code == KEY_SPACE)
+        mbox_close(GUI_MBOX_OK);
+    return 1;
+}
+
+static int run_press(uint32_t px, uint32_t py)
+{
+    if (chrome_run_btn_hit(px, py) == (int)CHROME_RUN_BTN_OK)
+        run_submit();
+    else
+        run_close();
+    return 1;
+}
+
+static int run_key_wrap(uint16_t code, int pressed)
+{
+    if (pressed)
+        run_key(code);
+    return 1;
+}
+
+static const chrome_win_t chrome_wins[] = {
+    {"run", run_is_open, lfb_run_dialog, run_press, run_key_wrap, 0},
+    {"message", mbox_is_open, lfb_mbox, mbox_press, mbox_key, 1},
+};
+#define CHROME_WIN_N (sizeof(chrome_wins) / sizeof(chrome_wins[0]))
+
+/* The topmost open modal, or NULL (selection logic: chrome_win.h). */
+static const chrome_win_t *chrome_win_active(void)
+{
+    int i = chrome_win_pick(chrome_wins, CHROME_WIN_N, CHROME_WIN_ANY);
+    return i >= 0 ? &chrome_wins[i] : 0;
+}
+
+static int chrome_win_modal_open(void)
+{
+    return chrome_win_active() != 0;
+}
+
+/* Press dispatch. over_taskbar_only != 0 asks the pick for an over-taskbar
+ * entry (the pre-taskbar call); 0 asks for an under-taskbar one (the
+ * post-taskbar call). 1 = consumed. */
+static int chrome_win_press(uint32_t px, uint32_t py, int over_taskbar_only)
+{
+    int i = chrome_win_pick(chrome_wins, CHROME_WIN_N,
+                            over_taskbar_only ? CHROME_WIN_OVER : CHROME_WIN_UNDER);
+    return i >= 0 ? chrome_wins[i].press(px, py) : 0;
+}
+
+/* Key dispatch, topmost-first. 1 = consumed (the modal owns the key). */
+static int chrome_win_key(uint16_t code, int pressed)
+{
+    int i = chrome_win_pick(chrome_wins, CHROME_WIN_N, CHROME_WIN_ANY);
+    return i >= 0 ? chrome_wins[i].key(code, pressed) : 0;
+}
+
 static void gui_present(void)
 {
     uint32_t ids[WM_N];
     wm_info_t win[WM_N];
+    uint32_t i;
     int n = wm_order(ids, WM_N);
     int m = 0;
     /* The caption band shows FOCUS, not z-order: a window can be on top and
@@ -2871,10 +2965,9 @@ static void gui_present(void)
     if (start_open)
         lfb_start_panel(menu_hover);
     lfb_menu_popup();
-    if (run_open)
-        lfb_run_dialog();
-    if (mbox_open)
-        lfb_mbox();
+    for (i = 0; i < CHROME_WIN_N; i++) /* bound: CHROME_WIN_N */
+        if (chrome_wins[i].is_open())
+            chrome_wins[i].paint();
     cursor_draw();
 
     /* Flip: the frame just composed becomes the visible 600-row half. */
@@ -3188,17 +3281,12 @@ static void gui_mouse_press(uint32_t px, uint32_t py)
     drag_slot = -1;
     resize_slot = -1;
 
-    /* The message box is the topmost modal: a press on a button answers it,
-     * any other press is swallowed so it cannot reach the window below. */
-    if (mbox_open)
-    {
-        int b = chrome_mbox_btn_hit(px, py, mbox_buttons);
-        if (b == (int)CHROME_MBOX_BTN_OK)
-            mbox_close(GUI_MBOX_OK);
-        else if (b == (int)CHROME_MBOX_BTN_CANCEL)
-            mbox_close(GUI_MBOX_CANCEL);
+    /* The topmost modal class that also blocks the taskbar (the message
+     * box) answers first: a press on its button answers it, any other
+     * press is swallowed so it cannot reach the window — or the taskbar —
+     * below. */
+    if (chrome_win_press(px, py, 1))
         return;
-    }
 
     if (chrome_in_taskbar(py))
     {
@@ -3248,17 +3336,12 @@ static void gui_mouse_press(uint32_t px, uint32_t py)
         return;
     }
 
-    /* The Run dialog is modal: OK runs, Cancel or anywhere outside dismisses.
-     * Checked before every other hit test, so the press that closes it cannot
-     * also activate an icon or raise a window underneath. */
-    if (run_open)
-    {
-        if (chrome_run_btn_hit(px, py) == (int)CHROME_RUN_BTN_OK)
-            run_submit();
-        else
-            run_close();
+    /* The remaining modal classes (the Run dialog): OK runs, Cancel or
+     * anywhere outside dismisses. Checked after the taskbar (which stays
+     * live under Run) but before every other hit test, so the press that
+     * closes it cannot also activate an icon or raise a window beneath. */
+    if (chrome_win_press(px, py, 0))
         return;
-    }
 
     /* An open window menu is modal for one press: it either chooses a row,
      * switches bars or dismisses, and never also reaches what is underneath. */
@@ -3459,7 +3542,7 @@ static void gui_mouse_press_right(uint32_t px, uint32_t py)
 
     /* Modals and menus own the input: a right press only dismisses an open
      * menu, and cannot reach a window under a dialog. */
-    if (mbox_open || run_open)
+    if (chrome_win_modal_open())
         return;
     if (open_menu_win >= 0)
     {
@@ -3574,29 +3657,13 @@ static void gui_handle_key(uint16_t code, uint32_t value)
     u_log_once(&key_announced, "GUI: KEY\n");
     update_modifiers(&kbd_mods, code, pressed);
 
-    /* Message box first: it is the topmost modal, so Enter answers OK and
-     * Esc answers Cancel (or OK when there is no Cancel). Releases are
-     * dropped, exactly as the Run dialog does. */
-    if (mbox_open)
-    {
-        if (!pressed)
-            return;
-        if (code == KEY_ESC)
-            mbox_close(mbox_buttons > 1u ? GUI_MBOX_CANCEL : GUI_MBOX_OK);
-        else if (code == KEY_ENTER || code == 96 /* KEY_KPENTER */ || code == KEY_SPACE)
-            mbox_close(GUI_MBOX_OK);
+    /* Chrome-owned modals first (message box, then Run dialog, topmost
+     * first): Enter answers OK and Esc answers Cancel (or OK when there
+     * is no Cancel); the Run dialog owns every key while it is open, so a
+     * half-typed command can never reach the TTY. Releases are dropped by
+     * both — there is nothing for the console to un-press. */
+    if (chrome_win_key(code, pressed))
         return;
-    }
-
-    /* Modal surface: the dialog owns the keyboard while it is open, so a
-     * half-typed command can never reach the TTY. Release events are dropped
-     * too - there is nothing for the console to un-press. */
-    if (run_open)
-    {
-        if (pressed)
-            run_key(code);
-        return;
-    }
 
     /* An open window menu owns every key until it closes: a press acts on
      * it and a release is swallowed so the app never sees half a gesture. */

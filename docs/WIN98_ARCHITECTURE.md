@@ -258,7 +258,7 @@ Windows 98 stack maps like this:
 | Win98 concept | MoonlightOS equivalent | Status |
 |---|---|---|
 | USER window manager | `userspace/gui/compositor.c` + `wm.h` (id-keyed windows, z-order, focus, minimize, drag, occlusion) | built, single-process |
-| Window class registry | none as a public class API: ids are fixed slots (`WM_N` 10, one per app plus the console), and each app creates and paints its own window through the `wm.h` RPCs | **absent** as a public class API |
+| Window class registry | `chrome_win.h` descriptors for chrome-owned modals (Run box, message box) dispatched by `gui_hw.c`; no public class API for apps | built for server modals (§5.9) |
 | Message queue / `WndProc` | none as a public message API: the server routes events to the owning compartment, and each app runs its own event loop (`apps/lib/app.h`) | **absent** |
 | Child controls / `WM_COMMAND` | `userspace/gui/ctrl.h` (`ctrl_list_t`: type, id, rect, state, Tab order, hit test, activation) used by the Calculator app | **built** (model + one consumer) |
 | Non-client frame | `chrome.h` (24 px caption, 3 px border, Close/Maximize/Minimize buttons, title), painted by `gui_hw.c` | built; border resize + maximize (§5.6) |
@@ -357,6 +357,16 @@ Four increments were driven by the Win98 evidence rather than by taste:
    substitution is gone, and it resizes/maximizes through the same path.
    Its text grid stays 640×400 cells in a larger client. Pinned by
    `tests/test_gui.c` (temp slot, console slot).
+9. **Window-class registry for chrome-owned windows.** The Run dialog and
+   the message box were hand-branched in five places (two press sites, key
+   routing, right-press guard, paint order). They are now rows in one
+   descriptor table (`chrome_win.h` shape, `gui_hw.c` table): open test,
+   paint, press, key, and an `over_taskbar` flag preserving the message
+   box's swallow-the-taskbar vs the Run dialog's taskbar-stays-live
+   split. Dispatch scans topmost-first; paint walks the table in order.
+   Adding the file dialog is one row plus its painters. The Start panel
+   and menu popups stay out (non-modal overlays). Selection logic pinned
+   by `tests/test_gui.c`.
 
 ## 6. What is deliberately not copied
 
@@ -379,18 +389,15 @@ Four increments were driven by the Win98 evidence rather than by taste:
 
 ## 7. Next steps this reference argues for
 
-1. **A window-class registry for chrome-owned windows** (Run box, message
-   box, future file dialogs) so adding a server-owned modal is data, not
-   another branch in `gui_mouse_press`.
-2. **Message-shaped app callbacks** (`WM_PAINT`, `WM_SIZE`, `WM_KEYDOWN`,
+1. **Message-shaped app callbacks** (`WM_PAINT`, `WM_SIZE`, `WM_KEYDOWN`,
    `WM_COMMAND`) over the existing handlers, so controls can notify parents
    by id the way `WM_COMMAND` does. The menu bar already delivers
    `GUI_EV_COMMAND` by id (§5.5) and size by `GUI_EV_SIZE` (§5.6); paint
    and key messages are the missing half.
-3. **A clipboard service** in the display server (text first, then a
+2. **A clipboard service** in the display server (text first, then a
    format list) so Character Map, Editor and Paint share data instead of
    typing into the console.
-4. **File dialogs** (open/save) as compositions of `ctrl.h`, the shell
+3. **File dialogs** (open/save) as compositions of `ctrl.h`, the shell
    model and the VFS; the message box already shares the Run box's modal
    shape.
 

@@ -6,6 +6,7 @@
 #include "../userspace/gui/pci.h"
 #include "../userspace/gui/surf.h"
 #include "../userspace/gui/chrome.h"
+#include "../userspace/gui/chrome_win.h"
 #include "../userspace/gui/cursor.h"
 #include "../userspace/gui/wm.h"
 #include "../userspace/gui/display.h"
@@ -17,6 +18,18 @@
 #include "../userspace/gui/text.h"
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (0)
+
+/* Fake chrome-win registry entries for the pick tests: three modals, open
+ * state driven by flags the test flips. */
+static int cw_open_flags[3];
+static int cw_open0(void) { return cw_open_flags[0]; }
+static int cw_open1(void) { return cw_open_flags[1]; }
+static int cw_open2(void) { return cw_open_flags[2]; }
+static const chrome_win_t cw_fake[] = {
+    {"under-a", cw_open0, 0, 0, 0, 0},
+    {"over", cw_open1, 0, 0, 0, 1},
+    {"under-b", cw_open2, 0, 0, 0, 0},
+};
 
 int main(void) {
     /* rect_off: origin, last pixel, stride. */
@@ -174,6 +187,32 @@ int main(void) {
     }
 
     /* ---- Windows 98 chrome metrics ---- */
+
+    /* Chrome-win registry pick: topmost open entry wins within each mode;
+     * the over/under split keeps the message-box-before-taskbar and
+     * run-after-taskbar dispatch apart. */
+    cw_open_flags[0] = cw_open_flags[1] = cw_open_flags[2] = 0;
+    CHECK(chrome_win_pick(cw_fake, 3, CHROME_WIN_ANY) == -1);
+    CHECK(chrome_win_pick(cw_fake, 3, CHROME_WIN_OVER) == -1);
+    CHECK(chrome_win_pick(cw_fake, 3, CHROME_WIN_UNDER) == -1);
+    CHECK(chrome_win_pick(NULL, 3, CHROME_WIN_ANY) == -1);
+    CHECK(chrome_win_pick(cw_fake, 0, CHROME_WIN_ANY) == -1);
+    cw_open_flags[0] = 1; /* bottom entry only */
+    CHECK(chrome_win_pick(cw_fake, 3, CHROME_WIN_ANY) == 0);
+    CHECK(chrome_win_pick(cw_fake, 3, CHROME_WIN_UNDER) == 0);
+    CHECK(chrome_win_pick(cw_fake, 3, CHROME_WIN_OVER) == -1);
+    cw_open_flags[1] = 1; /* + the over-taskbar entry */
+    CHECK(chrome_win_pick(cw_fake, 3, CHROME_WIN_ANY) == 1);
+    CHECK(chrome_win_pick(cw_fake, 3, CHROME_WIN_OVER) == 1);
+    CHECK(chrome_win_pick(cw_fake, 3, CHROME_WIN_UNDER) == 0);
+    cw_open_flags[2] = 1; /* + the topmost under entry */
+    CHECK(chrome_win_pick(cw_fake, 3, CHROME_WIN_ANY) == 2);
+    CHECK(chrome_win_pick(cw_fake, 3, CHROME_WIN_UNDER) == 2);
+    CHECK(chrome_win_pick(cw_fake, 3, CHROME_WIN_OVER) == 1);
+    cw_open_flags[2] = 0;
+    cw_open_flags[1] = 0; /* fall back down the stack */
+    CHECK(chrome_win_pick(cw_fake, 3, CHROME_WIN_ANY) == 0);
+    cw_open_flags[0] = 0;
     CHECK(CHROME_H == 24 && CHROME_BORDER == 3 && CHROME_TASKBAR_H == 30);
     CHECK(CHROME_WORK_H == 570);            /* taskbar band is never window space */
     CHECK(CHROME_BTN == 18 && CHROME_BTN_GAP == 2);
