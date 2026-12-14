@@ -515,14 +515,17 @@ ask for the same thing with `GUI_RPC_WM_RESIZE` (client size packed
 caps, pre-checks the surface pool, reallocates with rollback, and answers
 with the granted size. Creator and resizer share one path
 (`gui_window_apply_rect`): since S4h the client surface is allocated to
-fit at create, and a resize frees/allocs a fresh block, clears it to the
-page colour and sends `GUI_EV_SIZE` so the app relayouts before the user
-sees dead space. List/page apps stretch to the new client; fixed-content
-apps centre their natural layout. The console never resizes. Maximize
-runs the same path: the third caption button (dimmed and inert on the
-console) or a caption double-click toggles between the saved rect and
-the whole work area, committing its flag only after the surface grant;
-a maximized window does not drag or border-resize.
+fit at create, and a resize frees/allocs a fresh block, preserving the
+overlapping pixels through a temp-slot stash (only newly exposed strips
+take the clear colour), then sends `GUI_EV_SIZE` so the app relayouts.
+List/page apps stretch to the new client; fixed-content apps centre
+their natural layout; Paint keeps its drawing. The console's client is
+a pool surface too (640×400 at create), so it resizes and maximizes
+through the same path. Maximize runs the same path: the third caption
+button or a caption double-click (RTC-timed, with a press-count
+fallback when no RTC answers) toggles between the saved rect and the
+whole work area, committing its flag only after the surface grant; a
+maximized window does not drag or border-resize.
 `gui/chrome.h` is the single home for the Windows 98 palette, the
 button/taskbar rectangles and the work area, so the code that PAINTS a
 control and the code that HIT-TESTS it read the same numbers. The skin is
@@ -536,13 +539,14 @@ grey. The taskbar, the tray and the Start button are single fills. The
 console is a WM window too (id 9), so it obeys exactly that rule:
 `lfb_window()` alone decides which band is navy, and the desktop never
 shows two active captions. Its
-client is the one window not backed by a SURF slot — the console service
-keeps painting a fixed 640×400 store in the desktop surface at
-`CONSOLE_PX_*` — so `lfb_window()` blits from that store into the window's
-current client rect. When the terminal is moved or minimized the old rect
-would otherwise show stale text, so `lfb_blit_desktop()` substitutes
-wallpaper pixels inside it; moving the terminal therefore leaves no ghost
-and copies no terminal contents. Close and Alt+F4 minimize the terminal
+client is a pool surface like every window's (640×400 at create; the
+console service paints it through the server's console RPCs), so
+`lfb_window()` blits it from its surface into the window's current client
+rect and moving the terminal leaves no ghost and copies no terminal
+contents — the old wallpaper substitution for its desktop-rectangle
+store is gone. Resize and maximize work for it through the generic path
+(§5.6/§5.8 of the Win98 reference), with exposed strips cleared to the
+console's own background colour. Close and Alt+F4 minimize the terminal
 instead of destroying the shell, and its task button restores it. The
 teal desktop and the wallpaper are painted into the terminal surface by
 the server and are unreachable from the client protocol. A client names a

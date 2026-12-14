@@ -82,8 +82,10 @@ int main(void) {
     /* surf pool (S4h): client surfaces are allocated on demand from three
      * VA segments above the terminal surface; a surface's stride is its
      * own client width, and free runs coalesce for later windows. */
-    CHECK(SURF_N == 9 && SURF_MAX_W == 800 && SURF_MAX_H == 570);
-    CHECK(surf_id_ok(0) && surf_id_ok(3) && surf_id_ok(8) && !surf_id_ok(9));
+    CHECK(SURF_N == 10 && SURF_MAX_W == 800 && SURF_MAX_H == 570);
+    CHECK(surf_id_ok(0) && surf_id_ok(3) && surf_id_ok(9) && !surf_id_ok(10));
+    CHECK(SURF_TMP_ID == SURF_N && surf_alloc_id_ok(SURF_TMP_ID) &&
+          !surf_alloc_id_ok(SURF_TMP_ID + 1u));
     CHECK(SURF_SEG0_BYTES == 0x420000u && SURF_SEG1_BYTES == 0x100000u &&
           SURF_SEG2_BYTES == 0x1FF000u);
     CHECK(SURF_ARENA_BYTES == SURF_SEG0_BYTES + SURF_SEG1_BYTES + SURF_SEG2_BYTES);
@@ -106,7 +108,19 @@ int main(void) {
         CHECK(surf_pool_stride(&pool, 4) == 240 && surf_pool_h(&pool, 4) == 200);
         /* First fit: the second surface follows the first in segment 0. */
         CHECK(surf_pool_va(&pool, 4) == (uint32_t)SURF_SEG0_VA + 400u * 300u * 4u);
-        CHECK(surf_pool_alloc(&pool, SURF_N, 1, 1) != 0); /* id out of range */
+        CHECK(surf_pool_alloc(&pool, SURF_TMP_ID + 1u, 1, 1) != 0); /* id out of range */
+        /* The temp slot (resize preserve stash) allocs, is found, and
+         * frees/coalesces like any other block. */
+        CHECK(surf_pool_alloc(&pool, SURF_TMP_ID, 400, 300) == 0);
+        CHECK(surf_pool_live(&pool, SURF_TMP_ID));
+        CHECK(surf_pool_stride(&pool, SURF_TMP_ID) == 400);
+        CHECK(surf_pool_alloc(&pool, SURF_TMP_ID, 10, 10) != 0); /* temp busy */
+        surf_pool_free(&pool, SURF_TMP_ID);
+        CHECK(!surf_pool_live(&pool, SURF_TMP_ID));
+        /* Console slot (9) is a real surface now. */
+        CHECK(surf_pool_alloc(&pool, 9, 640, 400) == 0);
+        CHECK(surf_pool_live(&pool, 9) && surf_pool_stride(&pool, 9) == 640);
+        surf_pool_free(&pool, 9);
         CHECK(surf_pool_alloc(&pool, 1, 0, 10) != 0);     /* zero width */
         CHECK(surf_pool_alloc(&pool, 1, 801, 10) != 0);   /* wider than cap */
         CHECK(surf_pool_alloc(&pool, 1, 10, 571) != 0);   /* taller than cap */

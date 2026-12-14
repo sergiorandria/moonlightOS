@@ -313,27 +313,29 @@ Four increments were driven by the Win98 evidence rather than by taste:
    An app asks with `GUI_RPC_WM_RESIZE` (client size packed `cw<<16|ch`);
    the server clamps it to the frame minimums and the work-area caps, fits
    the outer rect inside the frame, pre-checks the surface pool when the
-   client grows, reallocates with rollback, clears to the page colour,
-   and replies with the granted size (`GUI_R_DENY` when the pool cannot
-   grant it). The user drags a frame border (left/right/bottom, corners;
-   the top edge is caption) through `wm_resize_edge`/`wm_resize_drag`, and
-   the surface is reallocated in lockstep so the compositor never blits
-   past the block; the release re-sends the final `GUI_EV_SIZE` because a
-   fast drag can fill a slow app's event queue. Every app handles
-   `GUI_EV_SIZE`: list/page apps (Editor, File System, Trash, Browser,
-   Paint) stretch to `app.cw/ch` with whole-row counts recomputed
-   (`ex_rows`, `tr_rows`, `br_page_rows`, `pa_canvas_h`); fixed-content
-   apps (Calculator, Minesweeper, Solitaire, Character Map) centre their
-   natural layout on a face/felt surround. The console (id 9) never
-   resizes.
+   client grows, reallocates with rollback, preserves the old pixels
+   across the reallocation (temp-slot stash; only newly exposed strips
+   take the clear colour, §5.8), and replies with the granted size
+   (`GUI_R_DENY` when the pool cannot grant it). The user drags a frame
+   border (left/right/bottom, corners; the top edge is caption) through
+   `wm_resize_edge`/`wm_resize_drag`, and the surface is reallocated in
+   lockstep so the compositor never blits past the block; the release
+   re-sends the final `GUI_EV_SIZE` because a fast drag can fill a slow
+   app's event queue. Every app handles `GUI_EV_SIZE`: list/page apps
+   (Editor, File System, Trash, Browser, Paint) stretch to `app.cw/ch`
+   with whole-row counts recomputed (`ex_rows`, `tr_rows`,
+   `br_page_rows`, `pa_canvas_h`); fixed-content apps (Calculator,
+   Minesweeper, Solitaire, Character Map) centre their natural layout on
+   a face/felt surround. Paint additionally keeps its drawing: the
+   preserved overlap stays and only the new canvas strips are blanked.
    Pinned by `tests/test_gui.c`, `tests/test_compositor.c`,
    `tests/test_app_batch.c`, `tests/test_explorer.c` and `tests/test_apps.c`.
 7. **Maximize on the resize path.** The third caption button (square
-   glyph; two-square restore glyph while maximized; drawn dimmed and
-   inert on the console, whose store is fixed) and a caption double-click
-   (500 ms on the RTC, same-caption presses only, cleared by a real drag)
-   toggle the window between its saved rect and the whole work area
-   (`0, 0, GUI_W, CHROME_WORK_H`). The toggle runs the same
+   glyph; two-square restore glyph while maximized) and a caption
+   double-click (500 ms on the RTC when one answers, else the
+   desktop-icon second-press rule; same-caption presses only, cleared by
+   a real drag) toggle the window between its saved rect and the whole
+   work area (`0, 0, GUI_W, CHROME_WORK_H`). The toggle runs the same
    `gui_window_apply_rect` as the RPC and the border drag, so a pool
    refusal changes nothing; `wm_commit_maximize` records the flag and the
    restore rect only after the new rect was granted. A maximized window
@@ -341,6 +343,20 @@ Four increments were driven by the Win98 evidence rather than by taste:
    (RPC) clears the maximized flag, as 98 unmaximizes on a move. Pinned
    by `tests/test_gui.c` (button geometry/hit) and
    `tests/test_compositor.c` (target/commit/restore).
+8. **Preserved pixels and a pool-backed console.** Resize used to clear
+   the new surface, so Paint lost its drawing and the console could not
+   resize at all (its 640×400 store lived in the desktop surface, which
+   is also why moving it needed a wallpaper-substitution hack in the
+   desktop blit). The pool gained a temp slot (`SURF_TMP_ID`): apply_rect
+   stashes the old client there before freeing it, copies the overlap
+   into the new block, and clears only the exposed strips (page colour;
+   `con_bg` for the console) — falling back to a whole clear only when
+   the temp alloc fails. The console (id 9) became an ordinary
+   SURF_N window: its text painters write its surface and mark
+   `frame_dirty`, `lfb_window` blits it like every app, the desktop
+   substitution is gone, and it resizes/maximizes through the same path.
+   Its text grid stays 640×400 cells in a larger client. Pinned by
+   `tests/test_gui.c` (temp slot, console slot).
 
 ## 6. What is deliberately not copied
 
@@ -351,9 +367,9 @@ Four increments were driven by the Win98 evidence rather than by taste:
   surfaces because it makes occlusion and damage exact and lets the desktop
   retain pixels under windows. The surfaces are allocated on demand from a
   first-fit pool (`surf.h`), so a window is no longer capped at 400×300.
-  Resize does reallocate the surface (§5.6), but the content is cleared on
-  a resize: apps relayout from `GUI_EV_SIZE`, they do not get their old
-  pixels back (Paint's drawing is the visible case).
+  Resize reallocates the surface (§5.6) and preserves the overlapping
+  pixels (§5.8); only newly exposed strips are cleared, and apps relayout
+  from `GUI_EV_SIZE` on top of the preserved content.
 - **Registry-backed shell policy.** MoonlightOS has no registry; the shell
   model is compiled in (`chrome.h`, `explorer.h`). That is honest for the
   current feature set but is the reason per-user folders/settings do not

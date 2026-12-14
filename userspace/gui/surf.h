@@ -22,9 +22,12 @@
 
 #include <stdint.h>
 
-/* Window ids that own a surface: 0..8. Id 9 is the console, whose 640x400
- * store lives in the desktop surface and is never allocated here. */
-#define SURF_N 9
+/* Window ids that own a surface: 0..9 (9 is the console, pool-backed like
+ * every other window since the resize work). SURF_TMP_ID is one extra
+ * allocatable slot the resize path uses to hold a window's pixels across a
+ * free/alloc pair; it is never a window id. */
+#define SURF_N 10
+#define SURF_TMP_ID SURF_N
 /* Upper bound a client may ask for. The window manager's outer-rect rules
  * are tighter (the frame and the taskbar come out of these); this only keeps
  * a corrupt record from overflowing the pixel arithmetic. */
@@ -51,9 +54,10 @@
 
 /* Blocks are sorted by VA and coalesce on free. In the worst interleaving,
  * each live block can sit between two free ones and each segment can have a
- * free block at either end, so 3*SURF_N+3 is a safe bound. The array costs
- * a few hundred bytes of BSS, not arena pixels. */
-#define SURF_BLK_N (3u * SURF_N + 3u)
+ * free block at either end, so 3*(SURF_N+1)+3 is a safe bound (the +1 is
+ * the temp slot). The array costs a few hundred bytes of BSS, not arena
+ * pixels. */
+#define SURF_BLK_N (3u * (SURF_N + 1u) + 3u)
 #define SURF_NO_BLK 0xFFu
 
 typedef struct
@@ -74,6 +78,12 @@ typedef struct
 static inline int surf_id_ok(uint32_t sid)
 {
     return sid < (uint32_t)SURF_N;
+}
+
+/* Allocatable ids for the pool itself: window ids plus the temp slot. */
+static inline int surf_alloc_id_ok(uint32_t sid)
+{
+    return sid <= (uint32_t)SURF_TMP_ID;
 }
 
 static inline int surf_wh_ok(uint32_t wh)
@@ -119,7 +129,7 @@ static inline void surf_pool_init(surf_pool_t *p)
 static inline int surf_pool_blk_of(const surf_pool_t *p, uint32_t sid)
 {
     uint32_t i;
-    if (!p || !surf_id_ok(sid))
+    if (!p || !surf_alloc_id_ok(sid))
         return -1;
     for (i = 0; i < (uint32_t)p->n; i++) /* bound: SURF_BLK_N */
         if (p->blk[i].used && p->blk[i].sid == (uint8_t)sid)
@@ -179,7 +189,7 @@ static inline int surf_pool_fit(const surf_pool_t *p, uint32_t w, uint32_t h)
 static inline int surf_pool_alloc(surf_pool_t *p, uint32_t sid, uint32_t w, uint32_t h)
 {
     uint32_t need, i;
-    if (!p || !surf_id_ok(sid) || w == 0u || h == 0u)
+    if (!p || !surf_alloc_id_ok(sid) || w == 0u || h == 0u)
         return -1;
     if (surf_pool_blk_of(p, sid) >= 0)
         return -1;

@@ -284,6 +284,11 @@ static inline uint32_t surf_stride(uint32_t sid)
     return surf_pool_stride(&surf_pool, sid);
 }
 
+/* Defined with the other surface painters below; the console painters sit
+ * above them and fill through this. */
+static void surf_fill_rect(uint32_t sid, uint32_t x, uint32_t y,
+                           uint32_t w, uint32_t h, uint32_t rgb);
+
 static inline int surf_fill_ok(uint32_t sid, uint32_t cw, uint32_t ch, uint32_t x, uint32_t y,
                                uint32_t w, uint32_t h)
 {
@@ -315,14 +320,13 @@ static void gui_surfaces_gc(void)
 }
 
 /* Take the client surface for a window id that is about to be created.
- * The console (id 9) is the one window with no surface: its client is the
- * store in the desktop surface, so acquiring one is a no-op success.
+ * Every window owns one now, the console (id 9) included: its 640x400
+ * surface is allocated here at boot instead of living in the desktop
+ * surface, which is what lets it move/resize/maximize like any app.
  * 0 on success, -1 when the id is busy or no arena run fits cw x ch; the
  * caller must then refuse the create instead of painting into nothing. */
 static int surf_acquire(uint32_t id, uint32_t cw, uint32_t ch)
 {
-    if (id == (uint32_t)WM_CONSOLE_ID)
-        return 0;
     return surf_pool_alloc(&surf_pool, id, cw, ch);
 }
 
@@ -441,12 +445,12 @@ static inline int con_cell_ok(uint32_t col, uint32_t row)
 
 static inline uint32_t con_px_x(uint32_t col)
 {
-    return (uint32_t)CONSOLE_PX_X + col * (uint32_t)FONT_W;
+    return (uint32_t)col * (uint32_t)FONT_W;
 }
 
 static inline uint32_t con_px_y(uint32_t row)
 {
-    return (uint32_t)CONSOLE_PX_Y + row * (uint32_t)FONT_H;
+    return (uint32_t)row * (uint32_t)FONT_H;
 }
 
 /* Fill inside the client box: clamp to the box, then one unchecked fill. */
@@ -463,7 +467,13 @@ static void con_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rg
         y1 = (uint32_t)CONSOLE_PX_H;
     if (x1 <= x || y1 <= y)
         return;
-    fb_fill((uint32_t)CONSOLE_PX_X + x, (uint32_t)CONSOLE_PX_Y + y, x1 - x, y1 - y, rgb);
+    /* The console client is a pool surface like every window's (id 9):
+     * writes land in the surface, never the desktop, and frame_dirty
+     * recomposites the window over the desktop. Clamping above is to the
+     * 640x400 text grid; surf_fill_rect clips again to the live surface,
+     * which a shrink may have made smaller than the grid. */
+    if (surf_pool_live(&surf_pool, WM_CONSOLE_ID))
+        surf_fill_rect(WM_CONSOLE_ID, x, y, x1 - x, y1 - y, rgb);
 }
 
 /* Scroll the box up by n text rows in one pass (destination rows are above
@@ -479,25 +489,40 @@ static void con_scroll_n(uint32_t n)
         n = (uint32_t)CONSOLE_GRID_ROWS;
     shift = n * (uint32_t)FONT_H;
     rows = (uint32_t)CONSOLE_PX_H - shift;
-    for (r = 0; r < rows; r++) /* bound: 400 */
     {
-        uint32_t *dst = &fb[(CONSOLE_PX_Y + r) * FB_WIDTH + CONSOLE_PX_X];
-        const uint32_t *src = &fb[(CONSOLE_PX_Y + r + shift) * FB_WIDTH + CONSOLE_PX_X];
-        for (c = 0; c < (uint32_t)CONSOLE_PX_W; c++) /* bound: 640 */
-            dst[c] = src[c];
+        uint32_t *base = surf_base(WM_CONSOLE_ID);
+        uint32_t st = surf_stride(WM_CONSOLE_ID);
+        if (base && st >= (uint32_t)CONSOLE_PX_W)
+        {
+            for (r = 0; r < rows; r++) /* bound: 400 */
+            {
+                uint32_t *dst = &base[r * st];
+                const uint32_t *src = &base[(r + shift) * st];
+                for (c = 0; c < (uint32_t)CONSOLE_PX_W; c++) /* bound: 640 */
+                    dst[c] = src[c];
+            }
+        }
     }
     con_fill(0, rows, (uint32_t)CONSOLE_PX_W, shift, con_bg);
-    fb_damage((uint32_t)CONSOLE_PX_Y, (uint32_t)CONSOLE_PX_Y + (uint32_t)CONSOLE_PX_H);
+    frame_dirty = 1;
 }
 
 /* One console cell. The cell is bounds-checked once here, so glyph_at's
- * inner loops stay unchecked. */
+ * inner loops stay unchecked. The glyph lands in the console surface;
+ * frame_dirty (not fb_damage) is the present trigger now that the
+ * terminal is a composited window, not a desktop rectangle. */
 static void con_glyph(char c, uint32_t col, uint32_t row, uint32_t fg, uint32_t bg)
 {
+    uint32_t *base;
+    uint32_t st;
     if (!con_cell_ok(col, row))
         return;
-    glyph_at(fb, FB_WIDTH, con_px_x(col), con_px_y(row), c, fg, bg);
-    fb_damage(con_px_y(row), con_px_y(row) + (uint32_t)FONT_H);
+    base = surf_base(WM_CONSOLE_ID);
+    st = surf_stride(WM_CONSOLE_ID);
+    if (!base || st == 0u)
+        return;
+    glyph_at(base, st, con_px_x(col), con_px_y(row), c, fg, bg);
+    frame_dirty = 1;
 }
 
 /* Positioned cursor for console CURSOR RPCs (cell coords). Tracks the last
@@ -509,9 +534,18 @@ static uint32_t last_cur_y = 0xFFFFFFFFu;
 static void con_cursor_erase(void)
 {
     uint32_t x0, y0, x;
+    uint32_t *base;
+    uint32_t st;
     if (last_cur_x == 0xFFFFFFFFu)
         return;
     if (!con_cell_ok(last_cur_x, last_cur_y))
+    {
+        last_cur_x = 0xFFFFFFFFu;
+        return;
+    }
+    base = surf_base(WM_CONSOLE_ID);
+    st = surf_stride(WM_CONSOLE_ID);
+    if (!base || st == 0u)
     {
         last_cur_x = 0xFFFFFFFFu;
         return;
@@ -520,27 +554,33 @@ static void con_cursor_erase(void)
     y0 = con_px_y(last_cur_y) + (uint32_t)FONT_H - 2u;
     for (x = 0; x < (uint32_t)FONT_W; x++) /* bound: 8 */
     {
-        fb[y0 * FB_WIDTH + x0 + x] = 0xFF000000u | con_bg;
-        fb[(y0 + 1u) * FB_WIDTH + x0 + x] = 0xFF000000u | con_bg;
+        base[y0 * st + x0 + x] = 0xFF000000u | con_bg;
+        base[(y0 + 1u) * st + x0 + x] = 0xFF000000u | con_bg;
     }
-    fb_damage(y0, y0 + 2u);
+    frame_dirty = 1;
     last_cur_x = 0xFFFFFFFFu;
 }
 
 static void con_cursor_at(uint32_t col, uint32_t row)
 {
     uint32_t x0, y0, x;
+    uint32_t *base;
+    uint32_t st;
     if (!con_cell_ok(col, row))
         return;
     con_cursor_erase();
+    base = surf_base(WM_CONSOLE_ID);
+    st = surf_stride(WM_CONSOLE_ID);
+    if (!base || st == 0u)
+        return;
     x0 = con_px_x(col);
     y0 = con_px_y(row) + (uint32_t)FONT_H - 2u;
     for (x = 0; x < (uint32_t)FONT_W; x++) /* bound: 8 */
     {
-        fb[y0 * FB_WIDTH + x0 + x] = 0xFFFFFFFFu;
-        fb[(y0 + 1u) * FB_WIDTH + x0 + x] = 0xFFFFFFFFu;
+        base[y0 * st + x0 + x] = 0xFFFFFFFFu;
+        base[(y0 + 1u) * st + x0 + x] = 0xFFFFFFFFu;
     }
-    fb_damage(y0, y0 + 2u);
+    frame_dirty = 1;
     last_cur_x = col;
     last_cur_y = row;
 }
@@ -947,7 +987,7 @@ static void menu_forget(uint32_t id)
 
 /* Tell a window's owner the client size it actually has. The app applies it
  * on receipt, so it can relayout; an event dropped by a slow app is re-sent
- * when the resize gesture ends. */
+ * when the resize gesture ends. The console has no owner app to notify. */
 static void gui_resize_notify(uint32_t id)
 {
     wm_info_t wi;
@@ -957,20 +997,45 @@ static void gui_resize_notify(uint32_t id)
                    (wm_client_w(wi.w) << 16) | win_client_h(&wi), 0u);
 }
 
+/* Copy the top-left cols x rows overlap between two live surfaces. Strides
+ * are taken from the pool, so callers pass the copy size, not geometry. */
+static void surf_copy_overlap(uint32_t dst, uint32_t src, uint32_t cols, uint32_t rows)
+{
+    uint32_t *d = surf_base(dst);
+    const uint32_t *s = surf_base(src);
+    uint32_t ds = surf_stride(dst);
+    uint32_t ss = surf_stride(src);
+    uint32_t r, c;
+    if (!d || !s || ds == 0u || ss == 0u)
+        return;
+    if (cols > ds)
+        cols = ds;
+    if (cols > ss)
+        cols = ss;
+    for (r = 0; r < rows; r++) /* bound: SURF_MAX_H */
+        for (c = 0; c < cols; c++) /* bound: SURF_MAX_W */
+            d[r * ds + c] = s[r * ss + c];
+}
+
 /* Give a window a new outer rect and reallocate its client surface. The
  * caller has already checked the placement; this owns the RAM side: a new
  * client that does not fit is refused before anything changes, and the old
- * surface is handed back if the compositor rejects the rect. The new client
- * is cleared to the page colour so exposed pixels are never stale arena
- * contents, then the owner gets GUI_EV_SIZE. 0 on success, -1 when nothing
- * changed. */
+ * surface is handed back if the compositor rejects the rect. The old
+ * pixels are preserved across the reallocation when the temp slot can hold
+ * them (the common case): stash them aside, free/alloc, copy the overlap
+ * back, and clear only the newly exposed strips — so a Paint drawing, or
+ * the console's text, survives a drag. When the temp alloc fails the new
+ * client is cleared whole, exactly as a refused preserve must be. Clear
+ * colour is the page colour, except the console whose paper is con_bg.
+ * Then the owner gets GUI_EV_SIZE. 0 on success, -1 when nothing changed. */
 static int gui_window_apply_rect(uint32_t id, uint32_t x, uint32_t y,
                                  uint32_t w, uint32_t h)
 {
     wm_info_t wi;
-    uint32_t cw, ch, old_w, old_h;
+    uint32_t cw, ch, old_w, old_h, clear_rgb;
+    int preserved;
 
-    if (id == WM_CONSOLE_ID || wm_get(id, &wi) != 0)
+    if (wm_get(id, &wi) != 0)
         return -1;
     if (!wm_place_ok_for(id, x, y, w, h))
         return -1;
@@ -988,22 +1053,48 @@ static int gui_window_apply_rect(uint32_t id, uint32_t x, uint32_t y,
     if ((uint64_t)cw * (uint64_t)ch > (uint64_t)old_w * (uint64_t)old_h &&
         !surf_pool_fit(&surf_pool, cw, ch))
         return -1;
+    clear_rgb = (id == (uint32_t)WM_CONSOLE_ID) ? con_bg : WIN98_CLIENT_BG;
+    /* Stash the old pixels in the temp slot before the free. Failure only
+     * costs the preserve, never the resize. */
+    preserved = surf_pool_alloc(&surf_pool, SURF_TMP_ID, old_w, old_h) == 0;
+    if (preserved)
+        surf_copy_overlap(SURF_TMP_ID, id, old_w, old_h);
     surf_pool_free(&surf_pool, id);
     if (surf_pool_alloc(&surf_pool, id, cw, ch) != 0)
     {
-        (void)surf_pool_alloc(&surf_pool, id, old_w, old_h); /* rollback */
-        return -1;
+        if (surf_pool_alloc(&surf_pool, id, old_w, old_h) == 0 && preserved)
+            surf_copy_overlap(id, SURF_TMP_ID, old_w, old_h);
+        if (preserved)
+            surf_pool_free(&surf_pool, SURF_TMP_ID);
+        return -1; /* rollback above */
     }
     if (wm_resize(id, x, y, w, h) != 0)
     {
         surf_pool_free(&surf_pool, id);
-        (void)surf_pool_alloc(&surf_pool, id, old_w, old_h);
+        if (surf_pool_alloc(&surf_pool, id, old_w, old_h) == 0 && preserved)
+            surf_copy_overlap(id, SURF_TMP_ID, old_w, old_h);
+        if (preserved)
+            surf_pool_free(&surf_pool, SURF_TMP_ID);
         return -1;
     }
     /* A plain resize ends any maximized state (98 unmaximizes on a move);
      * the toggle path re-marks it via wm_commit_maximize when it wants it. */
     (void)wm_set_maximized(id, 0);
-    surf_fill_rect(id, 0, 0, cw, ch, WIN98_CLIENT_BG);
+    if (preserved)
+    {
+        uint32_t cols = cw < old_w ? cw : old_w;
+        uint32_t rows = ch < old_h ? ch : old_h;
+        surf_copy_overlap(id, SURF_TMP_ID, cols, rows);
+        surf_pool_free(&surf_pool, SURF_TMP_ID);
+        /* Only the newly exposed strips take the clear colour: the right
+         * strip (full new height) and the bottom strip (preserved width). */
+        if (cw > old_w)
+            surf_fill_rect(id, old_w, 0, cw - old_w, ch, clear_rgb);
+        if (ch > old_h)
+            surf_fill_rect(id, 0, old_h, cols, ch - old_h, clear_rgb);
+    }
+    else
+        surf_fill_rect(id, 0, 0, cw, ch, clear_rgb);
     frame_dirty = 1;
     gui_resize_notify(id);
     return 0;
@@ -1013,15 +1104,15 @@ static int gui_window_apply_rect(uint32_t id, uint32_t x, uint32_t y,
  * minimums and the work-area caps, fit the resulting outer rect back inside
  * the frame, then let gui_window_apply_rect own the surface. The reply is
  * the granted client size packed cw<<16|ch, or GUI_R_DENY when the pool
- * cannot grant it (the window keeps its current size). The console never
- * resizes: its store is the fixed desktop rectangle. */
+ * cannot grant it (the window keeps its current size). The console takes
+ * part like any window now that its client is a pool surface. */
 static void gui_window_resize(uint32_t id, uint32_t req_cw, uint32_t req_ch,
                               unsigned long sender, int silent)
 {
     wm_info_t wi;
     uint32_t band, cw, ch, x, y, w, h;
 
-    if (id == WM_CONSOLE_ID || wm_get(id, &wi) != 0)
+    if (wm_get(id, &wi) != 0)
     {
         window_reply(sender, GUI_R_DENY, silent);
         return;
@@ -1055,14 +1146,13 @@ static void gui_window_resize(uint32_t id, uint32_t req_cw, uint32_t req_ch,
  * The target rect is the whole work area (or the saved restore rect);
  * apply_rect owns the surface, and only a granted rect commits the flag,
  * so a pool refusal leaves the window exactly as it was. Returns the new
- * maximized state (1/0), or -1 when nothing changed. The console has no
- * surface to grow and never toggles. */
+ * maximized state (1/0), or -1 when nothing changed. */
 static int gui_window_toggle_maximize(uint32_t id)
 {
     wm_info_t wi;
     uint32_t x, y, w, h;
 
-    if (id == WM_CONSOLE_ID || wm_get(id, &wi) != 0)
+    if (wm_get(id, &wi) != 0)
         return -1;
     if (wm_maximize_target(id, &x, &y, &w, &h) != 0)
         return -1;
@@ -1561,17 +1651,16 @@ static void desktop_paint(void)
 /* ---- the console as a window ------------------------------------------ *
  * The terminal used to be a painted strip of the desktop surface: it could
  * not be moved, minimized or closed, and it had no taskbar button. It is a
- * real WM window now (id 9) with the same chrome, focus and drag policy as
- * every application. Two things are special, both because of memory:
+ * real WM window now (id 9) with the same chrome, focus, drag policy and
+ * pool surface as every application:
  *
- *  - its client is not pool-backed (surf_acquire skips id 9), so the pixels stay in
- *    the desktop surface at CONSOLE_PX_*, where the console service has
- *    always painted them. lfb_window() blits that store into the window's
- *    current client rect, so moving the window never copies the terminal.
- *  - when the window is somewhere else (or minimized), the home rect in the
- *    surface holds stale terminal text, not desktop. lfb_blit_desktop()
- *    substitutes the wallpaper there, so moving the terminal leaves no
- *    ghost. */
+ *  - its client is a 640x400 pool surface (surf_acquire at create), painted
+ *    by the con_* painters above and composited by lfb_window() like any
+ *    app's, so moving/resizing/maximizing it needs no special case: the
+ *    generic resize path preserves its pixels across the reallocation.
+ *  - the text grid stays 640x400 cells whatever the window grows to; the
+ *    extra client area is the resized surface's clear colour (con_bg,
+ *    applied by gui_window_apply_rect for this id). */
 #define CONSOLE_WIN_X ((uint32_t)CONSOLE_PX_X - (uint32_t)CHROME_BORDER) /* 13 */
 #define CONSOLE_WIN_Y ((uint32_t)CONSOLE_PX_Y - (uint32_t)CHROME_H)      /* 16 */
 #define CONSOLE_WIN_W ((uint32_t)CONSOLE_PX_W + 2u * (uint32_t)CHROME_BORDER) /* 646 */
@@ -1606,7 +1695,12 @@ static void desktop_console_create(void)
     if (wm_create(WM_CONSOLE_ID, CONSOLE_WIN_X, CONSOLE_WIN_Y, CONSOLE_WIN_W, CONSOLE_WIN_H) != 0)
         return;
     window_title(WM_CONSOLE_ID, "moonsh console");
-    fb_fill(CONSOLE_PX_X, CONSOLE_PX_Y, CONSOLE_PX_W, CONSOLE_PX_H, con_bg);
+    /* The pool is empty this early in boot, so the 640x400 surface fits the
+     * first segment; if it ever did not, the window still opens and
+     * lfb_window paints the face-grey body with no client blit. */
+    if (surf_acquire(WM_CONSOLE_ID, (uint32_t)CONSOLE_PX_W, (uint32_t)CONSOLE_PX_H) == 0)
+        surf_fill_rect(WM_CONSOLE_ID, 0, 0, (uint32_t)CONSOLE_PX_W,
+                       (uint32_t)CONSOLE_PX_H, con_bg);
     /* Boot: the terminal owns the keyboard, so its caption is the navy one. */
     (void)wm_set_focus((int)WM_CONSOLE_ID);
     frame_dirty = 1;
@@ -1947,14 +2041,13 @@ static void lfb_bevel(uint32_t x, uint32_t y, uint32_t w, uint32_t h, int raised
 
 /* One caption button: grey face, raised bevel, black glyph. `which` is the
  * index chrome_btn_hit() returns, so what is painted is what is clickable.
- * `maximized` swaps the square glyph for the two-square restore glyph;
- * `dim` greys the glyph out (the console's dead Maximize). A background
- * window's buttons look identical - in 98 only the caption band changes
- * colour - so focus needs no say here. */
-static void lfb_button(uint32_t bx, uint32_t by, int which, int maximized, int dim)
+ * `maximized` swaps the square glyph for the two-square restore glyph. A
+ * background window's buttons look identical - in 98 only the caption band
+ * changes colour - so focus needs no say here. */
+static void lfb_button(uint32_t bx, uint32_t by, int which, int maximized)
 {
     uint32_t r;
-    uint32_t ink = dim ? WIN98_TEXT_DIS : WIN98_TEXT;
+    uint32_t ink = WIN98_TEXT;
     lfb_fill(bx, by, (uint32_t)CHROME_BTN, (uint32_t)CHROME_BTN, WIN98_FACE);
     lfb_bevel(bx, by, (uint32_t)CHROME_BTN, (uint32_t)CHROME_BTN, 1);
     if (which == CHROME_BTN_CLOSE)
@@ -2029,15 +2122,11 @@ static void lfb_window(const wm_info_t *wi, int active)
     uint32_t ch = win_client_h(wi);
     uint32_t cx = wm_client_x(wi->x);
     uint32_t cy = win_client_y(wi);
-    /* The console is the one window with no pool surface: its
-     * 640x400 backing store lives in the desktop surface at CONSOLE_PX_*,
-     * where the console service paints it. Same stride/bounds arithmetic,
-     * just a different source rectangle. */
-    int con = (wi->id == WM_CONSOLE_ID);
-    const uint32_t *src = con ? fb : surf_base(wi->id);
-    uint32_t st = con ? (uint32_t)FB_WIDTH : surf_stride(wi->id);
-    uint32_t sx0 = con ? (uint32_t)CONSOLE_PX_X : 0u;
-    uint32_t sy0 = con ? (uint32_t)CONSOLE_PX_Y : 0u;
+    /* Every window's client is its pool surface, the console included:
+     * same stride/bounds arithmetic for all. A missing surface (only the
+     * boot-time console alloc can fail) leaves the face-grey body. */
+    const uint32_t *src = surf_base(wi->id);
+    uint32_t st = surf_stride(wi->id);
     uint32_t r, c;
     uint32_t tx = wi->x + (uint32_t)CHROME_BORDER;
     uint32_t tw = wi->w - 2u * (uint32_t)CHROME_BORDER;
@@ -2054,7 +2143,7 @@ static void lfb_window(const wm_info_t *wi, int active)
              chrome_title_chars(wi->w), active ? WIN98_TITLE_FG : WIN98_TITLE_FG_IN, 1);
     for (r = 0; r < (uint32_t)CHROME_BTN_COUNT; r++) /* bound: 3 */
         lfb_button(chrome_btn_x(wi->x, wi->w, r), chrome_btn_y(wi->y), (int)r,
-                   wi->maximized, con && r == (uint32_t)CHROME_BTN_MAX);
+                   wi->maximized);
     if (wi->menubar)
     {
         /* Non-client band: face grey like the frame, titles inset from the
@@ -2081,9 +2170,10 @@ static void lfb_window(const wm_info_t *wi, int active)
                            mm->bar[r].label, sel ? WIN98_SELECT_FG : WIN98_TEXT);
         }
     }
-    for (r = 0; r < ch; r++) /* bound: CHROME_WORK_H */
-        for (c = 0; c < cw; c++) /* bound: FB_WIDTH */
-            lfb[(cy + r) * FB_WIDTH + (cx + c)] = src[(sy0 + r) * st + sx0 + c];
+    if (src && st >= cw)
+        for (r = 0; r < ch; r++) /* bound: CHROME_WORK_H */
+            for (c = 0; c < cw; c++) /* bound: FB_WIDTH */
+                lfb[(cy + r) * FB_WIDTH + (cx + c)] = src[r * st + c];
     /* Client edge: the inverse of the frame's relief, so a page reads as
      * inset into the window. */
     lfb_fill(cx - 1u, cy - 1u, cw + 2u, 1u, WIN98_SHADOW);
@@ -2677,22 +2767,11 @@ static void cursor_draw(void)
     cursor_render(lfb, x, y);
 }
 
-/* True when this frame will paint the console's client at its home rect:
- * the window exists, is not minimized, and has not been moved. Only then
- * is the console's backing-store rectangle in the desktop surface legitimate
- * screen content; otherwise it is stale terminal text and the desktop copy
- * below has to substitute wallpaper. */
-static int console_home_drawn;
-
-/* Desktop-layer pixel for a fully composed frame. */
+/* Desktop-layer pixel for a fully composed frame. The console's pixels
+ * live in its own surface now, so the desktop rectangle at its home rect
+ * is plain wallpaper again — no substitution case remains. */
 static uint32_t desktop_px(uint32_t x, uint32_t y)
 {
-    if (!console_home_drawn &&
-        x >= (uint32_t)CONSOLE_PX_X &&
-        x < (uint32_t)CONSOLE_PX_X + (uint32_t)CONSOLE_PX_W &&
-        y >= (uint32_t)CONSOLE_PX_Y &&
-        y < (uint32_t)CONSOLE_PX_Y + (uint32_t)CONSOLE_PX_H)
-        return wall_px(x, y);
     return fb[y * FB_WIDTH + x];
 }
 
@@ -2768,7 +2847,6 @@ static void gui_present(void)
 {
     uint32_t ids[WM_N];
     wm_info_t win[WM_N];
-    wm_info_t con;
     int n = wm_order(ids, WM_N);
     int m = 0;
     /* The caption band shows FOCUS, not z-order: a window can be on top and
@@ -2776,13 +2854,6 @@ static void gui_present(void)
      * time. lfb_window() applies that rule to every window now, the
      * console included, so there is no separate desktop caption to paint. */
     int active = wm_focused();
-
-    /* Whether the console window itself will paint its home rect this
-     * frame. When it will not (moved or minimized), the desktop copy must
-     * replace that rectangle's stale terminal text with wallpaper. */
-    console_home_drawn = wm_get(WM_CONSOLE_ID, &con) == 0 &&
-                         !wm_minimized(WM_CONSOLE_ID) &&
-                         con.x == CONSOLE_WIN_X && con.y == CONSOLE_WIN_Y;
 
     /* Paint list in z-order, bottom first. A record that will not read is a
      * window that is gone, and a window that is gone occupies no pixels. */
@@ -3314,29 +3385,28 @@ static void gui_mouse_press(uint32_t px, uint32_t py)
         }
         if (btn == CHROME_BTN_MAX)
         {
-            /* The console's store is fixed (no surface to grow), so its
-             * button is drawn dimmed and inert. */
-            if ((uint32_t)slot != WM_CONSOLE_ID)
-                (void)gui_window_toggle_maximize((uint32_t)slot);
+            (void)gui_window_toggle_maximize((uint32_t)slot);
             frame_dirty = 1;
             return;
         }
         /* Double-click on the bare caption toggles maximize (98). Timed on
-         * the RTC the tray clock already reads; with no RTC there is no
-         * double-click (the button still works). A maximized window's
-         * caption cannot drag, so there the press only ever waits for the
-         * second click. */
+         * the RTC the tray clock already reads; with no RTC (both samples
+         * zero) the desktop-icon rule takes over — a second press on the
+         * same caption at the same spot toggles, whenever it comes. A real
+         * drag clears the count either way. A maximized window's caption
+         * cannot drag, so there the press only ever waits for the second
+         * click. */
         {
             uint64_t now = clock_rtc_ns(rtc_regs);
             uint32_t dx = px >= cap_last_x ? px - cap_last_x : cap_last_x - px;
             uint32_t dy = py >= cap_last_y ? py - cap_last_y : cap_last_y - py;
-            if (cap_last_slot == slot && now != 0u && cap_last_ns != 0u &&
-                now >= cap_last_ns && now - cap_last_ns <= GUI_DBLCLICK_NS &&
-                dx <= 4u && dy <= 4u)
+            int timed = now != 0u && cap_last_ns != 0u && now >= cap_last_ns &&
+                        now - cap_last_ns <= GUI_DBLCLICK_NS;
+            int untimed = now == 0u && cap_last_ns == 0u;
+            if (cap_last_slot == slot && dx <= 4u && dy <= 4u && (timed || untimed))
             {
                 cap_last_slot = -1;
-                if ((uint32_t)slot != WM_CONSOLE_ID)
-                    (void)gui_window_toggle_maximize((uint32_t)slot);
+                (void)gui_window_toggle_maximize((uint32_t)slot);
                 frame_dirty = 1;
                 return;
             }

@@ -26,6 +26,10 @@
 
 static app_t app;
 static pa_t pa;
+/* Client size at the last full paint. The server preserves the overlap
+ * across a resize, so GUI_EV_SIZE only blanks the newly exposed canvas
+ * strips instead of wiping the sheet the way paint_all() does. */
+static uint32_t pa_prev_cw, pa_prev_ch;
 
 /* Menu command ids (our own; the bar shape follows Paint's 98 template). */
 #define PA_CMD_NEW 1u
@@ -193,6 +197,28 @@ static void paint_all(void)
 {
     clear_canvas();
     paint_chrome();
+    pa_prev_cw = app.cw;
+    pa_prev_ch = app.ch;
+    app_sync(&app);
+}
+
+/* Resize without losing the drawing: the server copied the overlap into
+ * the new surface, so repaint the chrome and blank only the canvas area
+ * that did not exist before. A shrink needs nothing (the surface itself
+ * clipped the drawing). */
+static void paint_resized(void)
+{
+    uint32_t nw = pa_canvas_w(app.cw), nh = pa_canvas_h(app.ch);
+    uint32_t pw = pa_canvas_w(pa_prev_cw), ph = pa_canvas_h(pa_prev_ch);
+
+    pa.drawing = 0u;
+    paint_chrome();
+    if (nw > pw && nh > 0u)
+        app_fill(&app, PA_CANVAS_X + pw, PA_CANVAS_Y, nw - pw, nh, PA_BG_RGB);
+    if (nh > ph && pw > 0u)
+        app_fill(&app, PA_CANVAS_X, PA_CANVAS_Y + ph, pw, nh - ph, PA_BG_RGB);
+    pa_prev_cw = app.cw;
+    pa_prev_ch = app.ch;
     app_sync(&app);
 }
 
@@ -391,11 +417,13 @@ int app_main(void)
                 key_press((uint32_t)ev.w[2]);
             break;
         case GUI_EV_SIZE:
-            /* The server reallocated the surface (and cleared it): the
-             * drawing does not survive a resize, but the chrome repaints
-             * at the new size and the sheet is blank again. */
-            pa.drawing = 0u;
-            paint_all();
+            /* The server reallocated the surface and preserved the
+             * overlap: redraw the chrome at the new size and blank only
+             * the newly exposed sheet. The drawing itself survives. */
+            if (pa_prev_cw == 0u)
+                paint_all();
+            else
+                paint_resized();
             break;
         default:
             break;

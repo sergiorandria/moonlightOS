@@ -20,9 +20,8 @@
 
 #define WM_N 10 /* ids 0..8: Calculator, Editor, File System, Trash, Minesweeper,
                  * Paint, Solitaire, Character Map, Browser; id 9: the console.
-                 * The console is a real window but keeps its 640x400 backing
-                 * store in the desktop surface (no SURF slot), because its
-                 * client is larger than the window arena can hold. */
+                 * Every id owns a pool surface (surf.h); the console's is
+                 * 640x400 at create and grows/shrinks like any other. */
 #define WM_CONSOLE_ID 9u
 #define WM_TITLE_H CHROME_H
 #define WM_TITLE_MAX 16 /* bytes, NUL-terminated */
@@ -38,7 +37,7 @@
 /* Caption + menu bar + client band for a window that has one. */
 #define WM_CHROME_H_MENU (CHROME_H + (uint32_t)CHROME_BORDER + (uint32_t)CHROME_MENUBAR_H)
 
-_Static_assert(WM_N == SURF_N + 1, "window ids are the surface slots plus the console");
+_Static_assert(WM_N == SURF_N, "every window id owns a surface slot");
 _Static_assert(WM_MAX_H <= CHROME_WORK_H, "a capped window must fit the work area");
 _Static_assert(WM_MAX_W - 2u * (uint32_t)CHROME_BORDER <= (uint32_t)SURF_MAX_W,
                "largest client width must fit a surface");
@@ -67,10 +66,10 @@ static inline int wm_place_ok(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 
 /* Placement for a specific window. Ordinary windows are capped at
  * WM_MAX_W/H (now the whole work area; the surf allocator bounds the
- * client again at create). The console's client lives in the desktop
- * surface instead of a SURF allocation, so it carries no WM_MAX bound of
- * its own — it still has to fit the visible frame and clear the taskbar,
- * so dragging and restoring it cannot leave the desktop. */
+ * client again at create). The console keeps its historical exemption
+ * from that cap — it still has to fit the visible frame and clear the
+ * taskbar, so dragging and restoring it cannot leave the desktop; the
+ * surface allocator (800x570) is its real size bound. */
 static inline int wm_place_ok_for(uint32_t id, uint32_t x, uint32_t y,
                                   uint32_t w, uint32_t h)
 {
