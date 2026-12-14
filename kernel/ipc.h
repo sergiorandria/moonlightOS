@@ -26,6 +26,26 @@
 /* Flow control: notify sender when queue exceeds this threshold */
 #define V2_FLOW_CONTROL_THRESHOLD (V2_IPC_Q / 2)  /* Notify at 50% capacity */
 
+/* ---- Notify-badge namespace (R2.6) ------------------------------------ *
+ * threads[t].notify is one OR-accumulating 64-bit word; V2_WAIT returns it
+ * to userspace. Device routes own the low bits (platform.h: 0x1..0x100),
+ * V2_NOTIFY_MSG is the pending-message badge, and V2_NOTIFY_FLOW is
+ * backpressure. The flow badge must never alias a user or device bit: it
+ * sits at bit 62 (above every route/scheduler badge, below the sign bit so
+ * a `long` WAIT return stays non-negative), and v2_notify_user_bits()
+ * drops it from user input, so only the queue threshold can raise it. The
+ * badge is return-only: it latches in notify for the next WAIT, then
+ * clears. */
+#define V2_NOTIFY_MSG (1UL << 4)   /* queued message pending (userspace NET_MSG_BIT) */
+#define V2_NOTIFY_FLOW (1UL << 62) /* return-only backpressure badge */
+#define V2_NOTIFY_USER_MASK (~V2_NOTIFY_FLOW)
+
+/* Filter a user-supplied V2_NOTIFY bitmask: kernel-reserved badges drop out. */
+static inline uint64_t v2_notify_user_bits(uint64_t bits)
+{
+    return bits & V2_NOTIFY_USER_MASK;
+}
+
 #define V2_OK 0
 #define V2_ERR_INVALID (-1)
 #define V2_ERR_OVERFLOW (-2)

@@ -18,6 +18,20 @@
 #include "ipc_monitor.h"
 #include "qube.h"
 
+/* R2.6: the backpressure badge must not alias any device route, scheduler
+ * wake, reserved stub badge or the pending-message badge. platform.h owns
+ * the device values and this is the one TU where both namespaces meet, so
+ * the kernel build fails if either header later moves a bit. The host pins
+ * (test_v2ipc/test_irq) check the same disjointness. */
+_Static_assert((V2_NOTIFY_FLOW & (NET_IRQ_BIT | BLK_IRQ_BIT | KBD_IRQ_BIT |
+                                 MOUSE_IRQ_BIT | SERIAL_IRQ_BIT |
+                                 CLOCK_WAKE_BIT | NET_TICK_BIT |
+                                 RNG_IRQ_BIT_RESERVED | USB_IRQ_BIT_RESERVED |
+                                 GPU_IRQ_BIT_RESERVED | SOUND_IRQ_BIT_RESERVED)) == 0,
+               "R2.6: flow badge aliases a device notify bit");
+_Static_assert((V2_NOTIFY_FLOW & V2_NOTIFY_MSG) == 0,
+               "R2.6: flow badge aliases the pending-message badge");
+
 void sys_yield(void)
 {
 #if KERNEL_MONITOR_ENABLED
@@ -186,8 +200,8 @@ void sys_send(void)
     /* Flow control: notify sender if queue exceeds threshold */
     if (e->send_len == V2_FLOW_CONTROL_THRESHOLD + 1)
     {
-        /* Just crossed threshold - notify sender */
-        threads[cur].notify |= (1UL << 0); /* Use bit 0 for flow control */
+        /* Just crossed threshold - latch the return-only badge */
+        threads[cur].notify |= V2_NOTIFY_FLOW;
         ipc_monitor_flow_control_trigger(ep);
     }
     ipc_monitor_queued_delivery();
@@ -198,7 +212,7 @@ void sys_send(void)
     if (threads[ep].state == T_BLOCKED && threads[ep].wait_kind == V2_WK_WAIT)
     {
         asm volatile("csrc sie, %0" ::"r"(SIE_MASK_STIE_SEIE) : "memory"); /* Disable STIE+SEIE */
-        threads[ep].notify |= (1UL << 4);                                  /* IPC_MSG_BIT (0x10) */
+        threads[ep].notify |= V2_NOTIFY_MSG;                               /* pending-message badge */
         threads[ep].regs[10] = threads[ep].notify;
         threads[ep].notify = 0;
         threads[ep].state = T_RUNNABLE;
@@ -298,10 +312,11 @@ void sys_recv(void)
                 ipc_monitor_error(ep, IPC_ERROR_TRUNCATION);
             }
 
-            /* Flow control: notify sender if queue drops below threshold */
+            /* Flow control: latch the return-only badge on the sender if
+             * the queue dropped below the threshold. */
             if (e->send_len == V2_FLOW_CONTROL_THRESHOLD - 1 && slot.sender < (unsigned long)NTHREADS)
             {
-                threads[slot.sender].notify |= (1UL << 0); /* Use bit 0 for flow control */
+                threads[slot.sender].notify |= V2_NOTIFY_FLOW;
                 ipc_monitor_flow_control_clear(ep);
             }
 
@@ -400,6 +415,10 @@ void sys_notify(void)
         kputs("QUB: notify denied\n");
         return;
     }
+    /* R2.6: only the kernel may raise the backpressure badge; strip it
+     * from user input so a user signal can never be mistaken for flow
+     * control (nor the reverse). */
+    bits = v2_notify_user_bits(bits);
     threads[t].notify |= bits;
     /* Disable interrupts during state transition to prevent race. */
     if (threads[t].state == T_BLOCKED && threads[t].wait_kind == V2_WK_WAIT)
@@ -445,7 +464,7 @@ void sys_wait(void)
         {
             uint64_t ret_bits = threads[cur].notify;
             if (cur < V2_NEP && eps[cur].send_len > 0)
-                ret_bits |= (1UL << 4); /* IPC_MSG_BIT (0x10) */
+                ret_bits |= V2_NOTIFY_MSG; /* queued message pending */
             threads[cur].regs[10] = ret_bits;
             threads[cur].notify = 0;
             threads[cur].wait_kind = V2_WK_NONE;

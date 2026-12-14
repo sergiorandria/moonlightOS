@@ -99,7 +99,7 @@ void sys_asend(void)
     if (threads[ep].state == T_BLOCKED && threads[ep].wait_kind == V2_WK_WAIT)
     {
         asm volatile("csrc sie, %0" ::"r"(SIE_MASK_STIE_SEIE) : "memory");
-        threads[ep].notify |= (1UL << 4); /* IPC_MSG_BIT (0x10) */
+        threads[ep].notify |= V2_NOTIFY_MSG; /* pending-message badge */
         threads[ep].regs[10] = threads[ep].notify;
         threads[ep].notify = 0;
         threads[ep].state = T_RUNNABLE;

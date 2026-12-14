@@ -132,6 +132,15 @@ int main(void) {
         CHECK(v2_q_send(&epb, 0, w, 1) == V2_OK);
     }
 
+    /* R2.6: the backpressure badge is return-only and outside the user
+     * namespace. The NOTIFY filter drops it and keeps ordinary bits; it
+     * aliases neither the pending-message badge nor the low device range
+     * (test_irq checks the platform.h routes directly). */
+    CHECK(v2_notify_user_bits(V2_NOTIFY_FLOW) == 0);
+    CHECK(v2_notify_user_bits(V2_NOTIFY_FLOW | V2_NOTIFY_MSG | 0x2UL) == (V2_NOTIFY_MSG | 0x2UL));
+    CHECK((V2_NOTIFY_FLOW & V2_NOTIFY_MSG) == 0);
+    CHECK(V2_NOTIFY_FLOW > 0x100UL);
+
     printf("test_v2ipc: ALL PASS\n");
     return 0;
 }

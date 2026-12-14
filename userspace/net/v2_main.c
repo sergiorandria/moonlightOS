@@ -354,7 +354,9 @@ _Static_assert(NET_USED_OFF + 4u + NET_QNUM_MAX * 8u <= 2048u, "net used ring ov
  * TX frames shorter than 60B (ARP builds 42B) are zero-padded to the
  * Ethernet minimum, matching the phase-2 gratuitous ARP.
  * NET_MSG_BIT is the V2_WAIT return bit for a queued ep-6 message
- * (kernel/syscall_ipc.c sys_wait/sys_send use 1UL << 4). */
+ * (kernel/ipc.h V2_NOTIFY_MSG, bit 4). Backpressure rides
+ * V2_NOTIFY_FLOW (bit 62) and is not an IRQ badge, so it is ignored by
+ * this loop. */
 #define NET_MSG_BIT 0x10L
 /* NET_TICK_BIT is the 1 Hz scheduler wake (kernel/platform.h NET_TICK_BIT,
  * sched.c net_tick_wake): it returns WAIT with no IRQ/message pending so

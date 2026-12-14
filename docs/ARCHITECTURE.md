@@ -87,8 +87,14 @@ per-EP FIFO send/recv queues (mirrors endpoint-indexed `V2_C`):
   `WAIT`-blocked thread (rendezvous blocks untouched). The wake path
   pre-delivers pending bits as the woken WAIT's return (`regs[10] =
   notify`, pending preserved — level-triggered parties observe zero
-  change).
-- `V2_WAIT()`: take pending notify bits, or block until notified.
+  change). The kernel-reserved backpressure badge (bit 62,
+  `V2_NOTIFY_FLOW`) is masked out of `bits`, so user signals and flow
+  control never alias (R2.6; it formerly used bit 0, which is
+  `NET_IRQ_BIT`).
+- `V2_WAIT()`: take pending notify bits, or block until notified. Device
+  routes use the low bits, the pending-message badge is bit 4
+  (`V2_NOTIFY_MSG`), and backpressure is the return-only bit 62
+  (`V2_NOTIFY_FLOW`, latched by the send/recv queue thresholds).
 - QDESTROY sweeps all EPs (per-EP compaction loop × `V2_NEP`, bound
   comment).
 

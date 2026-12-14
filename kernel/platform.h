@@ -85,6 +85,12 @@
 #define GPU_IRQ_BIT_RESERVED 0x40UL
 #define SOUND_IRQ_BIT_RESERVED 0x80UL
 
+/* IPC badges live in kernel/ipc.h: V2_NOTIFY_MSG = bit 4 (queued message,
+ * the same numeric bit as the never-raised RNG stub badge) and
+ * V2_NOTIFY_FLOW = bit 62 (backpressure, return-only and masked out of
+ * user NOTIFY). Bit 62 sits above every badge in this block; test_irq and
+ * the _Static_asserts in syscall_ipc.c pin that it aliases no live route. */
+
 /* ---- bochs-display (GUI) ----
  * Fixed hardware windows mapped only into the display server's tables. The
  * kernel does no PCI enumeration and no VBE programming: the server owns the

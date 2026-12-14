@@ -17,6 +17,14 @@ int main(void)
     uint8_t tid = 99, kind = 99;
     uint64_t bits = 0;
     irq_init();
+    /* R2.6: the IPC backpressure badge must not alias any device route,
+     * scheduler wake or reserved stub badge (ipc.h arrives via
+     * kinternal.h). sys_notify masks it, so a user bit cannot forge it. */
+    CHECK((V2_NOTIFY_FLOW & (NET_IRQ_BIT | BLK_IRQ_BIT | KBD_IRQ_BIT |
+                             MOUSE_IRQ_BIT | SERIAL_IRQ_BIT |
+                             CLOCK_WAKE_BIT | NET_TICK_BIT |
+                             RNG_IRQ_BIT_RESERVED | USB_IRQ_BIT_RESERVED |
+                             GPU_IRQ_BIT_RESERVED | SOUND_IRQ_BIT_RESERVED)) == 0);
     CHECK(!irq_lookup(1, &tid, &kind, &bits));
     CHECK(irq_bind(VIRTIO_IRQ_NOT_FOUND, 6, IRQ_KIND_NET, NET_IRQ_BIT) < 0);
     CHECK(irq_bind(1, 6, 99, NET_IRQ_BIT) < 0);
