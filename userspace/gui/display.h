@@ -79,6 +79,15 @@
  * blocks: a busy or dead app drops an event instead of stalling the
  * desktop. The window id is filled in by the server, so a client can trust
  * it even with several windows open.
+ *
+ * The events are the Win98 message shapes this desktop has: GUI_EV_KEY is
+ * WM_KEYDOWN (GUI_EV_KEYDOWN alias; wParam = code, lParam = value|mods,
+ * presses are value 1), GUI_EV_SIZE is WM_SIZE (lParam = client size),
+ * GUI_EV_PAINT is WM_PAINT (the server cleared the surface behind the
+ * app's back, or restored the window: repaint the client), and
+ * GUI_EV_COMMAND carries a menu command id in wParam exactly as WM_COMMAND
+ * does. Controls inside an app notify the app by the same id-carrying
+ * shape on the app's side of the wire.
  */
 #ifndef GUI_DISPLAY_H
 #define GUI_DISPLAY_H
@@ -136,11 +145,18 @@
 #define GUI_EV_MOUSE_UP 0xE002u   /* [tag, id, xy, button] */
 #define GUI_EV_MOUSE_MOVE 0xE003u /* [tag, id, xy, buttons] bitmask */
 #define GUI_EV_KEY 0xE004u        /* [tag, id, code, value | mods << 16] */
+#define GUI_EV_KEYDOWN GUI_EV_KEY /* WM_KEYDOWN-shaped alias: wParam = code,
+                                   * lParam = value | mods << 16 (presses are
+                                   * value 1, as WM_KEYDOWN keeps them) */
 #define GUI_EV_CLOSE 0xE005u      /* [tag, id]: the server closed the window */
 #define GUI_EV_OPEN 0xE006u       /* [tag, role]: create/raise that window */
 #define GUI_EV_COMMAND 0xE007u    /* [tag, id, cmd, 0]: menu item chosen */
 #define GUI_EV_MBOX 0xE008u       /* [tag, id, result, 0]: message box dismissed */
 #define GUI_EV_SIZE 0xE009u       /* [tag, id, cw<<16|ch, 0]: client resized */
+#define GUI_EV_PAINT 0xE00Au      /* [tag, id, 0, 0]: WM_PAINT-shaped repaint
+                                   * request (surface content was cleared by
+                                   * a resize the preserve could not keep,
+                                   * or the window was restored) */
 
 /* 12-bit RGB -> 8-bit components (0..15 -> 0..255, exact). */
 #define GUI_RGB12(r, g, b) ((((uint32_t)(r) & 0xFu) << 8) | (((uint32_t)(g) & 0xFu) << 4) | ((uint32_t)(b) & 0xFu))

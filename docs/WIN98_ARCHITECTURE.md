@@ -367,6 +367,14 @@ Four increments were driven by the Win98 evidence rather than by taste:
    Adding the file dialog is one row plus its painters. The Start panel
    and menu popups stay out (non-modal overlays). Selection logic pinned
    by `tests/test_gui.c`.
+10. **Message shapes completed.** `GUI_EV_PAINT` (the WM_PAINT shape) is
+    sent when a resize fell back to a cleared surface — so Paint, which
+    otherwise keeps its drawing across a resize, knows to repaint whole —
+    and when a minimized window is restored. Takes effect
+    `GUI_EV_KEYDOWN` as the documented alias of `GUI_EV_KEY` (wParam =
+    code, lParam = value/mods); with `GUI_EV_COMMAND` by id (§5.5) and
+    `GUI_EV_SIZE` (§5.6) the four Win98 message shapes exist on the wire.
+    Pinned by `tests/test_gui.c`.
 
 ## 6. What is deliberately not copied
 
@@ -389,15 +397,10 @@ Four increments were driven by the Win98 evidence rather than by taste:
 
 ## 7. Next steps this reference argues for
 
-1. **Message-shaped app callbacks** (`WM_PAINT`, `WM_SIZE`, `WM_KEYDOWN`,
-   `WM_COMMAND`) over the existing handlers, so controls can notify parents
-   by id the way `WM_COMMAND` does. The menu bar already delivers
-   `GUI_EV_COMMAND` by id (§5.5) and size by `GUI_EV_SIZE` (§5.6); paint
-   and key messages are the missing half.
-2. **A clipboard service** in the display server (text first, then a
+1. **A clipboard service** in the display server (text first, then a
    format list) so Character Map, Editor and Paint share data instead of
    typing into the console.
-3. **File dialogs** (open/save) as compositions of `ctrl.h`, the shell
+2. **File dialogs** (open/save) as compositions of `ctrl.h`, the shell
    model and the VFS; the message box already shares the Run box's modal
    shape.
 

@@ -566,6 +566,8 @@ int main(void) {
     CHECK(GUI_WM_MENUBAR == 0x1u);
     CHECK(GUI_MSG_MORE == 0x80000000u && GUI_MSG_QUESTION == 0x40000000u);
     CHECK(GUI_EV_COMMAND == 0xE007u && GUI_EV_MBOX == 0xE008u);
+    CHECK(GUI_EV_SIZE == 0xE009u && GUI_EV_PAINT == 0xE00Au);
+    CHECK(GUI_EV_KEYDOWN == GUI_EV_KEY && GUI_EV_KEY == 0xE004u);
     CHECK(GUI_MBOX_OK == 1u && GUI_MBOX_CANCEL == 2u);
     /* Silent paint rides a tag bit, so masking it must give the tag back and
      * leave the id in word 0 untouched: an app batches calls by ASEND with

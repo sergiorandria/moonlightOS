@@ -416,6 +416,11 @@ int app_main(void)
             if (((uint32_t)ev.w[3] & 0xFFFFu) != 0u)
                 key_press((uint32_t)ev.w[2]);
             break;
+        case GUI_EV_PAINT:
+            /* The server could not preserve the pixels across a resize
+             * (or restored the window): ink the whole client again. */
+            paint_all();
+            break;
         case GUI_EV_SIZE:
             /* The server reallocated the surface and preserved the
              * overlap: redraw the chrome at the new size and blank only

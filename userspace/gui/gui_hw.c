@@ -813,7 +813,10 @@ static int app_launch(app_slot_t *s)
     if (s->win != APP_WIN_NONE && wm_get(s->win, &wi) == 0)
     {
         if (wm_minimized(s->win))
+        {
             wm_restore(s->win);
+            gui_send_event((unsigned long)wm_owner(s->win), GUI_EV_PAINT, s->win, 0u, 0u);
+        }
         else
             wm_raise(s->win);
         (void)wm_set_focus((int)s->win);
@@ -1098,6 +1101,14 @@ static int gui_window_apply_rect(uint32_t id, uint32_t x, uint32_t y,
         surf_fill_rect(id, 0, 0, cw, ch, clear_rgb);
     frame_dirty = 1;
     gui_resize_notify(id);
+    if (!preserved)
+    {
+        /* The resize fell back to a cleared surface: the preserved pixels
+         * the app may be relying on (Paint's drawing) are gone, so ask for
+         * a full repaint in the WM_PAINT shape, after the size landed. */
+        if (id != (uint32_t)WM_CONSOLE_ID)
+            gui_send_event((unsigned long)wm_owner(id), GUI_EV_PAINT, id, 0u, 0u);
+    }
     return 0;
 }
 
@@ -3313,6 +3324,12 @@ static void gui_mouse_press(uint32_t px, uint32_t py)
             case WM_TASK_RESTORE:
                 wm_restore((uint32_t)slot);
                 (void)wm_set_focus(slot);
+                /* Restored windows repaint in the WM_PAINT shape: their
+                 * surface survived, but 98 apps re-ink on show, and an app
+                 * that deferred painting while hidden gets its cue. */
+                if ((uint32_t)slot != WM_CONSOLE_ID)
+                    gui_send_event((unsigned long)wm_owner((uint32_t)slot),
+                                   GUI_EV_PAINT, (uint32_t)slot, 0u, 0u);
                 break;
             case WM_TASK_MIN:
                 wm_minimize((uint32_t)slot);
