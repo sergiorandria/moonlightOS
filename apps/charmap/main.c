@@ -6,12 +6,11 @@
  * lib/app.h and paints the 16x6 glyph grid with the fixed-cell run
  * helper, so a cell and its glyph share one origin.
  *
- * Copy is the point of the app, and it still really copies: the string is
- * typed at the console prompt one character per slice (app_type), which is
- * this desktop's paste path because there is no clipboard service. The
- * console accepts key events from any service, so no new privilege is
- * needed - and the characters land where the user can use them, not just
- * in the app's own field.
+ * Copy is the point of the app, and it really copies: Copy (button or
+ * Ctrl+C) puts the string on the server clipboard, and Ctrl+V pastes it
+ * back into the field. From there it reaches the Editor or the console
+ * prompt the same way, so the characters land where the user can use
+ * them, not just in the app's own field.
  */
 #include "../lib/app.h"
 
@@ -87,7 +86,9 @@ static void click(uint32_t x, uint32_t y)
     switch (cm_press(&cm, x - cm_ox, y - cm_oy))
     {
     case CM_ACT_COPY:
-        app_type(cm.text);
+        /* Copy is a real clipboard set now (Ctrl+V pastes it back here, in
+         * the Editor, or at the console prompt). */
+        (void)app_clip_set(&app, cm.text);
         break;
     case CM_ACT_SELECT:
     case CM_ACT_CLEAR:
@@ -157,7 +158,26 @@ int app_main(void)
             break;
         case GUI_EV_KEY:
             if (((uint32_t)ev.w[3] & 0xFFFFu) != 0u)
-                key_press((uint32_t)ev.w[2]);
+            {
+                uint32_t code = (uint32_t)ev.w[2];
+                if (((uint32_t)ev.w[3] >> 16) & KEY_MOD_CTRL)
+                {
+                    if (code == KEY_C)
+                        (void)app_clip_set(&app, cm.text);
+                    else if (code == KEY_V)
+                    {
+                        char buf[GUI_CLIP_MAX + 1];
+                        int n = app_clip_get(&app, buf, (uint32_t)sizeof(buf));
+                        int i;
+                        for (i = 0; i < n; i++) /* bound: GUI_CLIP_MAX */
+                            (void)cm_append(&cm, buf[i]);
+                        if (n > 0)
+                            paint_all();
+                    }
+                }
+                else
+                    key_press(code);
+            }
             break;
         default:
             break;

@@ -989,6 +989,77 @@ static void menu_forget(uint32_t id)
     }
 }
 
+/* ---- the text clipboard ------------------------------------------------- *
+ * One string in the display server, window-agnostic: any window owner may
+ * set or get it (the gui_window_rpc ownership check has already passed by
+ * the time these run). SET arrives in 16-byte chunks like the message box
+ * text (GUI_CLIP_MORE while more follow; the last chunk commits and
+ * broadcasts GUI_EV_CLIPBOARD to every client owner). GET answers one
+ * 6-byte piece per call with the total length in the reply's top 16 bits,
+ * so the caller loops on offset until it holds the whole string. The live
+ * buffer is what the console paste (Ctrl+V with no client focused) types. */
+static char clip_buf[GUI_CLIP_MAX + 1];
+static uint32_t clip_len;
+static int clip_pending;
+static unsigned long clip_from;
+static char clip_stage[GUI_CLIP_MAX + 1];
+static uint32_t clip_stage_len;
+
+static void clip_chunk(uint32_t flags, uint64_t lo, uint64_t hi,
+                       unsigned long sender, int silent)
+{
+    uint32_t i;
+
+    if (!clip_pending || clip_from != sender)
+    {
+        clip_pending = 1;
+        clip_from = sender;
+        clip_stage_len = 0u;
+        clip_stage[0] = '\0';
+    }
+    for (i = 0; i < 16u; i++) /* bound: 16 wire bytes */
+    {
+        uint64_t w = (i < 8u) ? lo : hi;
+        char c = (char)((w >> (8u * (i & 7u))) & 0xFFu);
+        if (c == '\0')
+            break;
+        if (clip_stage_len < (uint32_t)GUI_CLIP_MAX)
+            clip_stage[clip_stage_len++] = c;
+    }
+    clip_stage[clip_stage_len] = '\0';
+
+    if ((flags & GUI_CLIP_MORE) != 0u)
+    {
+        window_reply(sender, GUI_R_OK, silent);
+        return;
+    }
+    clip_pending = 0;
+    clip_len = clip_stage_len;
+    for (i = 0; i <= clip_len; i++) /* bound: GUI_CLIP_MAX+1 */
+        clip_buf[i] = clip_stage[i];
+    /* Every client owner hears about the change (a full queue drops the
+     * notice for that app, which is fine: the text itself is the state). */
+    {
+        uint32_t id;
+        for (id = 0; id < (uint32_t)WM_N; id++) /* bound: WM_N */
+            if (gui_is_client(id))
+                gui_send_event((unsigned long)wm_owner(id), GUI_EV_CLIPBOARD, 0u, 0u, 0u);
+    }
+    window_reply(sender, GUI_R_OK, silent);
+}
+
+static void clip_get(uint32_t off, unsigned long sender, int silent)
+{
+    uint64_t v = (uint64_t)clip_len << 48;
+    uint32_t i;
+
+    if (off > clip_len)
+        off = clip_len;
+    for (i = 0; i < 6u && off + i < clip_len; i++) /* bound: 6 */
+        v |= (uint64_t)(uint8_t)clip_buf[off + i] << (8u * i);
+    window_reply(sender, (long)v, silent);
+}
+
 /* Tell a window's owner the client size it actually has. The app applies it
  * on receipt, so it can relayout; an event dropped by a slow app is re-sent
  * when the resize gesture ends. The console has no owner app to notify. */
@@ -1440,6 +1511,14 @@ static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
     {
         gui_window_resize(id, (uint32_t)(w1 >> 16), (uint32_t)(w1 & 0xFFFFu),
                           sender, silent);
+    }
+    else if (tag == GUI_RPC_CLIP_SET)
+    {
+        clip_chunk(w1, gui_rq(m, 16), gui_rq(m, 24), sender, silent);
+    }
+    else if (tag == GUI_RPC_CLIP_GET)
+    {
+        clip_get(w1, sender, silent);
     }
     else
     {
@@ -3812,6 +3891,18 @@ static void gui_handle_key(uint16_t code, uint32_t value)
                            (uint32_t)value | (mods << 16));
             return;
         }
+    }
+
+    /* Paste into the console: with no client window focused, Ctrl+V types
+     * the clipboard at the prompt through the same key path as the
+     * keyboard (gui_send_key_event per character). A focused client gets
+     * the chord itself and pastes (or not) on its own. */
+    if (pressed && kbd_mods.ctrl && code == KEY_V && clip_len > 0u)
+    {
+        uint32_t i;
+        for (i = 0; i < clip_len; i++) /* bound: GUI_CLIP_MAX */
+            gui_send_key_event(0, (uint32_t)(uint8_t)clip_buf[i], 0u, 1u);
+        return;
     }
 
     /* Build modifier flags for IPC message */

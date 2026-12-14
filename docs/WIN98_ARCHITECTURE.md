@@ -267,7 +267,7 @@ Windows 98 stack maps like this:
 | Common controls | `ctrl.h` for dialog controls; the apps' `app_button`, `app_bevel` and `app_text` helpers paint them | partial |
 | `explorer.exe` shell + taskbar | in-server desktop, taskbar and Start menu; File System, Trash and every application are separate compartments, one taskbar button per open window | built, mixed |
 | Shell namespace (COM) | fixed `ex_nodes[12]` model with delete/restore LIFO | simplified |
-| Clipboard | none (Character Map types glyphs into the console as its "Copy") | **absent** |
+| Clipboard | server-owned text string in `gui_hw.c` (`GUI_RPC_CLIP_SET/GET`, 512 bytes), broadcast `GUI_EV_CLIPBOARD`; Character Map, Editor (Ctrl+C/V, Edit menu) and Browser copy into it, the console pastes with Ctrl+V | built (text) |
 | Drag and drop | none | **absent** |
 | GDI DC + objects + regions | `surf.h` surfaces + `surf_fill_rect`/`surf_line`/`surf_ellipse` + `rect.h` clip checks | simplified |
 | Offscreen window surfaces | on-demand first-fit surfaces in `surf.h` (a window asks for its exact pixels, up to 800×570) | built; live resize reallocates (§5.6) |
@@ -375,6 +375,18 @@ Four increments were driven by the Win98 evidence rather than by taste:
     code, lParam = value/mods); with `GUI_EV_COMMAND` by id (§5.5) and
     `GUI_EV_SIZE` (§5.6) the four Win98 message shapes exist on the wire.
     Pinned by `tests/test_gui.c`.
+11. **Clipboard service.** One 512-byte text string in the server:
+    `GUI_RPC_CLIP_SET` in 16-byte chunks (the WM_MSG shape, commit on the
+    last chunk, then `GUI_EV_CLIPBOARD` broadcast to every client owner),
+    `GUI_RPC_CLIP_GET` in 6-byte replies with the total in the top 16
+    bits. Character Map's Copy now really copies (it used to type glyphs
+    into the console); Editor copies/pastes the whole page (Ctrl+C/V and
+    the Edit menu, previously greyed out); Browser Ctrl+C copies the URL;
+    with no client focused, Ctrl+V types the clipboard at the console
+    prompt through the ordinary key path. Client helpers `app_clip_set/
+    app_clip_get` in `apps/lib/app.h`, pinned by `tests/test_app_batch.c`
+    (chunking, MORE flags, GET offsets, empty clipboard) and
+    `tests/test_gui.c` (wire values).
 
 ## 6. What is deliberately not copied
 
@@ -397,10 +409,7 @@ Four increments were driven by the Win98 evidence rather than by taste:
 
 ## 7. Next steps this reference argues for
 
-1. **A clipboard service** in the display server (text first, then a
-   format list) so Character Map, Editor and Paint share data instead of
-   typing into the console.
-2. **File dialogs** (open/save) as compositions of `ctrl.h`, the shell
+1. **File dialogs** (open/save) as compositions of `ctrl.h`, the shell
    model and the VFS; the message box already shares the Run box's modal
    shape.
 

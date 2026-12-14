@@ -42,6 +42,8 @@ static int nrx, rhead;
 static int asend_fail;          /* upcoming ASENDs the fake refuses */
 static int event_before_reply;  /* prepend one mouse event to the next reply */
 static long self_tid = 7;
+static uint64_t reply_script[8]; /* scripted call replies (word 0), in order */
+static int nreply_script, ireply;
 
 /* Declared before app.h so its inline bodies can call them; defined after the
  * include, where the GUI_* names exist. */
@@ -106,7 +108,7 @@ static long fake_send(unsigned long ep, const uint64_t *p, unsigned long n)
         event_before_reply = 0;
         rx_push(2, GUI_EV_MOUSE_DOWN, 42u);
     }
-    rx_push(1, 0, 0); /* the call reply */
+    rx_push(1, ireply < nreply_script ? reply_script[ireply++] : 0, 0); /* the call reply */
     return 0;
 }
 
@@ -321,6 +323,48 @@ int main(void)
         CHECK(a.cw == 0u && a.ch == 0u);
     }
 
-    printf("PASS: app batching state machine (8 sections)\n");
+    /* 9. Clipboard: SET chunks 16 bytes at a time with GUI_CLIP_MORE on
+     * all but the last; GET loops on offset over 6-byte replies that pack
+     * the total length into the top 16 bits. No window, no calls. */
+    {
+        int base = ntx;
+        char buf[32];
+        a.win = APP_NO_WIN;
+        CHECK(app_clip_set(&a, "x") == -1);
+        CHECK(app_clip_get(&a, buf, (uint32_t)sizeof(buf)) == -1);
+        CHECK(ntx == base);
+        a.win = 42u;
+        CHECK(app_clip_set(&a, "0123456789ABCDEFGHIJ") == 0);
+        CHECK(ntx == base + 2);
+        CHECK(tx_tag(base) == GUI_RPC_CLIP_SET && tx_tag(base + 1) == GUI_RPC_CLIP_SET);
+        CHECK(tx[base].w[0] == GUI_RPC_W0(GUI_RPC_CLIP_SET, 42u));
+        CHECK(tx[base].w[1] == GUI_CLIP_MORE);
+        CHECK(tx[base + 1].w[1] == 0u);
+        /* chunk 0 lo word holds bytes 0..7 little-endian */
+        CHECK((tx[base].w[2] & 0xFFu) == (uint64_t)(uint8_t)'0');
+        CHECK(((tx[base].w[2] >> 56) & 0xFFu) == (uint64_t)(uint8_t)'7');
+        CHECK((tx[base + 1].w[2] & 0xFFu) == (uint64_t)(uint8_t)'G');
+        /* GET: three scripted replies for a 13-byte clipboard */
+        reply_script[0] = ((uint64_t)13u << 48) | 0x353433323130ULL; /* "012345" */
+        reply_script[1] = ((uint64_t)13u << 48) | 0x424139383736ULL; /* "6789AB" */
+        reply_script[2] = ((uint64_t)13u << 48) | (uint64_t)(uint8_t)'C';
+        nreply_script = 3;
+        ireply = 0;
+        CHECK(app_clip_get(&a, buf, (uint32_t)sizeof(buf)) == 13);
+        CHECK(strcmp(buf, "0123456789ABC") == 0);
+        CHECK(tx_tag(base + 2) == GUI_RPC_CLIP_GET);
+        CHECK(tx[base + 2].w[1] == 0u && tx[base + 3].w[1] == 6u &&
+              tx[base + 4].w[1] == 12u);
+        /* Empty clipboard: total 0, one call, empty string. */
+        reply_script[0] = 0;
+        nreply_script = 1;
+        ireply = 0;
+        CHECK(app_clip_get(&a, buf, (uint32_t)sizeof(buf)) == 0);
+        CHECK(buf[0] == '\0');
+        nreply_script = 0;
+        ireply = 0;
+    }
+
+    printf("PASS: app batching state machine (9 sections)\n");
     return 0;
 }

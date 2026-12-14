@@ -242,6 +242,44 @@ static int key_press(uint32_t code, char ch)
     return 1;
 }
 
+/* Copy the whole page to the clipboard: lines joined by '\n', no trailing
+ * newline, truncated only by the clipboard's own cap. */
+static void copy_doc(void)
+{
+    char buf[GUI_CLIP_MAX + 1];
+    uint32_t n = 0, r, c;
+    for (r = 0; r < (uint32_t)ed.used && n < (uint32_t)GUI_CLIP_MAX; r++) /* bound: ED_LINES */
+    {
+        if (r > 0u)
+            buf[n++] = '\n';
+        for (c = 0; c < ed_len(&ed, r) && n < (uint32_t)GUI_CLIP_MAX; c++) /* bound: ED_LINE_MAX */
+            buf[n++] = ed.line[r][c];
+    }
+    buf[n] = '\0';
+    (void)app_clip_set(&app, buf);
+}
+
+/* Paste the clipboard at the caret: newlines split lines, printable ASCII
+ * inserts, everything else is skipped. Refusals from the model (full page,
+ * full line) just stop that character landing, as a fast typist's would. */
+static void paste_clip(void)
+{
+    char buf[GUI_CLIP_MAX + 1];
+    int n = app_clip_get(&app, buf, (uint32_t)sizeof(buf));
+    int i;
+    if (n <= 0)
+        return;
+    for (i = 0; i < n; i++) /* bound: GUI_CLIP_MAX */
+    {
+        char c = buf[i];
+        if (c == '\n')
+            (void)ed_newline(&ed);
+        else if (c >= ' ' && c < 0x7F)
+            (void)ed_insert(&ed, c);
+    }
+    repaint_after(0, 0, 1);
+}
+
 /* Declare the Notepad-shaped menu. Records are sent in paint order: a bar,
  * then its rows, so the server's item indexes match the template. */
 static void send_menu(void)
@@ -257,8 +295,8 @@ static void send_menu(void)
     (void)app_menu_item(&app, 1u, 0u, ED_CMD_UNDO, MENU_F_DISABLE, "&Undo");
     (void)app_menu_sep(&app, 1u, 1u);
     (void)app_menu_item(&app, 1u, 2u, ED_CMD_CUT, MENU_F_DISABLE, "Cu&t");
-    (void)app_menu_item(&app, 1u, 3u, ED_CMD_COPY, MENU_F_DISABLE, "&Copy");
-    (void)app_menu_item(&app, 1u, 4u, ED_CMD_PASTE, MENU_F_DISABLE, "&Paste");
+    (void)app_menu_item(&app, 1u, 3u, ED_CMD_COPY, 0u, "&Copy");
+    (void)app_menu_item(&app, 1u, 4u, ED_CMD_PASTE, 0u, "&Paste");
     (void)app_menu_item(&app, 1u, 5u, ED_CMD_DELETE, 0u, "De&lete");
     (void)app_menu_sep(&app, 1u, 6u);
     (void)app_menu_item(&app, 1u, 7u, ED_CMD_SELECT_ALL, MENU_F_DISABLE, "Select &All");
@@ -298,6 +336,12 @@ static int do_command(uint32_t cmd)
         repaint_after(row0, (int)ed.row, ed.used != used);
         return 0;
     }
+    case ED_CMD_COPY:
+        copy_doc();
+        return 0;
+    case ED_CMD_PASTE:
+        paste_clip();
+        return 0;
     case ED_CMD_ABOUT:
         (void)app_message(&app,
                           "MoonlightOS Editor\n"
@@ -371,6 +415,10 @@ int app_main(void)
             {
                 if (code == KEY_S)
                     save_page();
+                else if (code == KEY_C)
+                    copy_doc();
+                else if (code == KEY_V)
+                    paste_clip();
                 break; /* other Ctrl chords belong to the console */
             }
             (void)key_press(code, (char)keycode_to_ascii((uint16_t)code, &mods));

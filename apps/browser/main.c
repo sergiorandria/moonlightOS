@@ -298,6 +298,11 @@ static void key_press(uint16_t code, uint32_t mods)
     km.ctrl = (mods & KEY_MOD_CTRL) != 0u;
     km.alt = (mods & KEY_MOD_ALT) != 0u;
 
+    if (km.ctrl && code == KEY_C)
+    {
+        (void)app_clip_set(&app, br.url);
+        return;
+    }
     if (code == KEY_ENTER || code == 96u)
     {
         browser_go();

@@ -107,6 +107,8 @@
 #define GUI_RPC_WM_PAINT 16u
 #define GUI_RPC_WM_TEXT_RGB 17u
 #define GUI_RPC_WM_RESIZE 18u
+#define GUI_RPC_CLIP_SET 25u
+#define GUI_RPC_CLIP_GET 26u
 #define GUI_RPC_DRAIN 22u
 #define GUI_RPC_WM_MENU 23u
 #define GUI_RPC_WM_MSG 24u
@@ -157,6 +159,16 @@
                                    * request (surface content was cleared by
                                    * a resize the preserve could not keep,
                                    * or the window was restored) */
+#define GUI_EV_CLIPBOARD 0xE00Bu  /* [tag, 0, 0, 0]: clipboard text changed */
+
+/* The display server's text clipboard: one NUL-terminated string, set and
+ * gotten in 16-byte wire chunks (CLIP_SET, GUI_CLIP_MORE in word 1 while
+ * more follow — the WM_MSG shape), read back 6 bytes at a time (CLIP_GET:
+ * word 1 = byte offset, reply = total length in the top 16 bits over the
+ * next bytes). Both calls name an owned window (the usual ownership rule);
+ * a commit broadcasts GUI_EV_CLIPBOARD to every client window's owner. */
+#define GUI_CLIP_MAX 512u
+#define GUI_CLIP_MORE 0x80000000u
 
 /* 12-bit RGB -> 8-bit components (0..15 -> 0..255, exact). */
 #define GUI_RGB12(r, g, b) ((((uint32_t)(r) & 0xFu) << 8) | (((uint32_t)(g) & 0xFu) << 4) | ((uint32_t)(b) & 0xFu))
