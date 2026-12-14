@@ -46,6 +46,16 @@ are referenced by that plan.
 > specifically to keep the ELF at 360 KB (a PROGBITS section after the
 > NOBITS `.bss` padded the file to 688 KB).
 >
+> **Status update (2026-12-14).** D5 and D6 below are closed: the display
+> server — not the kernel — assigns BAR0/BAR2 and programs the VBE mode,
+> fail-closed before any LFB write (D5); the kernel maps exactly the
+> display function's one ECAM config page, the VBE page, and 469 LFB
+> pages into tid 10 only, with no S-mode alias (D6). The V7 instances
+> found in `docs/BUILD.md` (initrd order, `Services:` marker),
+> `userspace/STAGING.md` (`net` shipped since initrd 6; capacities are
+> 20, not 11) and this file were corrected the same day; V7 stays open
+> as a standing docs-truth rule, enforced per change by CONTRIBUTING.
+>
 > **Status update (2026-11-04).** R4.2 is closed: `ps`, `mem`, `ipc` and
 > `dmesg` no longer print fabricated tables. The kernel exposes one
 > read-only, versioned snapshot through `V2_INV_SYSINFO` (init-only), the
@@ -138,8 +148,8 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 | D2 | **High** | **FIXED 2026-11-04 (R4.3).** The second PLIC claim/complete copy (`userspace/drivers/plic.c`) is gone from the tree and from the `drivers` compile list; `kernel/irq.c` is the only live owner. The host `test_irq` suite drives the kernel model. | `userspace/drivers/`, `userspace/Makefile` (DRIVERS); `tests/test_irq.c` |
 | D3 | **High** | **FIXED 2026-10-27 (R4.3).** The unbuilt, divergent `kernel/arch/` tree (stale `NTHREADS`) was removed; `kernel/Makefile` builds only the live `SRC_C`/`SRC_S` set. | — |
 | D4 | **Med** | **FIXED 2026-10-27.** `irq_bind()` accepted any kind/tid pair and a zero wake badge, and discovery discarded failures. Wake routes now require a live owner and non-zero badge; production discovery uses `irq_bind_service()`, which derives the owner from the class (NET→6, BLK→9, INPUT→10, STUB→none); `device.c` reports rejected binds. Pin: `test_irq` (class mapping, unknown kind, zero badge, out-of-range tid); a NET arm returning tid 0 fails. | `kernel/irq.c`, `kernel/irq.h`, `kernel/blk_hal.h`, `kernel/device.c`; `tests/test_irq.c` |
-| D5 | **Med** | Kernel programs PCI BARs and the Bochs VBE mode (device *policy* in the kernel). | `kernel/device.c:234-246` |
-| D6 | **Med** | GUI maps the entire PCI ECAM (all functions) and a 2 MB LFB window. | `kernel/vm.c:103-106` |
+| D5 | **Med** | **FIXED (S4a).** The display server assigns BAR0/BAR2 and programs the VBE mode in userspace, fail-closed before any LFB write; the kernel holds no PCI enumeration or pixel code. | `userspace/gui/gui_hw.c` (`gui_bind_display`), `kernel/device.c` header, `kernel/vm.c:140-144` |
+| D6 | **Med** | **FIXED (S4a).** Only the display function's ECAM config page (bus 0, dev 1, fn 0) and the VBE page are mapped, plus exactly 469 LFB pages (800×600×32) — all tid‑10‑only, no S-mode alias. | `kernel/vm.c:150-165` (`l0_guiecam`, `GUI_LFB_PAGES`) |
 | D7 | **Med** | **FIXED 2026-10-27.** The kernel's virtio-mmio handshake now offers `VIRTIO_F_VERSION_1` (bit 32) instead of zero features and refuses a device that does not offer it; `v2_dma_negotiate_features` is host-tested and the old zero-features policy fails `test_dma_window`. | `kernel/dma_window.c`, `kernel/dma_window.h`; `tests/test_dma_window.c` |
 
 ### C. Userspace services
@@ -181,7 +191,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 | V4 | **High** | **FIXED 2026-10-27 (R0.3).** The module budget derives `SRC_C`/`SRC_S` from `kernel/Makefile` (fail closed if extraction is empty), so no linked TU escapes the cap or the analysis pass. | `tools/verify.sh:290-347` |
 | V5 | **High** | **FIXED 2026-11-06 (R5.1).** The four drifts are corrected (`max_threads` 11, `max_ipc_q` 32, `max_frames` 128, `max_slots` 64) and `init_dstate` installs `min max_frames max_slots` roots, matching `v2_caps_init`. `tools/verify.sh` `[2a/4]` parses eleven Isabelle `max_*`/`c_max_*` constants and their C macros and fails on any mismatch, so the "refined C implementation" claim is now gated. Scope: bounds only — not a full refinement proof. | `kernel/isabelle/V2_A.thy`, `V2_C.thy`, `V2_D.thy`, `Qubes_A.thy`, `Qubes_B.thy`; `tools/verify.sh` |
 | V6 | **High** | **FIXED 2026-10-27 (R0.6).** `kernel/Makefile` depends on `initrd_data.c`, regenerating it from current ELFs before the kernel build; §1e2 regenerates and fails if the committed blob differs. | `kernel/Makefile`, `tools/verify.sh:100-125` |
-| V7 | **High** | Docs drift: `ARCHITECTURE.md` lists ~60 markers that no longer exist; `BUILD.md` initrd order is wrong; `TCP_DESIGN.md`/`PHASE2_PRODUCTION_PLAN.md` cite non-existent `net/tcp.c`. | `docs/ARCHITECTURE.md:411-431`, `docs/BUILD.md:39`, `docs/TCP_DESIGN.md:31` |
+| V7 | **High** | Docs drift — **instances corrected 2026-12-14** (`BUILD.md` initrd order + `Services:` marker, `STAGING.md` net/capacities, D5/D6 below); remains open as the standing docs-truth rule: every marker/path a doc names must exist, checked per change. | `docs/BUILD.md`, `userspace/STAGING.md`, `CONTRIBUTING.md` ("docs in the same commit") |
 | V8 | **Med** | **FIXED 2026-10-27 (R0.3).** The ungated real tests (tcp, elf, frames, qube_destroy_auth, …) are in §1f with sanitizer pins, the v1-rot tests are gone, and the committed x86-64 `test_v2ipc` binary is no longer in the tree. | `tools/verify.sh:234-280,407-428` |
 
 ---
@@ -255,6 +265,6 @@ no longer the state:
 - §1h runs ASan/UBSan pins for the hardening suites and §1i runs `clang --analyze` over
   every kernel `SRC_C` TU.
 - What the gate still does **not** prove: full refinement from the Isabelle model
-  to C (only the bounds are bridged), the remaining Med items (D5–D6 device
-  policy/MMIO narrowing), the ABI/docs work (V7), and reproducible userspace
-  ELFs across toolchains (R5.4).
+  to C (only the bounds are bridged), the standing ABI/docs-truth work (V7),
+  and reproducible userspace ELFs across toolchains (R5.4). D5–D6 device
+  policy/MMIO narrowing is closed since S4a (see rows above).

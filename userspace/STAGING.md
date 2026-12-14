@@ -11,8 +11,12 @@ comments; `docs/ARCHITECTURE.md` labels the packet plane accordingly.
 | `sched_server/` | none (host test only) | `test_sched_server` (§1) | staged |
 | `qrexec_server/` | `build/qrexec.elf` (explicit) | host `test_topology` over `services/topology.h` | staged |
 | `firewall/` | `build/firewall.elf` (explicit) | host `test_netfw` over `fw.h`; `test_topology` pins its RPC/qube ids | staged |
-| `net/` | `build/net.elf` (explicit) | host pins over `net/` headers | staged |
 | `adminvm/` | `build/adminvm.elf` (explicit) | none | staged |
+
+`net/` is **not** staged: `build/net.elf` is initrd index 6, spawned at
+boot as tid 6 (`Services: …+net up`). It appears in this file only as the
+warning below about capacity — wiring a *new* service in still needs the
+review described there.
 
 Build one explicitly with `make -C userspace build/<name>.elf`. A staged
 ELF is never added to `initrd_data.c` by hand.
@@ -23,8 +27,10 @@ ELF is never added to `initrd_data.c` by hand.
   Ask (`T_DECIDE` byte 0) rather than auto-approving. Removing that deny is
   a security regression, not a demo tweak.
 - **Capacity review before shipping.** `NTHREADS`, `V2_NEP` and
-  `V2_CAP_THREADS` are all 11, and `V2_QUBES_MAX` is 9. Wiring a staged
-  service in means a tid/endpoint/qube budget review plus edits to
-  `mkinitrd.sh`, `caps.h`/`vm.c` page tables, and the gate together.
+  `V2_CAP_THREADS` are all 20 (boot tids 0–10, app compartments 11–19),
+  and `V2_QUBES_MAX` is 9. Wiring a staged service in means a
+  tid/endpoint/qube budget review plus edits to `mkinitrd.sh`,
+  `kernel/services.h`, `caps.h`/`vm.c` page tables, and the gate
+  together; the app range 11–19 is the only free tid space.
 - **No aspirational entries.** `mkinitrd.sh` lists only ELFs that have a
   build rule and are actually spawned.
