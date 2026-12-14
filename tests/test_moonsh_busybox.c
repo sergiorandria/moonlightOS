@@ -101,6 +101,14 @@ int main(void)
      * rather than call through a NULL hook (moved from the retired test_shell.c). */
     run_check("poweroff", "poweroff: no kernel power hook");
     run_check("reboot", "reboot: no kernel power hook");
+    /* No process-control or priority syscall exists in the V2 UABI. The
+     * builtins say so and fail (status 1) instead of reporting success for
+     * work that never happened (production-readiness P4). */
+    run_check("kill 5", "kill: unsupported by the V2 UABI");
+    run_exact("echo $?", "1\n");
+    run_check("kill -STOP 5", "kill: unsupported by the V2 UABI");
+    run_check("nice 5 10", "nice: unsupported by the V2 UABI");
+    run_exact("echo $?", "1\n");
 
     /* 2. Math & Expressions */
     run_exact("calc 2 + 2", "4\n");

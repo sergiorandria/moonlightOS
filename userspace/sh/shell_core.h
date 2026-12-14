@@ -2315,8 +2315,8 @@ static inline int cmd_kill(int argc, char **argv)
 
     if (!moonsh_kill_tid)
     {
-        sh_puts("kill needs the process table (TODO in this build)\n");
-        return 0;
+        sh_puts("kill: unsupported by the V2 UABI (no process-control syscall)\n");
+        return 1;
     }
     int r = moonsh_kill_tid((long)tid, op);
     if (r == 0)
@@ -2351,8 +2351,8 @@ static inline int cmd_nice(int argc, char **argv)
 
     if (!moonsh_nice_tid)
     {
-        sh_puts("nice needs the scheduler (TODO in this build)\n");
-        return 0;
+        sh_puts("nice: unsupported by the V2 UABI (no priority syscall)\n");
+        return 1;
     }
     int r = moonsh_nice_tid((long)tid, (int)prio);
     if (r == 0)

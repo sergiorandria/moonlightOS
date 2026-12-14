@@ -118,8 +118,9 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
   read the real kernel snapshot (`V2_INV_SYSINFO`) or say "unavailable" in the
   host-sim build instead of inventing tables (R4.2).
 - **P4 — Real work parked behind "not built."** `vfs_server`, `sched_server`,
-  `qrexec_server`, `firewall`, `adminvm` are compiled on demand but never shipped; the
-  shell's `ls/cat/write/rm/kill/nice` all print "TODO in this build".
+  `qrexec_server`, `firewall`, `adminvm` are compiled on demand but never shipped.
+  In the shell, `ls/cat/write/rm` operate on the VFS; `kill`/`nice` fail with an
+  explicit "unsupported by the V2 UABI" message instead of pretending success.
 - **P5 — A gate that cannot fail (fixed).** The 2026-10-16 gate wrapped host tests in
   `cmd || echo "FAIL"` and let broken builds reach `exit 0`; `tools/verify.sh` now
   aggregates failures and exits non-zero (R0.1–R0.7).
