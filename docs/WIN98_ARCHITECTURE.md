@@ -261,7 +261,7 @@ Windows 98 stack maps like this:
 | Window class registry | none as a public class API: ids are fixed slots (`WM_N` 10, one per app plus the console), and each app creates and paints its own window through the `wm.h` RPCs | **absent** as a public class API |
 | Message queue / `WndProc` | none as a public message API: the server routes events to the owning compartment, and each app runs its own event loop (`apps/lib/app.h`) | **absent** |
 | Child controls / `WM_COMMAND` | `userspace/gui/ctrl.h` (`ctrl_list_t`: type, id, rect, state, Tab order, hit test, activation) used by the Calculator app | **built** (model + one consumer) |
-| Non-client frame | `chrome.h` (24 px caption, 3 px border, Close/Minimize buttons, title), painted by `gui_hw.c` | built; border resize, no maximize yet |
+| Non-client frame | `chrome.h` (24 px caption, 3 px border, Close/Maximize/Minimize buttons, title), painted by `gui_hw.c` | built; border resize + maximize (§5.6) |
 | Menus | `gui/menu.h` model (4 bars, 12 rows, 16-byte labels, 16-bit command ids) painted and hit-tested by the server; Editor and Paint declare their bars | built, per window |
 | Dialogs | modal Run box and a common message box (OK / OK-Cancel), both server-owned; no file dialogs yet | partial |
 | Common controls | `ctrl.h` for dialog controls; the apps' `app_button`, `app_bevel` and `app_text` helpers paint them | partial |
@@ -325,10 +325,22 @@ Four increments were driven by the Win98 evidence rather than by taste:
    (`ex_rows`, `tr_rows`, `br_page_rows`, `pa_canvas_h`); fixed-content
    apps (Calculator, Minesweeper, Solitaire, Character Map) centre their
    natural layout on a face/felt surround. The console (id 9) never
-   resizes. Maximize is the remaining step: a third caption button and
-   double-click, clamped to `CHROME_WORK_H`, building on this path.
+   resizes.
    Pinned by `tests/test_gui.c`, `tests/test_compositor.c`,
    `tests/test_app_batch.c`, `tests/test_explorer.c` and `tests/test_apps.c`.
+7. **Maximize on the resize path.** The third caption button (square
+   glyph; two-square restore glyph while maximized; drawn dimmed and
+   inert on the console, whose store is fixed) and a caption double-click
+   (500 ms on the RTC, same-caption presses only, cleared by a real drag)
+   toggle the window between its saved rect and the whole work area
+   (`0, 0, GUI_W, CHROME_WORK_H`). The toggle runs the same
+   `gui_window_apply_rect` as the RPC and the border drag, so a pool
+   refusal changes nothing; `wm_commit_maximize` records the flag and the
+   restore rect only after the new rect was granted. A maximized window
+   cannot be border-dragged or title-dragged, and a plain resize of one
+   (RPC) clears the maximized flag, as 98 unmaximizes on a move. Pinned
+   by `tests/test_gui.c` (button geometry/hit) and
+   `tests/test_compositor.c` (target/commit/restore).
 
 ## 6. What is deliberately not copied
 
@@ -357,16 +369,12 @@ Four increments were driven by the Win98 evidence rather than by taste:
 2. **Message-shaped app callbacks** (`WM_PAINT`, `WM_SIZE`, `WM_KEYDOWN`,
    `WM_COMMAND`) over the existing handlers, so controls can notify parents
    by id the way `WM_COMMAND` does. The menu bar already delivers
-   `GUI_EV_COMMAND` by id (§5.5); paint, size and key messages are the
-   missing half.
-3. **Maximize on the resize path** (third caption button plus
-   double-click, clamped to `CHROME_WORK_H`); dynamic layout and live
-   resize landed first (§5.6), so a maximized client has content to show
-   at every size.
-4. **A clipboard service** in the display server (text first, then a
+   `GUI_EV_COMMAND` by id (§5.5) and size by `GUI_EV_SIZE` (§5.6); paint
+   and key messages are the missing half.
+3. **A clipboard service** in the display server (text first, then a
    format list) so Character Map, Editor and Paint share data instead of
    typing into the console.
-5. **File dialogs** (open/save) as compositions of `ctrl.h`, the shell
+4. **File dialogs** (open/save) as compositions of `ctrl.h`, the shell
    model and the VFS; the message box already shares the Run box's modal
    shape.
 

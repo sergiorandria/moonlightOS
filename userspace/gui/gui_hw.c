@@ -1000,6 +1000,9 @@ static int gui_window_apply_rect(uint32_t id, uint32_t x, uint32_t y,
         (void)surf_pool_alloc(&surf_pool, id, old_w, old_h);
         return -1;
     }
+    /* A plain resize ends any maximized state (98 unmaximizes on a move);
+     * the toggle path re-marks it via wm_commit_maximize when it wants it. */
+    (void)wm_set_maximized(id, 0);
     surf_fill_rect(id, 0, 0, cw, ch, WIN98_CLIENT_BG);
     frame_dirty = 1;
     gui_resize_notify(id);
@@ -1046,6 +1049,28 @@ static void gui_window_resize(uint32_t id, uint32_t req_cw, uint32_t req_ch,
         return;
     }
     window_reply(sender, (long)((cw << 16) | ch), silent);
+}
+
+/* Maximize toggle: the caption button and caption double-click land here.
+ * The target rect is the whole work area (or the saved restore rect);
+ * apply_rect owns the surface, and only a granted rect commits the flag,
+ * so a pool refusal leaves the window exactly as it was. Returns the new
+ * maximized state (1/0), or -1 when nothing changed. The console has no
+ * surface to grow and never toggles. */
+static int gui_window_toggle_maximize(uint32_t id)
+{
+    wm_info_t wi;
+    uint32_t x, y, w, h;
+
+    if (id == WM_CONSOLE_ID || wm_get(id, &wi) != 0)
+        return -1;
+    if (wm_maximize_target(id, &x, &y, &w, &h) != 0)
+        return -1;
+    if (gui_window_apply_rect(id, x, y, w, h) != 0)
+        return -1;
+    (void)wm_commit_maximize(id, &wi);
+    wm_raise(id);
+    return wi.maximized ? 0 : 1;
 }
 
 /* One window call: authorize by ownership, then paint. The reply is the
@@ -1922,12 +1947,14 @@ static void lfb_bevel(uint32_t x, uint32_t y, uint32_t w, uint32_t h, int raised
 
 /* One caption button: grey face, raised bevel, black glyph. `which` is the
  * index chrome_btn_hit() returns, so what is painted is what is clickable.
- * A background window's buttons look identical - in 98 only the caption
- * band changes colour - so the state argument is not needed. */
-static void lfb_button(uint32_t bx, uint32_t by, int which, int active)
+ * `maximized` swaps the square glyph for the two-square restore glyph;
+ * `dim` greys the glyph out (the console's dead Maximize). A background
+ * window's buttons look identical - in 98 only the caption band changes
+ * colour - so focus needs no say here. */
+static void lfb_button(uint32_t bx, uint32_t by, int which, int maximized, int dim)
 {
     uint32_t r;
-    (void)active;
+    uint32_t ink = dim ? WIN98_TEXT_DIS : WIN98_TEXT;
     lfb_fill(bx, by, (uint32_t)CHROME_BTN, (uint32_t)CHROME_BTN, WIN98_FACE);
     lfb_bevel(bx, by, (uint32_t)CHROME_BTN, (uint32_t)CHROME_BTN, 1);
     if (which == CHROME_BTN_CLOSE)
@@ -1935,14 +1962,35 @@ static void lfb_button(uint32_t bx, uint32_t by, int which, int active)
         /* Close: two 1px diagonals, eight pixels long, inset 5px. */
         for (r = 0; r < 7u; r++) /* bound: 7 */
         {
-            lfb_fill(bx + 5u + r, by + 5u + r, 1u, 1u, WIN98_TEXT);
-            lfb_fill(bx + 11u - r, by + 5u + r, 1u, 1u, WIN98_TEXT);
+            lfb_fill(bx + 5u + r, by + 5u + r, 1u, 1u, ink);
+            lfb_fill(bx + 11u - r, by + 5u + r, 1u, 1u, ink);
+        }
+    }
+    else if (which == CHROME_BTN_MAX)
+    {
+        if (!maximized)
+        {
+            /* Maximize: a square with the thick top edge 98 draws. */
+            lfb_fill(bx + 5u, by + 5u, 8u, 2u, ink);
+            lfb_fill(bx + 5u, by + 12u, 8u, 1u, ink);
+            lfb_fill(bx + 5u, by + 6u, 1u, 6u, ink);
+            lfb_fill(bx + 12u, by + 6u, 1u, 6u, ink);
+        }
+        else
+        {
+            /* Restore: two overlapping squares, back one up-right. */
+            lfb_fill(bx + 6u, by + 4u, 8u, 2u, ink);
+            lfb_fill(bx + 13u, by + 5u, 1u, 5u, ink);
+            lfb_fill(bx + 4u, by + 8u, 8u, 2u, ink);
+            lfb_fill(bx + 4u, by + 13u, 8u, 1u, ink);
+            lfb_fill(bx + 4u, by + 9u, 1u, 4u, ink);
+            lfb_fill(bx + 11u, by + 9u, 1u, 4u, ink);
         }
     }
     else
     {
         /* Minimize: a short bar sitting on the bottom of the face. */
-        lfb_fill(bx + 5u, by + 11u, 7u, 2u, WIN98_TEXT);
+        lfb_fill(bx + 5u, by + 11u, 7u, 2u, ink);
     }
 }
 
@@ -2004,8 +2052,9 @@ static void lfb_window(const wm_info_t *wi, int active)
         lfb_fill(tx, wi->y + 1u, tw, (uint32_t)CHROME_H - 1u, WIN98_TITLE_IN);
     ink_text((uint32_t *)lfb, FB_WIDTH, tx + (uint32_t)CHROME_TITLE_INSET, wi->y + 3u, wi->title,
              chrome_title_chars(wi->w), active ? WIN98_TITLE_FG : WIN98_TITLE_FG_IN, 1);
-    for (r = 0; r < (uint32_t)CHROME_BTN_COUNT; r++) /* bound: 2 */
-        lfb_button(chrome_btn_x(wi->x, wi->w, r), chrome_btn_y(wi->y), (int)r, active);
+    for (r = 0; r < (uint32_t)CHROME_BTN_COUNT; r++) /* bound: 3 */
+        lfb_button(chrome_btn_x(wi->x, wi->w, r), chrome_btn_y(wi->y), (int)r,
+                   wi->maximized, con && r == (uint32_t)CHROME_BTN_MAX);
     if (wi->menubar)
     {
         /* Non-client band: face grey like the frame, titles inset from the
@@ -2191,6 +2240,14 @@ static uint32_t drag_dx, drag_dy;
  * caption drag, so the side bands work even beside the title. */
 static int resize_slot = -1;
 static int resize_edge;
+/* Caption double-click: the last bare-caption press (slot, point, RTC time).
+ * A second press on the same caption within GUI_DBLCLICK_NS toggles
+ * maximize; a real drag clears it, so two separate grabs of the title bar
+ * never read as a double-click. */
+#define GUI_DBLCLICK_NS 500000000ULL
+static int cap_last_slot = -1;
+static uint32_t cap_last_x, cap_last_y;
+static uint64_t cap_last_ns;
 /* Client window (id) that took the last left press in its client area, or
  * -1. Motion and release go to it as ASEND events, so an app sees a drag
  * even when the pointer leaves its rectangle (offsets stay client-local;
@@ -2777,6 +2834,7 @@ static void gui_mouse_drag(uint32_t px, uint32_t py)
     ny = wm_drag_y((int32_t)py, drag_dy, wi.h);
     if (nx == wi.x && ny == wi.y)
         return;
+    cap_last_slot = -1; /* a moved window's next grab starts a fresh count */
     if (wm_move((uint32_t)drag_slot, nx, ny) == 0)
         frame_dirty = 1;
 }
@@ -3208,7 +3266,7 @@ static void gui_mouse_press(uint32_t px, uint32_t py)
      * band and the caption: the side bands work at every height, exactly as
      * 98 lets the top corners resize even though the top edge is caption. */
     {
-        int edge = wm_resize_edge(wi.x, wi.y, wi.w, wi.h, px, py);
+        int edge = wi.maximized ? 0 : wm_resize_edge(wi.x, wi.y, wi.w, wi.h, px, py);
         if (edge != 0)
         {
             wm_raise((uint32_t)slot);
@@ -3251,6 +3309,45 @@ static void gui_mouse_press(uint32_t px, uint32_t py)
         if (btn == CHROME_BTN_MIN)
         {
             wm_minimize((uint32_t)slot);
+            frame_dirty = 1;
+            return;
+        }
+        if (btn == CHROME_BTN_MAX)
+        {
+            /* The console's store is fixed (no surface to grow), so its
+             * button is drawn dimmed and inert. */
+            if ((uint32_t)slot != WM_CONSOLE_ID)
+                (void)gui_window_toggle_maximize((uint32_t)slot);
+            frame_dirty = 1;
+            return;
+        }
+        /* Double-click on the bare caption toggles maximize (98). Timed on
+         * the RTC the tray clock already reads; with no RTC there is no
+         * double-click (the button still works). A maximized window's
+         * caption cannot drag, so there the press only ever waits for the
+         * second click. */
+        {
+            uint64_t now = clock_rtc_ns(rtc_regs);
+            uint32_t dx = px >= cap_last_x ? px - cap_last_x : cap_last_x - px;
+            uint32_t dy = py >= cap_last_y ? py - cap_last_y : cap_last_y - py;
+            if (cap_last_slot == slot && now != 0u && cap_last_ns != 0u &&
+                now >= cap_last_ns && now - cap_last_ns <= GUI_DBLCLICK_NS &&
+                dx <= 4u && dy <= 4u)
+            {
+                cap_last_slot = -1;
+                if ((uint32_t)slot != WM_CONSOLE_ID)
+                    (void)gui_window_toggle_maximize((uint32_t)slot);
+                frame_dirty = 1;
+                return;
+            }
+            cap_last_slot = slot;
+            cap_last_x = px;
+            cap_last_y = py;
+            cap_last_ns = now;
+        }
+        if (wi.maximized)
+        {
+            wm_raise((uint32_t)slot);
             frame_dirty = 1;
             return;
         }

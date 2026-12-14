@@ -19,6 +19,8 @@ typedef struct
     uint8_t minimized;
     uint8_t owner; /* creating tid, or WM_OWNER_SERVER */
     uint8_t menubar;
+    uint8_t maximized;
+    uint32_t save_x, save_y, save_w, save_h; /* garden-variety rect before maximizing */
 } wm_window_t;
 
 static wm_window_t wm_win[WM_N];
@@ -159,6 +161,8 @@ int wm_create_owned(uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
     wm_win[id].minimized = 0;
     wm_win[id].owner = owner;
     wm_win[id].menubar = 0;
+    wm_win[id].maximized = 0;
+    wm_win[id].save_x = wm_win[id].save_y = wm_win[id].save_w = wm_win[id].save_h = 0u;
     wm_title_default(&wm_win[id], id);
     wm_focus_id = (int)id; /* a new window takes the keyboard, as 98 does */
     return 0;
@@ -355,6 +359,54 @@ int wm_minimized(uint32_t id)
     return wm_win[id].minimized ? 1 : 0;
 }
 
+int wm_maximize_target(uint32_t id, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h)
+{
+    if (!x || !y || !w || !h || !wm_id_ok(id) || !wm_win[id].used)
+        return -1;
+    if (wm_win[id].maximized)
+    {
+        *x = wm_win[id].save_x;
+        *y = wm_win[id].save_y;
+        *w = wm_win[id].save_w;
+        *h = wm_win[id].save_h;
+    }
+    else
+    {
+        *x = 0u;
+        *y = 0u;
+        *w = (uint32_t)GUI_W;
+        *h = (uint32_t)CHROME_WORK_H;
+    }
+    return 0;
+}
+
+int wm_commit_maximize(uint32_t id, const wm_info_t *before)
+{
+    if (!before || !wm_id_ok(id) || !wm_win[id].used)
+        return -1;
+    if (before->maximized)
+    {
+        wm_win[id].maximized = 0u;
+    }
+    else
+    {
+        wm_win[id].save_x = before->x;
+        wm_win[id].save_y = before->y;
+        wm_win[id].save_w = before->w;
+        wm_win[id].save_h = before->h;
+        wm_win[id].maximized = 1u;
+    }
+    return 0;
+}
+
+int wm_set_maximized(uint32_t id, int on)
+{
+    if (!wm_id_ok(id) || !wm_win[id].used)
+        return -1;
+    wm_win[id].maximized = on ? 1u : 0u;
+    return 0;
+}
+
 int wm_active(void)
 {
     int best = -1;
@@ -384,6 +436,7 @@ int wm_get(uint32_t id, wm_info_t *out)
     out->w = wm_win[id].w;
     out->h = wm_win[id].h;
     out->menubar = wm_win[id].menubar;
+    out->maximized = wm_win[id].maximized;
     for (i = 0; i < (uint32_t)WM_TITLE_MAX; i++) /* bound: WM_TITLE_MAX */
         out->title[i] = wm_win[id].title[i];
     return 0;

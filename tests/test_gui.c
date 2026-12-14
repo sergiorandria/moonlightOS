@@ -185,17 +185,22 @@ int main(void) {
     CHECK(chrome_client_y(60) == 84);
     CHECK(chrome_client_w(300) == 294);
     CHECK(chrome_client_h(200) == 173);
-    /* Control buttons: close is rightmost, minimize to its left. Paint and
-     * hit-test go through these two functions, so they must agree. */
+    /* Control buttons: close is rightmost, then maximize, then minimize.
+     * Paint and hit-test go through these two functions, so they must agree. */
     CHECK(chrome_btn_x(100, 300, 0) == 379);
     CHECK(chrome_btn_x(100, 300, 1) == 359);
+    CHECK(chrome_btn_x(100, 300, 2) == 339);
+    CHECK(CHROME_BTN_COUNT == 3 && CHROME_BTN_CLOSE == 0 && CHROME_BTN_MAX == 1 &&
+          CHROME_BTN_MIN == 2);
     CHECK(chrome_btn_y(60) == 63);
     CHECK(chrome_btn_hit(100, 60, 300, 390, 69) == 0);  /* close */
-    CHECK(chrome_btn_hit(100, 60, 300, 375, 69) == 1);  /* minimize */
-    CHECK(chrome_btn_hit(100, 60, 300, 350, 69) == -1); /* title text */
+    CHECK(chrome_btn_hit(100, 60, 300, 375, 69) == 1);  /* maximize */
+    CHECK(chrome_btn_hit(100, 60, 300, 350, 69) == 2);  /* minimize */
+    CHECK(chrome_btn_hit(100, 60, 300, 378, 69) == -1); /* gap after close */
+    CHECK(chrome_btn_hit(100, 60, 300, 330, 69) == -1); /* title text */
     CHECK(chrome_btn_hit(100, 60, 300, 390, 62) == -1); /* above the buttons */
     CHECK(chrome_btn_hit(100, 60, 300, 390, 82) == -1); /* below the buttons */
-    CHECK(chrome_title_chars(300) == 30);
+    CHECK(chrome_title_chars(300) == 28);
     CHECK(chrome_title_chars(40) == 0);    /* too narrow for a title */
     /* Taskbar regions. */
     CHECK(!chrome_in_taskbar(569) && chrome_in_taskbar(570) && chrome_in_taskbar(599));

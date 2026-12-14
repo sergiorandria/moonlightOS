@@ -39,8 +39,9 @@
 #define CHROME_BTN 18        /* control button side */
 #define CHROME_BTN_GAP 2
 #define CHROME_BTN_CLOSE 0   /* rightmost */
-#define CHROME_BTN_MIN 1
-#define CHROME_BTN_COUNT 2
+#define CHROME_BTN_MAX 1
+#define CHROME_BTN_MIN 2
+#define CHROME_BTN_COUNT 3
 #define CHROME_TITLE_INSET 3 /* caption starts inside the frame */
 
 #define CHROME_START_W 70
@@ -253,7 +254,7 @@ static inline uint32_t chrome_client_h(uint32_t h)
 
 /* ---- control buttons --------------------------------------------------- */
 
-/* index 0 is the rightmost button (close), 1 the one to its left. */
+/* index 0 is the rightmost button (close), then maximize, then minimize. */
 static inline uint32_t chrome_btn_x(uint32_t wx, uint32_t ww, uint32_t index)
 {
     return wx + ww - (uint32_t)CHROME_BORDER - (uint32_t)CHROME_BTN -
@@ -265,9 +266,9 @@ static inline uint32_t chrome_btn_y(uint32_t wy)
     return wy + ((uint32_t)CHROME_H - (uint32_t)CHROME_BTN) / 2u;
 }
 
-/* Which control button (CHROME_BTN_CLOSE / CHROME_BTN_MIN) contains the
- * pointer, or -1. Paint and input share this, so a button cannot be drawn
- * one place and clicked in another. */
+/* Which control button (CHROME_BTN_CLOSE / CHROME_BTN_MAX / CHROME_BTN_MIN)
+ * contains the pointer, or -1. Paint and input share this, so a button
+ * cannot be drawn one place and clicked in another. */
 static inline int chrome_btn_hit(uint32_t wx, uint32_t wy, uint32_t ww, uint32_t px, uint32_t py)
 {
     uint32_t by = chrome_btn_y(wy);

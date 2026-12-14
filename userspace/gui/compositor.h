@@ -12,6 +12,7 @@ typedef struct
     uint32_t x, y, w, h; /* outer rect (chrome included) */
     char title[WM_TITLE_MAX];
     uint8_t menubar; /* 1 when the menu band sits between caption and client */
+    uint8_t maximized; /* outer rect is the whole work area (see wm_commit_maximize) */
 } wm_info_t;
 
 /* Owner of a window created by the display server itself (the legacy
@@ -62,6 +63,18 @@ int wm_set_menubar(uint32_t id, int on);
 int wm_minimize(uint32_t id);
 int wm_restore(uint32_t id);
 int wm_minimized(uint32_t id);
+/* The outer rect a maximize toggle would move `id` to: the whole work area
+ * (0, 0, GUI_W, CHROME_WORK_H) when restoring is not pending, the saved
+ * pre-maximize rect when it is. Pure read: gui_window_toggle_maximize owns
+ * the surface reallocation between this and wm_commit_maximize. */
+int wm_maximize_target(uint32_t id, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h);
+/* Record the outcome of a toggle whose rect change already succeeded.
+ * `before` is the wm_info_t captured before the change: maximizing saves
+ * its rect as the restore rect, restoring just clears the flag. */
+int wm_commit_maximize(uint32_t id, const wm_info_t *before);
+/* Clear the maximized flag (an app-requested or border-drag resize of a
+ * maximized window ends the maximized state; its saved rect goes stale). */
+int wm_set_maximized(uint32_t id, int on);
 /* Topmost window contributing pixels, or -1 for the desktop. This is the
  * Z-ORDER answer (taskbar, Alt+F4); the active CAPTION is wm_focused(). */
 int wm_active(void);

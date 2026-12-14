@@ -136,6 +136,40 @@ int main(void)
     CHECK(wm_resize(9, 0, 0, 100, 100) == -1, "resize bad id");
     CHECK(wm_resize(0, 0, 0, 100, 100) == -1, "resize unused");
 
+    /* Maximize: the target is the whole work area; committing saves the
+     * current rect as the restore rect and flags the window. Toggling back
+     * targets the saved rect and clears the flag. A plain setter clears
+     * the flag without touching the saved rect. */
+    {
+        uint32_t tx, ty, tw, th;
+        wm_info_t before;
+        CHECK(wm_get(1, &wi) == 0 && wi.maximized == 0, "starts unmaximized");
+        CHECK(wm_maximize_target(1, &tx, &ty, &tw, &th) == 0, "max target ok");
+        CHECK(tx == 0 && ty == 0 && tw == GUI_W && th == CHROME_WORK_H,
+              "max target is the work area");
+        CHECK(wm_get(1, &before) == 0, "capture before");
+        CHECK(wm_resize(1, tx, ty, tw, th) == 0, "apply max rect");
+        CHECK(wm_commit_maximize(1, &before) == 0, "commit max");
+        CHECK(wm_get(1, &wi) == 0 && wi.maximized == 1 && wi.w == GUI_W,
+              "maximized flag set");
+        CHECK(wm_maximize_target(1, &tx, &ty, &tw, &th) == 0, "restore target ok");
+        CHECK(tx == before.x && ty == before.y && tw == before.w && th == before.h,
+              "restore target is the saved rect");
+        CHECK(wm_resize(1, tx, ty, tw, th) == 0, "apply restore rect");
+        CHECK(wm_get(1, &before) == 0, "capture before restore");
+        CHECK(wm_commit_maximize(1, &before) == 0, "commit restore");
+        CHECK(wm_get(1, &wi) == 0 && wi.maximized == 0 && wi.x == 100 && wi.w == 400,
+              "restore clears the flag and the rect");
+        /* Plain setter: on then off; the saved rect is not consulted. */
+        CHECK(wm_set_maximized(1, 1) == 0 && wm_get(1, &wi) == 0 && wi.maximized == 1,
+              "setter on");
+        CHECK(wm_set_maximized(1, 0) == 0 && wm_get(1, &wi) == 0 && wi.maximized == 0,
+              "setter off");
+        CHECK(wm_maximize_target(9, &tx, &ty, &tw, &th) == -1, "max target bad id");
+        CHECK(wm_maximize_target(0, &tx, &ty, &tw, &th) == -1, "max target unused");
+        CHECK(wm_commit_maximize(1, NULL) == -1, "commit null before");
+    }
+
     /* The console (id 9) shares the window model but not the surface cap:
      * its client is a 640x400 backing store in the desktop surface, so it
      * is the one window allowed past WM_MAX_W/H - and it still may not

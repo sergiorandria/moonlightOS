@@ -518,9 +518,11 @@ with the granted size. Creator and resizer share one path
 fit at create, and a resize frees/allocs a fresh block, clears it to the
 page colour and sends `GUI_EV_SIZE` so the app relayouts before the user
 sees dead space. List/page apps stretch to the new client; fixed-content
-apps centre their natural layout. The console never resizes, and
-maximize (third caption button, double-click) is the remaining step on
-this path.
+apps centre their natural layout. The console never resizes. Maximize
+runs the same path: the third caption button (dimmed and inert on the
+console) or a caption double-click toggles between the saved rect and
+the whole work area, committing its flag only after the surface grant;
+a maximized window does not drag or border-resize.
 `gui/chrome.h` is the single home for the Windows 98 palette, the
 button/taskbar rectangles and the work area, so the code that PAINTS a
 control and the code that HIT-TESTS it read the same numbers. The skin is
