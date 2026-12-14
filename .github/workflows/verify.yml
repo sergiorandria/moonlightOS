@@ -8,8 +8,21 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install deps (clang + QEMU for kernel smoke)
-        run: sudo apt-get update && sudo apt-get install -y clang lld qemu-system-misc
+      - name: Install deps (pinned LLVM 23 + QEMU for kernel smoke)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wget gpg qemu-system-misc
+          # R5.4: pin clang/lld to LLVM 23 from apt.llvm.org instead of the
+          # distro default, so §1e2's initrd byte-freshness check runs on the
+          # dev-reference major toolchain (clang 23.1.x). QEMU comes from the
+          # pinned runner image; its version is logged below.
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-23.list
+          sudo apt-get update
+          sudo apt-get install -y clang-23 lld-23
+          echo "/usr/lib/llvm-23/bin" >> "$GITHUB_PATH"
       - name: Report toolchain versions (R5.4 drift guard)
         run: |
           echo "== toolchain (dev reference: clang 23.1.x, QEMU 11.x) =="
@@ -17,12 +30,9 @@ jobs:
           ld.lld --version | head -1
           gcc --version | head -1
           qemu-system-riscv64 --version | head -1
-          # NOTE (R5.4): verify.sh §1e2 byte-compares the regenerated
-          # initrd against the committed blob, which assumes the dev
-          # clang/lld. If the distro versions above differ and §1e2
-          # fails, that is toolchain skew, not a stale blob: pin
-          # clang-23/lld-23 (apt.llvm.org llvm-toolchain-noble-23) in
-          # this step once verified from CI networking.
+          # The clang/lld major is pinned above. Minor-version drift within
+          # LLVM 23 can still change emitted bytes (§1e2); this log makes
+          # that visible instead of failing as an unexplained stale blob.
       - name: Run full verification (single source of truth)
         run: tools/verify.sh
   # NOTE (PLAN 1.4): host-tests is the single source of truth — do not

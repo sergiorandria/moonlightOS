@@ -7,12 +7,16 @@ Isabelle spec session (`kernel/isabelle`). There is no `v2/` tree and no v1
 
 ## Host Requirements
 
-- clang + lld (kernel and userspace compile freestanding with the clang
-  resource dir only — never host `/usr/include`),
+- clang 23.x + lld (kernel and userspace compile freestanding with the clang
+  resource dir only — never host `/usr/include`; CI pins LLVM 23, and other
+  versions can change initrd bytes and fail §1e2),
 - make, python3, Isabelle2025-2 (+ l4v at `/opt/isabelle`) for proofs,
 - `qemu-system-riscv64` 8.x+ (must ship OpenSBI for `-bios default`).
 - Arch: `pacman -S clang lld make qemu-system-riscv`. For Isabelle:
   `isabelle` in `PATH`, `ISABELLE_TOOL_JAVA_OPTIONS` as needed.
+- An untracked `qemu/` checkout in the repo root (gitignored) is not used
+  by the build or by `tools/run_qemu.sh`; QEMU comes from `PATH`. It can be
+  moved elsewhere without breaking anything.
 
 ## 1. Kernel
 

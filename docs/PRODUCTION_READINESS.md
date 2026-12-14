@@ -55,12 +55,13 @@ are referenced by that plan.
 > `userspace/STAGING.md` (`net` shipped since initrd 6; capacities are
 > 20, not 11) and this file were corrected the same day; V7 stays open
 > as a standing docs-truth rule, enforced per change by CONTRIBUTING.
-> R5.4 partially addressed 2026-12-14: CI runners pinned to
-> `ubuntu-24.04` (no floating `ubuntu-latest`) and toolchain versions
-> are printed in the log as a drift guard; pinning clang‑23/lld‑23
-> itself (apt.llvm.org) remains open — it could not be verified from
-> the restricted sandbox network, and §1e2 byte‑freshness in CI must
-> be read with that skew in mind until it lands.
+> R5.4 closed 2026-12-14: CI runners are pinned to `ubuntu-24.04`
+> (no floating `ubuntu-latest`), clang/lld are installed from
+> `apt.llvm.org` `llvm-toolchain-noble-23` and put first on `PATH`,
+> QEMU comes from the pinned runner image, and all four versions are
+> printed in the log. §1e2 now compares against the same LLVM major as
+> the dev reference; minor-version drift within 23 is still visible in
+> the log rather than silently assumed away.
 >
 > **Status update (2026-11-04).** R4.2 is closed: `ps`, `mem`, `ipc` and
 > `dmesg` no longer print fabricated tables. The kernel exposes one
@@ -253,7 +254,7 @@ Order-of-magnitude assessment: **Early prototype with production-grade documenta
 - **R5.1** Isabelle model constants MUST be bridged to the C headers in CI, or the "refined C implementation" claim retracted. (V5) — **Satisfied 2026-11-06:** `tools/verify.sh` `[2a/4]` checks eleven model constants against their `#define`s.
 - **R5.2** CI MUST run sanitizers/static analysis on host tests and the kernel. — **Satisfied 2026-10-27:** §1h runs ASan/UBSan host pins for the hardening suites and §1i runs `clang --analyze` over every `SRC_C` TU.
 - **R5.3** A `CONTRIBUTING`-style quality bar MUST codify the global constraints. — **Satisfied 2026-11-09:** `CONTRIBUTING.md` states the gate/definition-of-done and deliberate-fault rule, commit discipline, kernel flags and TU budgets, capacity review, user-pointer checks, test requirements, initrd regeneration, the Isabelle constant bridge, and the docs-truth rule.
-- **R5.4** CI MUST build the shipped userspace ELFs on a reproducible (pinned) toolchain so §1e2's initrd-staleness check is meaningful across hosts; it currently assumes byte-identical ELFs from a deterministic local clang+lld.
+- **R5.4** CI MUST build the shipped userspace ELFs on a reproducible (pinned) toolchain so §1e2's initrd-staleness check is meaningful across hosts; it currently assumes byte-identical ELFs from a deterministic local clang+lld. — **Satisfied 2026-12-14:** the workflow pins `ubuntu-24.04`, installs `clang-23`/`lld-23` from `apt.llvm.org` `llvm-toolchain-noble-23`, prepends `/usr/lib/llvm-23/bin` to `PATH`, and logs clang/lld/gcc/QEMU versions; QEMU is fixed by the runner image. Remaining caveat: minor LLVM 23 releases can still change emitted bytes, so §1e2 failures are diagnosed against that log rather than assumed to be a stale blob.
 
 ---
 
@@ -272,5 +273,6 @@ no longer the state:
   every kernel `SRC_C` TU.
 - What the gate still does **not** prove: full refinement from the Isabelle model
   to C (only the bounds are bridged), the standing ABI/docs-truth work (V7),
-  and reproducible userspace ELFs across toolchains (R5.4). D5–D6 device
+  and byte-identical userspace ELFs across LLVM 23 minor releases (R5.4 is
+  pinned by major version; the CI log exposes any minor drift). D5–D6 device
   policy/MMIO narrowing is closed since S4a (see rows above).
