@@ -55,6 +55,12 @@ are referenced by that plan.
 > `userspace/STAGING.md` (`net` shipped since initrd 6; capacities are
 > 20, not 11) and this file were corrected the same day; V7 stays open
 > as a standing docs-truth rule, enforced per change by CONTRIBUTING.
+> R5.4 partially addressed 2026-12-14: CI runners pinned to
+> `ubuntu-24.04` (no floating `ubuntu-latest`) and toolchain versions
+> are printed in the log as a drift guard; pinning clang‑23/lld‑23
+> itself (apt.llvm.org) remains open — it could not be verified from
+> the restricted sandbox network, and §1e2 byte‑freshness in CI must
+> be read with that skew in mind until it lands.
 >
 > **Status update (2026-11-04).** R4.2 is closed: `ps`, `mem`, `ipc` and
 > `dmesg` no longer print fabricated tables. The kernel exposes one

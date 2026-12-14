@@ -2,11 +2,27 @@ name: verify
 on: [push, pull_request]
 jobs:
   host-tests:
-    runs-on: ubuntu-latest
+    # Pinned runner (R5.4): floating ubuntu-latest silently changes the
+    # distro clang/QEMU under the gate. The version step below makes any
+    # remaining toolchain drift visible in the log; see the NOTE there.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Install deps (clang + QEMU for kernel smoke)
-        run: sudo apt-get update && sudo apt-get install -y qemu-system-misc
+        run: sudo apt-get update && sudo apt-get install -y clang lld qemu-system-misc
+      - name: Report toolchain versions (R5.4 drift guard)
+        run: |
+          echo "== toolchain (dev reference: clang 23.1.x, QEMU 11.x) =="
+          clang --version | head -1
+          ld.lld --version | head -1
+          gcc --version | head -1
+          qemu-system-riscv64 --version | head -1
+          # NOTE (R5.4): verify.sh §1e2 byte-compares the regenerated
+          # initrd against the committed blob, which assumes the dev
+          # clang/lld. If the distro versions above differ and §1e2
+          # fails, that is toolchain skew, not a stale blob: pin
+          # clang-23/lld-23 (apt.llvm.org llvm-toolchain-noble-23) in
+          # this step once verified from CI networking.
       - name: Run full verification (single source of truth)
         run: tools/verify.sh
   # NOTE (PLAN 1.4): host-tests is the single source of truth — do not
@@ -15,7 +31,7 @@ jobs:
   # absent, and this container provides it. There is a single kernel
   # spec session (`kernel/isabelle`); no separate v2 tree.
   isabelle:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     container:
       image: makarius/isabelle:Isabelle2025-2
       options: --user root
