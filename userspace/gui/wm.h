@@ -3,8 +3,9 @@
  * A window rectangle is the OUTER frame, chrome included. The compositor
  * paints that rectangle opaquely, so occlusion is computed on it. The
  * client area is chrome_client_*() from chrome.h: border + title + client.
- * surf.h stores the client in a SURF_MAX_W-stride surface, so a window is
- * capped at SURF_MAX + frame — the arena has no room for larger surfaces.
+ * surf.h allocates each client its own surface on demand (S4h), so the
+ * window cap is the visible work area; the allocator refuses a client the
+ * arena cannot hold at create time (surf_window_ok in gui_hw.c).
  *
  * No LFB touch here: the gui ELF (tid 10) is the only compositor that may
  * paint; compositor.c owns z-order/hit-testing.
@@ -27,12 +28,11 @@
 #define WM_TITLE_MAX 16 /* bytes, NUL-terminated */
 #define WM_MIN_W (2u * CHROME_BORDER + 8u)               /* border + one title cell */
 #define WM_MIN_H ((uint32_t)CHROME_H + (uint32_t)CHROME_BORDER + 16u) /* one client row */
-#define WM_MAX_W (SURF_MAX_W + 2u * CHROME_BORDER) /* the surface is the cap */
-/* A menu window is frame + menu band + client: the surface still caps the
- * CLIENT, so the largest legal outer height is the largest client (300)
- * plus every chrome band above it. A non-menu client of that height would
- * exceed SURF_MAX_H and is rejected by surf_window_ok() at create time. */
-#define WM_MAX_H (SURF_MAX_H + (uint32_t)CHROME_H + (uint32_t)CHROME_BORDER + (uint32_t)CHROME_MENUBAR_H)
+#define WM_MAX_W ((uint32_t)GUI_W)            /* outer rect: whole frame width */
+#define WM_MAX_H ((uint32_t)CHROME_WORK_H)    /* outer rect: down to taskbar */
+/* The largest clients those caps allow (794 x 543 without a menu band)
+ * still fit the allocator's per-surface bounds; surf_wh_ok enforces this
+ * again on every create, the asserts just keep the two headers in step. */
 /* Caption + client band for a window with no menu bar. */
 #define WM_CHROME_H (CHROME_H + (uint32_t)CHROME_BORDER)
 /* Caption + menu bar + client band for a window that has one. */
@@ -40,6 +40,10 @@
 
 _Static_assert(WM_N == SURF_N + 1, "window ids are the surface slots plus the console");
 _Static_assert(WM_MAX_H <= CHROME_WORK_H, "a capped window must fit the work area");
+_Static_assert(WM_MAX_W - 2u * (uint32_t)CHROME_BORDER <= (uint32_t)SURF_MAX_W,
+               "largest client width must fit a surface");
+_Static_assert(WM_MAX_H - WM_CHROME_H <= (uint32_t)SURF_MAX_H,
+               "largest client height must fit a surface");
 
 static inline int wm_id_ok(uint32_t id)
 {
@@ -61,10 +65,11 @@ static inline int wm_place_ok(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
     return 1;
 }
 
-/* Placement for a specific window. The surface cap exists because a client
- * paints into a SURF slot; the console's client lives in the desktop
- * surface instead, so it is the one window allowed to be larger than
- * WM_MAX_W/H. It still has to fit the visible frame and clear the taskbar,
+/* Placement for a specific window. Ordinary windows are capped at
+ * WM_MAX_W/H (now the whole work area; the surf allocator bounds the
+ * client again at create). The console's client lives in the desktop
+ * surface instead of a SURF allocation, so it carries no WM_MAX bound of
+ * its own — it still has to fit the visible frame and clear the taskbar,
  * so dragging and restoring it cannot leave the desktop. */
 static inline int wm_place_ok_for(uint32_t id, uint32_t x, uint32_t y,
                                   uint32_t w, uint32_t h)

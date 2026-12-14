@@ -38,9 +38,28 @@ _Static_assert(GUI_SURF_PHYS >= V2_FRAME_PHYS_BASE + (unsigned long)V2_FRAMES_MA
                "GUI surface must not overlap the frame pool");
 _Static_assert(GUI_TERM_VA + GUI_FB_SIZE <= GUI_WIN_VA,
                "terminal surface must not overlap the window arena");
-_Static_assert(GUI_WIN_VA + 8UL * 480000UL + 240UL * 200UL * 4UL <=
+_Static_assert(GUI_WIN_VA + 0x420000UL <=
                    GUI_SURF_PHYS + (unsigned long)GUI_SURF_PAGES * 4096UL,
-               "GUI window surfaces must fit the compositor arena");
+               "window segment 0 must stay inside the mapped arena");
+/* S4h: the extra window segments use free RAM the frame pool never covers.
+ * Both PAs are page aligned but not 2 MB aligned, so they need page tables
+ * rather than megapage leaves. */
+_Static_assert(GUI_WIN_B_PHYS % 4096UL == 0 &&
+                   GUI_WIN_B_PHYS >= V2_FRAME_PHYS_BASE + (unsigned long)V2_FRAMES_MAX * 4096UL &&
+                   GUI_WIN_B_PHYS + (unsigned long)GUI_WIN_B_PAGES * 4096UL <= GUI_SURF_PHYS,
+               "window segment 1 must sit between the frame pool and the desktop surface");
+_Static_assert(GUI_WIN_C_PHYS % 4096UL == 0 &&
+                   GUI_WIN_C_PHYS >= 0x81E00000UL + 4096UL &&
+                   GUI_WIN_C_PHYS + (unsigned long)GUI_WIN_C_PAGES * 4096UL <= 0x82000000UL,
+               "window segment 2 must sit above the RTC page and below 32 MB");
+_Static_assert(GUI_WIN_B_PAGES <= 512 && GUI_WIN_C_PAGES <= 512,
+               "a leaf page table holds 512 pages");
+_Static_assert(GUI_WIN_B_VA % 0x200000UL == 0 && GUI_WIN_C_VA % 0x200000UL == 0,
+               "window segment VAs must start on an l1 boundary");
+_Static_assert(GUI_WIN_B_VA + (unsigned long)GUI_WIN_B_PAGES * 4096UL <= GUI_WIN_C_VA,
+               "window segments 1 and 2 must not share an l1 leaf");
+_Static_assert(GUI_WIN_C_VA + (unsigned long)GUI_WIN_C_PAGES * 4096UL <= GUI_WIN_C_VA + 0x200000UL,
+               "window segment 2 must fit its l1 leaf");
 /* Threads: 0 A, 1 B, 2 mem_server, 3 console, 4 tty, 5-6 net/reserved,
  * 7 CAP stub, 8 vault, 9 cryptblk, 10 gui, 11..19 app compartments.
  * Growing NTHREADS forces WCET/table re-analysis: threads[], qube_of[],
@@ -63,6 +82,10 @@ uint64_t l0_stack[V2_CAP_THREADS][512] __attribute__((aligned(4096)));
 uint64_t l1_m[512] __attribute__((aligned(4096)));
 uint64_t l0_k[512] __attribute__((aligned(4096)));
 uint64_t l0_frames[512] __attribute__((aligned(4096)));
+/* S4h extra window segments (tid 10 only): page tables because their PAs
+ * are not 2 MB aligned. Filled in pagetable_init with U-mode leaves. */
+uint64_t l0_win_b[512] __attribute__((aligned(4096)));
+uint64_t l0_win_c[512] __attribute__((aligned(4096)));
 uint64_t pte_leaf(uint64_t paddr, uint64_t flags)
 {
     return ((paddr >> 12) << 10) | flags | PTE_V;
@@ -184,6 +207,17 @@ void pagetable_init(void)
             l1_t[t][12] = pte_leaf(GUI_SURF_PHYS, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
             l1_t[t][13] = pte_leaf(GUI_SURF_PHYS + 0x200000UL, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
             l1_t[t][14] = pte_leaf(GUI_SURF_PHYS + 0x400000UL, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
+            /* S4h: two more window segments for resize/maximize. Their PAs
+             * are not 2 MB aligned, so each is one page table of U-mode
+             * leaves; the VAs are 0x82000000 and 0x82200000 (VPN[1] 16/17). */
+            for (int i = 0; i < (int)GUI_WIN_B_PAGES; i++)
+                l0_win_b[i] = pte_leaf(GUI_WIN_B_PHYS + (uintptr_t)i * 4096UL,
+                                       PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
+            for (int i = 0; i < (int)GUI_WIN_C_PAGES; i++)
+                l0_win_c[i] = pte_leaf(GUI_WIN_C_PHYS + (uintptr_t)i * 4096UL,
+                                       PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
+            l1_t[t][16] = pte_table(l0_win_b);
+            l1_t[t][17] = pte_table(l0_win_c);
         }
         root_pt_t[t][0] = pte_table(l1_m);
         root_pt_t[t][2] = pte_table(l1_t[t]);

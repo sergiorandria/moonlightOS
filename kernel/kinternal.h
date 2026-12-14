@@ -178,27 +178,39 @@ typedef struct
  * binding the device (BAR assignment + VBE mode) is userspace policy in
  * userspace/gui/gui_hw.c, so the kernel holds no PCI enumeration code. */
 
-/* S4d compositor arena: fixed display RAM, NOT pool frames. The display
+/* S4d/S4h compositor arena: fixed display RAM, NOT pool frames. The display
  * server owns it exactly like the LFB; the kernel only maps it.
  *
- * 6 MB at 0x81800000 (above the frame pool, below any other user window),
- * mapped ONLY into tid 10 as three U-mode 2 MB megapage leaves at
- * l1_t[10][12..14] with VA == PA. Three PTEs cover the whole arena, so this
- * costs no frame-pool frames, no cap slots and no map entries.
+ * The desktop surface is 6 MB at 0x81800000, mapped ONLY into tid 10 as
+ * three U-mode 2 MB megapage leaves at l1_t[10][12..14] with VA == PA.
  * Layout (userspace/gui/surf.h mirrors the offsets):
  *   0x81800000  terminal/desktop surface  GUI_FB_SIZE = 1,920,000 B (469 p)
- *   0x819E0000  window surfaces           8 x 400x300x4 + one 240x200x4
- *                                          = 4,032,000 B in total
- * The tail 0x81DB8600..0x81E00000 is unused by convention (still mapped by
- * the leaves; the server never touches it). 0x81E00000 itself is the
- * read-only Goldfish RTC page (l1_t[10][15], dev_wire.c): the taskbar clock
- * reads TIME_LOW/HIGH there and a store faults. The kernel never reads or
- * writes the arena RAM. */
+ *   0x819E0000  window-surface segment 0  0x420000 B, allocator-owned
+ * The old "tail unused by convention" is gone: segment 0 ends at 0x81E00000
+ * and the surface allocator hands out every free run in it.
+ * 0x81E00000 is the read-only Goldfish RTC page (l1_t[10][15], dev_wire.c):
+ * the taskbar clock reads TIME_LOW/HIGH there and a store faults.
+ *
+ * Resize/maximize needs more window RAM than that 4.1 MB, and 32 MB of guest
+ * RAM has two holes the kernel can give the display server without taking a
+ * frame from anyone (S4h):
+ *   0x82000000  window-surface segment 1  0x100000 B -> PA 0x81700000
+ *   0x82200000  window-surface segment 2  0x1FF000 B -> PA 0x81E01000
+ * Segment 1 is the 1 MB between the frame pool (ends 0x81700000) and the
+ * desktop surface; segment 2 is the RAM above the RTC page, ending at 32 MB.
+ * Neither PA is 2 MB aligned, so each uses a page table (l0_win_b/l0_win_c)
+ * wired at l1_t[10][16]/[17]. The kernel never reads or writes this RAM. */
 #define GUI_SURF_PHYS 0x81800000UL
 #define GUI_SURF_VA GUI_SURF_PHYS
 #define GUI_SURF_PAGES 1536 /* 6 MB = three 2 MB l1 leaves */
 #define GUI_TERM_VA GUI_SURF_VA
-#define GUI_WIN_VA 0x819E0000UL /* window-surface arena base (surface 0) */
+#define GUI_WIN_VA 0x819E0000UL /* window-surface segment 0 (VA == PA) */
+#define GUI_WIN_B_VA 0x82000000UL
+#define GUI_WIN_C_VA 0x82200000UL
+#define GUI_WIN_B_PHYS 0x81700000UL  /* free RAM between the frame pool and GUI_SURF_PHYS */
+#define GUI_WIN_B_PAGES 256         /* 1 MB */
+#define GUI_WIN_C_PHYS 0x81E01000UL /* free RAM above the RTC page, below 32 MB */
+#define GUI_WIN_C_PAGES 511         /* 0x1FF000 B */
 
 typedef struct
 {
@@ -242,6 +254,8 @@ extern uint64_t l0_rtcmmio[512]; /* Goldfish RTC page (read-only) */
 extern uint64_t l0_guifb[512];
 extern uint64_t l0_guifb2[512]; /* S4g back-frame window (page granular) */
 extern uint64_t l0_guiecam[512];
+extern uint64_t l0_win_b[512]; /* S4h window segment 1 (PA 0x81700000) */
+extern uint64_t l0_win_c[512]; /* S4h window segment 2 (PA 0x81E01000) */
 /* R1.4: the discovered transport page table (v2_dev_leaf_pa) is declared in
  * dev_leaves.h, next to its type and the lookup helpers that consume it. */
 /* kboot.c */

@@ -365,12 +365,16 @@ never reads or writes it. Layout (`userspace/gui/surf.h` mirrors the
 offsets; `kernel/vm.c` asserts the bounds):
 
 - `0x81800000` terminal/desktop surface, 800×600×4 = 1,920,000 B;
-- `0x819E0000` window surfaces, 4,032,000 B: slots 0-3 and 5-8 are
-  400×300×4 = 480,000 B each and slot 4 (Minesweeper) is 240×200×4 =
-  192,000 B. The server paints only what a slot's own geometry allows
-  (`surf.h`), so the tail `0x81DB8600..0x81E00000` stays untouched.
-  `SURF_SLOTS_FULL` counts the eight full-size slots and `kernel/vm.c`
-  asserts the whole footprint against `SURF_ARENA_CAP`.
+- window surfaces, allocated on demand by `surf.h`'s first‑fit pool
+  (S4h) from three segments the kernel maps only into tid 10: segment 0
+  `0x819E0000` (0x420000 B, VA == PA inside the arena above), segment 1
+  VA `0x82000000` → PA `0x81700000` (0x100000 B, the RAM between the frame
+  pool and the arena), segment 2 VA `0x82200000` → PA `0x81E01000`
+  (0x1FF000 B, above the RTC page to 32 MB). A window's surface exists
+  from its create to its destroy and is sized to its client; `kernel/vm.c`
+  `_Static_assert`s both extra segments clear the frame pool, the arena
+  and the RTC page. When no free run fits, create is denied — there is
+  no fixed slot a large window could overflow.
 
 Microkernel invariants (binding): (a) exactly one hardware path — the
 LFB/ECAM/arena windows map ONLY into tid-10 tables; kernel holds no
@@ -460,10 +464,11 @@ input-forwarded as `ASEND` events on the owner's endpoint (`GUI_EV_MOUSE_*`,
 `GUI_EV_KEY`, `GUI_EV_CLOSE`, and `GUI_EV_OPEN` with a role when the desktop
 wants one window of a multi-window app created or raised); ASEND never blocks, so a busy or dead app
 cannot stall the display server, and a client that wants to know its own
-endpoint asks `V2_INV_SELF`. Window bounds are 14..406 ×
-43..327 px (the fixed surface is the cap), and the rect must fit the work
-area, i.e. stop at `CHROME_WORK_H` 570 so no window can be placed under
-the 30 px taskbar.
+endpoint asks `V2_INV_SELF`. Window bounds are the work area itself
+(`WM_MIN_W/H` .. `WM_MAX_W/H` = 800 × `CHROME_WORK_H` 570, so no window
+can be placed under the 30 px taskbar); the binding limit on a client is
+the surf pool at create time — a work‑area‑sized window gets a surface
+only if a free run holds it.
 
 `present()` is the only LFB writer, and the frame is double buffered: it
 composes into the BACK frame and shows it with one VBE `Y_OFFSET` write,
@@ -491,9 +496,11 @@ against the control buttons (`chrome_btn_hit`), so Close destroys and
 Minimize collapses the window to its task button; a bare title-bar press
 raises the window and starts a drag, and motion with the button held
 moves the outer rect via `wm_drag_x`/`wm_drag_y` (grab offset kept, rect
-pinned inside the work area). Windows move but never resize: each window
-client is a fixed 400×300 arena surface, so there is no maximize — a
-work-area-sized window would have no backing surface to paint from.
+pinned inside the work area). Windows move but do not yet resize: there
+is no `WM_RESIZE` RPC, so a window keeps the size it was created with.
+Since S4h that size is no longer capped at a fixed 400×300 slot — the
+client surface is allocated to fit at create — but live resize/maximize
+awaits a resize RPC that reallocates the surface and notifies the app.
 `gui/chrome.h` is the single home for the Windows 98 palette, the
 button/taskbar rectangles and the work area, so the code that PAINTS a
 control and the code that HIT-TESTS it read the same numbers. The skin is

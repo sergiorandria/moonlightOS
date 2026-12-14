@@ -92,10 +92,11 @@
 #define GUI_VBE_UVA 0x80E01000UL  /* Bochs VBE register file (BAR2 page) */
 /* KBD_MMIO_UVA / MOUSE_MMIO_UVA from virtio_input.h */
 
-/* S4d compositor arena (mirror of kernel/kinternal.h + surf.h). The display
- * server owns this RAM; the kernel maps it with two megapage leaves. */
+/* S4d/S4h compositor arena (mirror of kernel/kinternal.h + surf.h). The
+ * display server owns this RAM; the kernel maps it with megapage leaves and
+ * two page tables. The window allocator (surf.h) owns segments 0..2. */
 #define GUI_TERM_VA 0x81800000UL /* terminal/desktop surface, 800x600x4 */
-#define GUI_WIN_VA SURF_ARENA_VA /* per-window client surfaces */
+#define GUI_WIN_VA SURF_SEG0_VA  /* first window-surface segment */
 
 #define FB_WIDTH 800
 #define FB_HEIGHT 600
@@ -269,12 +270,72 @@ static void fb_damage(uint32_t y0, uint32_t y1)
         dirty_y1 = y1;
 }
 
-/* The arena is not one uniform array: slot 4 (the Minesweeper window) is a
- * 240x200 surface in the tail after four 400x300 ones, so the offset and the
- * row stride come from surf.h's per-slot geometry. */
+/* Window client surfaces (S4d/S4h). The arena is owned by surf.h's first-fit
+ * allocator: a window's surface exists from its WM_CREATE to its destroy, and
+ * its size is whatever the client asked for (up to the work area). These
+ * wrappers keep the paint code reading one home for the geometry. */
+static surf_pool_t surf_pool;
+
 static inline uint32_t *surf_base(uint32_t sid)
 {
-    return (uint32_t *)(GUI_WIN_VA + (unsigned long)surf_base_px(sid) * 4u);
+    return (uint32_t *)(unsigned long)surf_pool_va(&surf_pool, sid);
+}
+
+static inline uint32_t surf_stride(uint32_t sid)
+{
+    return surf_pool_stride(&surf_pool, sid);
+}
+
+static inline uint32_t surf_max_w(uint32_t sid)
+{
+    return surf_pool_w(&surf_pool, sid);
+}
+
+static inline uint32_t surf_max_h(uint32_t sid)
+{
+    return surf_pool_h(&surf_pool, sid);
+}
+
+static inline int surf_fill_ok(uint32_t sid, uint32_t cw, uint32_t ch, uint32_t x, uint32_t y,
+                               uint32_t w, uint32_t h)
+{
+    return surf_pool_fill_ok(&surf_pool, sid, cw, ch, x, y, w, h);
+}
+
+static inline int surf_window_ok(uint32_t sid, uint32_t cw, uint32_t ch)
+{
+    uint32_t wh;
+    if (!surf_id_ok(sid) || cw > 0xFFFFu || ch > 0xFFFFu)
+        return 0;
+    wh = (cw << 16) | ch;
+    return surf_wh_ok(wh) && surf_pool_fit(&surf_pool, cw, ch);
+}
+
+/* Free the surface of any window id the compositor no longer holds. Called
+ * after a destroy and after the create-time reap: a window's surface can
+ * never outlive its window, and no destroy path has to remember which ids it
+ * took down (wm_destroy_owned_except destroys by side effect). */
+static void gui_surfaces_gc(void)
+{
+    uint32_t sid;
+    for (sid = 0; sid < (uint32_t)SURF_N; sid++) /* bound: SURF_N */
+    {
+        wm_info_t wi;
+        if (surf_pool_live(&surf_pool, sid) && wm_get(sid, &wi) != 0)
+            surf_pool_free(&surf_pool, sid);
+    }
+}
+
+/* Take the client surface for a window id that is about to be created.
+ * The console (id 9) is the one window with no surface: its client is the
+ * store in the desktop surface, so acquiring one is a no-op success.
+ * 0 on success, -1 when the id is busy or no arena run fits cw x ch; the
+ * caller must then refuse the create instead of painting into nothing. */
+static int surf_acquire(uint32_t id, uint32_t cw, uint32_t ch)
+{
+    if (id == (uint32_t)WM_CONSOLE_ID)
+        return 0;
+    return surf_pool_alloc(&surf_pool, id, cw, ch);
 }
 
 /* Rectangle fill: clip once via rect_clip_fill, then unchecked inner.
@@ -546,9 +607,9 @@ static const uint32_t gui_palette[16] = {
 };
 
 /* ---- window client surfaces (S4d) ------------------------------------- *
- * Every client surface lives in the compositor arena (surf.h). Stride is
- * SURF_MAX_W; callers validate the rectangle against the window's real
- * client size first, so these loops stay unchecked. */
+ * Every client surface lives in the compositor arena (surf.h) and is
+ * stride = its own width; callers validate the rectangle against the
+ * window's real client size first, so these loops stay unchecked. */
 static void surf_fill_rect(uint32_t sid, uint32_t x, uint32_t y,
                            uint32_t w, uint32_t h, uint32_t rgb)
 {
@@ -556,6 +617,8 @@ static void surf_fill_rect(uint32_t sid, uint32_t x, uint32_t y,
     uint32_t v = 0xFF000000u | (rgb & 0x00FFFFFFu);
     uint32_t st = surf_stride(sid);
     uint32_t r, c;
+    if (!base || st == 0u)
+        return;
     for (r = 0; r < h; r++) /* bound: SURF_MAX_H */
         for (c = 0; c < w; c++) /* bound: SURF_MAX_W */
             base[(y + r) * st + (x + c)] = v;
@@ -760,6 +823,7 @@ static void gui_close_window(uint32_t id)
     if (gui_is_client(id))
         gui_send_event((unsigned long)owner, GUI_EV_CLOSE, id, 0u, 0u);
     wm_destroy(id);
+    gui_surfaces_gc();
     app_window_gone((unsigned long)owner);
     frame_dirty = 1;
 }
@@ -908,13 +972,15 @@ static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
         uint32_t cw = wm_client_w(wh >> 16), ch = wm_client_h_menu(wh & 0xFFFFu, menubar);
         if (id == GUI_WM_ANY_ID)
             id = (uint32_t)wm_alloc_id();
-        /* The client must fit the SLOT's own surface, not just the largest
-         * one: slot 4 is 240x200, so a 400x300 create would paint past the
-         * end of the arena. The console is server-only (no surface slot).
-         * A menu band is non-client height, so it is subtracted before the
-         * surface check; an app's client size never grows with its menu. */
+        /* The client size must be legal and fit the arena pool (S4h: the
+         * surface is allocated for exactly this client, so a create the
+         * arena cannot hold is denied before any window exists). A menu
+         * band is non-client height, already subtracted into ch above; an
+         * app's client size never grows with its menu. The console is
+         * server-only (no surface) and never reaches this RPC path. */
         if (id == GUI_WM_ANY_ID || id == WM_CONSOLE_ID ||
-            !surf_window_ok(id, cw, ch))
+            !surf_window_ok(id, cw, ch) ||
+            surf_acquire(id, cw, ch) != 0)
         {
             window_reply(sender, GUI_R_DENY, silent);
             return;
@@ -923,6 +989,7 @@ static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
                             (uint8_t)sender) != 0 ||
             wm_get(id, &wi) != 0)
         {
+            surf_pool_free(&surf_pool, id); /* create refused: hand RAM back */
             window_reply(sender, GUI_R_DENY, silent);
             return;
         }
@@ -942,6 +1009,7 @@ static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
                 {
                     s->fresh = 0;
                     (void)wm_destroy_owned_except((uint8_t)sender, id);
+                    gui_surfaces_gc(); /* reaped windows give their RAM back */
                 }
                 if (s->win == APP_WIN_NONE)
                     s->win = id;
@@ -1010,6 +1078,7 @@ static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
         }
         wm_paint_color[id] = 0x00303030u;
         menu_forget(id);
+        gui_surfaces_gc(); /* the destroyed window's surface is free again */
         if (mbox_open && mbox_win == id)
         {
             mbox_open = 0;
@@ -1365,7 +1434,7 @@ static void desktop_paint(void)
  * real WM window now (id 9) with the same chrome, focus and drag policy as
  * every application. Two things are special, both because of memory:
  *
- *  - its 640x400 client is larger than a SURF slot, so the pixels stay in
+ *  - its client is not pool-backed (surf_acquire skips id 9), so the pixels stay in
  *    the desktop surface at CONSOLE_PX_*, where the console service has
  *    always painted them. lfb_window() blits that store into the window's
  *    current client rect, so moving the window never copies the terminal.
@@ -1756,7 +1825,7 @@ static int calc_keypress(uint16_t code)
     return 1;
 }
 
-/* ---- Minesweeper (window id 4, the small surface) --------------------- */
+/* ---- Minesweeper (window id 4) --------------------------------------- */
 #define MINES_WIN_ID 4u
 #define MINES_WIN_X 612u
 #define MINES_WIN_Y 64u
@@ -1765,9 +1834,10 @@ static int calc_keypress(uint16_t code)
 
 _Static_assert(MINES_WIN_W <= WM_MAX_W, "mines must fit a WM surface");
 _Static_assert(MINES_WIN_H <= CHROME_WORK_H, "mines must fit the work area");
-/* The board is the reason slot 4 has its own (small) surface. */
-_Static_assert(MS_CLIENT_W <= SURF_SMALL_W && MS_CLIENT_H <= SURF_SMALL_H,
-               "mines must fit the small surface slot");
+/* The board client must fit the allocator's per-surface bound; the pool
+ * hands out exactly MS_CLIENT_W x MS_CLIENT_H at create (S4h). */
+_Static_assert(MS_CLIENT_W <= SURF_MAX_W && MS_CLIENT_H <= SURF_MAX_H,
+               "mines client must fit a pool surface");
 
 static ms_t mines_state;
 
@@ -3658,8 +3728,16 @@ static void desktop_open_panel(uint32_t id, uint32_t x, uint32_t y, uint32_t w, 
         frame_dirty = 1;
         return;
     }
-    if (wm_create(id, x, y, w, h) != 0)
+    /* Hosted panel: same allocator rule as an app window — no surface,
+     * no window. The no-menu client is the largest this rect can grow,
+     * so the allocation stays valid if a menu band appears later. */
+    if (surf_acquire(id, wm_client_w(w), wm_client_h(h)) != 0)
         return;
+    if (wm_create(id, x, y, w, h) != 0)
+    {
+        surf_pool_free(&surf_pool, id);
+        return;
+    }
     win_title(id, title);
     fill();
     wm_raise(id);
@@ -4054,7 +4132,7 @@ static void lfb_window(const wm_info_t *wi, int active)
     uint32_t ch = win_client_h(wi);
     uint32_t cx = wm_client_x(wi->x);
     uint32_t cy = win_client_y(wi);
-    /* The console is the one window whose client is not a SURF slot: its
+    /* The console is the one window with no pool surface: its
      * 640x400 backing store lives in the desktop surface at CONSOLE_PX_*,
      * where the console service paints it. Same stride/bounds arithmetic,
      * just a different source rectangle. */
@@ -5748,7 +5826,10 @@ void gui_main(void)
         u_park();
 
     /* 2. Paint the desktop: flat background, the console window, shortcuts.
-     * The console service fills its own client box when it starts. */
+     * The console service fills its own client box when it starts. The
+     * surface pool starts empty: every client window takes its surface
+     * from surf_acquire at create and returns it via gui_surfaces_gc. */
+    surf_pool_init(&surf_pool);
     ex_init(&ex);
     desktop_paint();
     desktop_console_create();

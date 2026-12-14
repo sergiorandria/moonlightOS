@@ -79,56 +79,85 @@ int main(void) {
     CHECK(!pci_vbe_mode_ok(0xB0C0u, 800, 600, 32, PCI_VBE_ENABLE_LFB));
     CHECK(!pci_vbe_mode_ok(PCI_VBE_ID, 800, 600, 24, PCI_VBE_ENABLE_LFB));
     CHECK(!pci_vbe_mode_ok(PCI_VBE_ID, 800, 600, 32, 0x01u));
-    /* surf: eight 400x300 surfaces plus one 240x200 slot for Minesweeper,
-     * all inside the 4 MB window arena above the terminal surface. */
-    CHECK(SURF_N == 9 && SURF_MAX_W == 400 && SURF_MAX_H == 300);
-    CHECK(surf_stride(0) == 400 && surf_stride(4) == 240 && surf_stride(7) == 400 &&
-          surf_stride(8) == 400);
-    CHECK(surf_max_w(3) == 400 && surf_max_h(3) == 300);
-    CHECK(surf_max_w(4) == 240 && surf_max_h(4) == 200);
-    CHECK(surf_max_w(5) == 400 && surf_max_h(6) == 300);
-    CHECK(surf_window_ok(4, 240, 200) && !surf_window_ok(4, 400, 300));
-    CHECK(surf_window_ok(0, 400, 300) && !surf_window_ok(0, 401, 300));
-    CHECK(surf_window_ok(5, 400, 300) && surf_window_ok(6, 400, 300));
-    CHECK(surf_window_ok(7, 400, 300) && surf_window_ok(8, 400, 300));
-    CHECK(!surf_window_ok(SURF_N, 1, 1));
-    CHECK(surf_id_ok(0) && surf_id_ok(3) && surf_id_ok(4) && surf_id_ok(5) &&
-          surf_id_ok(6) && surf_id_ok(7) && surf_id_ok(8) && !surf_id_ok(9));
-    /* The whole arena fits the 4 MB window mapping (0x819E0000..0x81E00000). */
-    CHECK(SURF_ARENA_BYTES <= SURF_ARENA_CAP);
-    CHECK(SURF_ARENA_CAP == 0x420000u);
-    CHECK(surf_wh_ok((400u << 16) | 300u));
-    CHECK(!surf_wh_ok((401u << 16) | 300u));
-    CHECK(!surf_wh_ok((400u << 16) | 301u));
+    /* surf pool (S4h): client surfaces are allocated on demand from three
+     * VA segments above the terminal surface; a surface's stride is its
+     * own client width, and free runs coalesce for later windows. */
+    CHECK(SURF_N == 9 && SURF_MAX_W == 800 && SURF_MAX_H == 570);
+    CHECK(surf_id_ok(0) && surf_id_ok(3) && surf_id_ok(8) && !surf_id_ok(9));
+    CHECK(SURF_SEG0_BYTES == 0x420000u && SURF_SEG1_BYTES == 0x100000u &&
+          SURF_SEG2_BYTES == 0x1FF000u);
+    CHECK(SURF_ARENA_BYTES == SURF_SEG0_BYTES + SURF_SEG1_BYTES + SURF_SEG2_BYTES);
+    CHECK(surf_wh_ok((800u << 16) | 570u));
+    CHECK(!surf_wh_ok((801u << 16) | 570u));
+    CHECK(!surf_wh_ok((800u << 16) | 571u));
     CHECK(!surf_wh_ok((0u << 16) | 10u));   /* zero width */
-    /* surf_fill_ok: sid bounds, client-area bounds, wrap. */
-    CHECK(surf_fill_ok(0, 400, 300, 0, 0, 400, 300));
-    CHECK(surf_fill_ok(2, 300, 200, 10, 10, 100, 50));
-    CHECK(!surf_fill_ok(4, 300, 200, 0, 0, 1, 1));
-    CHECK(!surf_fill_ok(0, 401, 200, 0, 0, 1, 1));
-    CHECK(!surf_fill_ok(0, 300, 301, 0, 0, 1, 1));
-    CHECK(!surf_fill_ok(0, 300, 200, 0, 0, 0, 1));   /* zero width */
-    CHECK(!surf_fill_ok(0, 300, 200, 300, 0, 1, 1)); /* x edge */
-    CHECK(!surf_fill_ok(0, 300, 200, 0, 200, 1, 1)); /* y edge */
-    CHECK(!surf_fill_ok(0, 300, 200, 250, 0, 51, 1));/* overhang */
-    CHECK(!surf_fill_ok(0, 300, 200, 0xFFFFFF00u, 0, 0x200u, 1)); /* wrap */
-    /* surf_px indexes inside surface sid only. */
-    CHECK(surf_px(0, 3, 2) == (2u * SURF_MAX_W + 3u));
-    CHECK(surf_px(1, 0, 0) == (SURF_BYTES / 4u));
-    /* slot 4 starts after four full surfaces and strides at 240; slots 5
-     * and 6 follow it and stride at 400 again. */
-    CHECK(surf_px(4, 0, 0) == (4u * SURF_BYTES / 4u));
-    CHECK(surf_px(4, 1, 1) == (4u * SURF_BYTES / 4u + 240u + 1u));
-    CHECK(surf_px(5, 0, 0) == (4u * SURF_BYTES / 4u + 240u * 200u));
-    CHECK(surf_px(6, 0, 0) == (5u * SURF_BYTES / 4u + 240u * 200u));
-    CHECK(surf_px(7, 0, 0) == (6u * SURF_BYTES / 4u + 240u * 200u));
-    CHECK(surf_px(8, 0, 0) == (7u * SURF_BYTES / 4u + 240u * 200u));
-    /* Slots never overlap: each base is past the previous slot's end. */
-    CHECK(surf_base_px(5) >= surf_base_px(4) + 240u * 200u);
-    CHECK(surf_base_px(6) >= surf_base_px(5) + SURF_BYTES / 4u);
-    CHECK(surf_base_px(7) >= surf_base_px(6) + SURF_BYTES / 4u);
-    CHECK(surf_base_px(8) >= surf_base_px(7) + SURF_BYTES / 4u);
-    CHECK(surf_base_px(8) + SURF_BYTES / 4u <= SURF_ARENA_CAP / 4u);
+    {
+        surf_pool_t pool;
+        surf_pool_init(&pool);
+        CHECK(pool.n == 3); /* one free block per segment */
+        CHECK(surf_pool_va(&pool, 0) == 0u && !surf_pool_live(&pool, 0));
+        CHECK(surf_pool_alloc(&pool, 0, 400, 300) == 0);
+        CHECK(surf_pool_live(&pool, 0));
+        CHECK(surf_pool_stride(&pool, 0) == 400 && surf_pool_w(&pool, 0) == 400 &&
+              surf_pool_h(&pool, 0) == 300);
+        CHECK(surf_pool_va(&pool, 0) == (uint32_t)SURF_SEG0_VA);
+        CHECK(surf_pool_alloc(&pool, 0, 10, 10) != 0);    /* id busy */
+        CHECK(surf_pool_alloc(&pool, 4, 240, 200) == 0);
+        CHECK(surf_pool_stride(&pool, 4) == 240 && surf_pool_h(&pool, 4) == 200);
+        /* First fit: the second surface follows the first in segment 0. */
+        CHECK(surf_pool_va(&pool, 4) == (uint32_t)SURF_SEG0_VA + 400u * 300u * 4u);
+        CHECK(surf_pool_alloc(&pool, SURF_N, 1, 1) != 0); /* id out of range */
+        CHECK(surf_pool_alloc(&pool, 1, 0, 10) != 0);     /* zero width */
+        CHECK(surf_pool_alloc(&pool, 1, 801, 10) != 0);   /* wider than cap */
+        CHECK(surf_pool_alloc(&pool, 1, 10, 571) != 0);   /* taller than cap */
+        /* fill_ok: live-surface bounds, client-area bounds, wrap. */
+        CHECK(surf_pool_fill_ok(&pool, 0, 400, 300, 0, 0, 400, 300));
+        CHECK(surf_pool_fill_ok(&pool, 0, 300, 200, 10, 10, 100, 50));
+        CHECK(!surf_pool_fill_ok(&pool, 4, 300, 200, 0, 0, 1, 1)); /* client > surface */
+        CHECK(!surf_pool_fill_ok(&pool, 0, 401, 200, 0, 0, 1, 1));
+        CHECK(!surf_pool_fill_ok(&pool, 0, 300, 301, 0, 0, 1, 1));
+        CHECK(!surf_pool_fill_ok(&pool, 0, 300, 200, 0, 0, 0, 1));   /* zero width */
+        CHECK(!surf_pool_fill_ok(&pool, 0, 300, 200, 300, 0, 1, 1)); /* x edge */
+        CHECK(!surf_pool_fill_ok(&pool, 0, 300, 200, 0, 200, 1, 1)); /* y edge */
+        CHECK(!surf_pool_fill_ok(&pool, 0, 300, 200, 250, 0, 51, 1));/* overhang */
+        CHECK(!surf_pool_fill_ok(&pool, 0, 300, 200, 0xFFFFFF00u, 0, 0x200u, 1)); /* wrap */
+        CHECK(!surf_pool_fill_ok(&pool, 1, 10, 10, 0, 0, 1, 1)); /* no live surface */
+        /* px: absolute VA of a pixel inside the owning surface only. */
+        CHECK(surf_pool_px(&pool, 0, 3, 2) ==
+              (uint32_t)SURF_SEG0_VA + (2u * 400u + 3u) * 4u);
+        CHECK(surf_pool_px(&pool, 4, 1, 1) ==
+              (uint32_t)SURF_SEG0_VA + (400u * 300u + 240u + 1u) * 4u);
+        CHECK(surf_pool_px(&pool, 1, 0, 0) == 0u); /* unallocated id */
+        /* fit previews alloc without side effects. */
+        CHECK(surf_pool_fit(&pool, 800, 570));
+        CHECK(!surf_pool_fit(&pool, 801, 10));
+        CHECK(!surf_pool_live(&pool, 1)); /* fit changed nothing */
+        /* free: the freed run is reused by the next window that fits it. */
+        surf_pool_free(&pool, 0);
+        CHECK(!surf_pool_live(&pool, 0) && surf_pool_va(&pool, 0) == 0u);
+        CHECK(surf_pool_alloc(&pool, 1, 400, 300) == 0);
+        CHECK(surf_pool_va(&pool, 1) == (uint32_t)SURF_SEG0_VA);
+        surf_pool_free(&pool, 1);
+        /* coalesce: 400x300 + 240x200 are adjacent holes; only merged do
+         * they hold a 500x300 window, and it lands at the segment base. */
+        surf_pool_free(&pool, 4);
+        CHECK(surf_pool_alloc(&pool, 2, 500, 300) == 0);
+        CHECK(surf_pool_va(&pool, 2) == (uint32_t)SURF_SEG0_VA);
+        surf_pool_free(&pool, 2);
+        surf_pool_free(&pool, 2); /* double free is a no-op */
+        CHECK(surf_pool_used_px(&pool) == 0u);
+        /* Exhaustion: no segment holds a fourth max-size surface (segment
+         * 1 is only 262144 px), and freeing one makes room again. */
+        CHECK(surf_pool_alloc(&pool, 0, 800, 570) == 0);
+        CHECK(surf_pool_alloc(&pool, 1, 800, 570) == 0);
+        CHECK(surf_pool_alloc(&pool, 2, 800, 570) == 0);
+        CHECK(surf_pool_alloc(&pool, 3, 800, 570) != 0);
+        CHECK(!surf_pool_fit(&pool, 800, 570));
+        surf_pool_free(&pool, 1);
+        CHECK(surf_pool_fit(&pool, 800, 570)); /* coalesced run fits again */
+        CHECK(surf_pool_alloc(&pool, 3, 800, 570) == 0);
+        CHECK(surf_pool_used_px(&pool) == 3u * 800u * 570u);
+    }
 
     /* ---- Windows 98 chrome metrics ---- */
     CHECK(CHROME_H == 24 && CHROME_BORDER == 3 && CHROME_TASKBAR_H == 30);
@@ -340,17 +369,20 @@ int main(void) {
     CHECK(!wm_place_ok(40, 20, 300, WM_MIN_H - 1));
     CHECK(!wm_place_ok(40, 20, 300, WM_MAX_H + 1));
     CHECK(!wm_place_ok(790, 20, 40, 200));  /* off-frame */
-    /* The console is the one window larger than a SURF slot: it may exceed
-     * WM_MAX_W/H but never the frame or the taskbar, and applications keep
-     * the surface cap. */
+    /* S4h: placement caps are the work area for every window; whether the
+     * arena can hold the client is the surf pool's call at create time
+     * (surf_pool_fit above), not placement's. The console keeps its own
+     * branch because its client is not surface-backed: it may fill the
+     * work area but never the frame edge or the taskbar. */
     CHECK(WM_CONSOLE_ID == WM_N - 1);
-    CHECK(!wm_place_ok(13, 16, 646, 427));
+    CHECK(WM_MAX_W == 800 && WM_MAX_H == 570);
+    CHECK(wm_place_ok(13, 16, 646, 427));
     CHECK(wm_place_ok_for(WM_CONSOLE_ID, 13, 16, 646, 427));
     CHECK(wm_place_ok_for(WM_CONSOLE_ID, 0, 0, 646, 427));
     CHECK(!wm_place_ok_for(WM_CONSOLE_ID, 13, 149, 646, 427));
     CHECK(!wm_place_ok_for(WM_CONSOLE_ID, 700, 16, 646, 427));
     CHECK(wm_place_ok_for(2, 40, 20, 300, 200));
-    CHECK(!wm_place_ok_for(2, 40, 20, 646, 200));
+    CHECK(wm_place_ok_for(2, 40, 20, 646, 200));
     CHECK(wm_client_x(40) == 43);
     CHECK(wm_client_y(60) == 84);
     CHECK(wm_client_w(300) == 294);
@@ -372,8 +404,9 @@ int main(void) {
     CHECK(wm_client_h_menu(200, 0) == 173);
     CHECK(wm_client_h_menu(200, 1) == 153);
     CHECK(wm_client_h_menu(47, 1) == 0); /* caption alone: no client row */
-    CHECK(WM_MAX_H == 347);              /* 300 client + caption + band */
-    CHECK(wm_client_h_menu(WM_MAX_H, 1) == 300);
+    CHECK(WM_MAX_H == 570);              /* the whole work area */
+    CHECK(wm_client_h_menu(WM_MAX_H, 1) == 523); /* caption + band out */
+    CHECK(wm_client_h_menu(WM_MAX_H, 0) == 543);
     CHECK(wm_place_ok(0, 0, 100, WM_MAX_H));
     CHECK(!wm_place_ok(0, 0, 100, WM_MAX_H + 1u));
     /* Common message box: centred in the work area, right-aligned buttons. */
