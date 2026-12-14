@@ -351,9 +351,32 @@ static inline int ex_purged(const ex_state_t *st, uint32_t id)
 #define EX_ROW_H 20u
 
 #define EX_ROWS_Y (EX_TOOLBAR_H + EX_ADDRESS_H + EX_HEADER_H) /* 64 */
-#define EX_ROWS 6u                                            /* whole rows only */
+#define EX_ROWS 6u                                            /* default client */
 #define EX_ROWS_H (EX_ROWS * EX_ROW_H)                        /* 120 */
 #define EX_STATUS_Y (EX_CLIENT_H - EX_STATUS_H)               /* 203 */
+
+/* Dynamic geometry for a resized client. The band above the rows and the
+ * status strip are fixed; the list itself grows or shrinks by whole rows,
+ * exactly as a 98 list view does when its window is dragged. */
+static inline uint32_t ex_status_y(uint32_t ch)
+{
+    return ch > EX_STATUS_H ? ch - EX_STATUS_H : 0u;
+}
+
+static inline uint32_t ex_rows(uint32_t ch)
+{
+    uint32_t sy = ex_status_y(ch);
+    return sy > EX_ROWS_Y ? (sy - EX_ROWS_Y) / EX_ROW_H : 0u;
+}
+
+static inline int ex_row_at_client(uint32_t ly, uint32_t ch)
+{
+    if (ly < EX_ROWS_Y)
+        return -1;
+    if ((ly - EX_ROWS_Y) / EX_ROW_H >= ex_rows(ch))
+        return -1;
+    return (int)((ly - EX_ROWS_Y) / EX_ROW_H);
+}
 
 /* Toolbar buttons: 0 Back, 1 Up, 2 Delete. */
 #define EX_BTN_BACK 0
@@ -401,6 +424,26 @@ static inline int ex_row_at(uint32_t ly)
 #define TR_ROWS 5u
 #define TR_ROWS_H (TR_ROWS * EX_ROW_H)
 #define TR_STATUS_Y (TR_CLIENT_H - EX_STATUS_H)
+
+static inline uint32_t tr_status_y(uint32_t ch)
+{
+    return ch > EX_STATUS_H ? ch - EX_STATUS_H : 0u;
+}
+
+static inline uint32_t tr_rows(uint32_t ch)
+{
+    uint32_t sy = tr_status_y(ch);
+    return sy > TR_ROWS_Y ? (sy - TR_ROWS_Y) / EX_ROW_H : 0u;
+}
+
+static inline int tr_row_at_client(uint32_t ly, uint32_t ch)
+{
+    if (ly < TR_ROWS_Y)
+        return -1;
+    if ((ly - TR_ROWS_Y) / EX_ROW_H >= tr_rows(ch))
+        return -1;
+    return (int)((ly - TR_ROWS_Y) / EX_ROW_H);
+}
 
 #define TR_BTN_N 2
 #define TR_BTN_RESTORE 0

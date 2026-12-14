@@ -64,7 +64,7 @@ static void update_title(void)
 static void paint_row(uint32_t r)
 {
     uint32_t y = (uint32_t)ED_TOOLBAR_H + ED_PAD_Y + r * (uint32_t)ED_CELL_H;
-    app_fill(&app, 0, y, (uint32_t)ED_CLIENT_W, (uint32_t)ED_CELL_H, WIN98_CLIENT_BG);
+    app_fill(&app, 0, y, app.cw, (uint32_t)ED_CELL_H, WIN98_CLIENT_BG);
     if (r < (uint32_t)ed.used)
         app_text_grid(&app, ED_PAD_X, y, ed.line[r], (uint32_t)ED_COLS, WIN98_TEXT);
 }
@@ -81,10 +81,10 @@ static void paint_status(void)
 {
     char buf[24];
     uint32_t k = 0, n;
-    uint32_t y = (uint32_t)ED_CLIENT_H - (uint32_t)ED_STATUS_H;
+    uint32_t y = app.ch - (uint32_t)ED_STATUS_H;
 
-    app_fill(&app, 0, y, (uint32_t)ED_CLIENT_W, (uint32_t)ED_STATUS_H, WIN98_FACE);
-    app_fill(&app, 0, y, (uint32_t)ED_CLIENT_W, 1u, WIN98_SHADOW);
+    app_fill(&app, 0, y, app.cw, (uint32_t)ED_STATUS_H, WIN98_FACE);
+    app_fill(&app, 0, y, app.cw, 1u, WIN98_SHADOW);
     buf[k++] = 'L';
     buf[k++] = 'n';
     buf[k++] = ' ';
@@ -97,25 +97,27 @@ static void paint_status(void)
     buf[k++] = ' ';
     k += ui_num_str((uint32_t)ed.col + 1u, buf + k);
     buf[k] = '\0';
-    app_text(&app, ED_PAD_X, y + 1u, buf, (uint32_t)ED_CLIENT_W, WIN98_TEXT);
+    app_text(&app, ED_PAD_X, y + 1u, buf, app.cw, WIN98_TEXT);
 
     n = ui_num_str(ed_bytes(&ed), buf);
     if (n + 6u < (uint32_t)sizeof(buf))
     {
         static const char noun[] = " bytes";
-        uint32_t i = 0;
+        uint32_t i = 0, bw;
         while (noun[i] != '\0') /* bound: 6 */
             buf[n++] = noun[i++];
         buf[n] = '\0';
-        app_text(&app, (uint32_t)ED_CLIENT_W - 6u - app_text_w(buf), y + 1u, buf, (uint32_t)ED_CLIENT_W, WIN98_TEXT);
+        bw = app_text_w(buf);
+        if (app.cw > 6u + bw)
+            app_text(&app, app.cw - 6u - bw, y + 1u, buf, app.cw, WIN98_TEXT);
     }
 }
 
 static void paint_page(void)
 {
     uint32_t r;
-    app_fill(&app, 0, (uint32_t)ED_TOOLBAR_H, (uint32_t)ED_CLIENT_W,
-             (uint32_t)ED_CLIENT_H - (uint32_t)ED_TOOLBAR_H - (uint32_t)ED_STATUS_H, WIN98_CLIENT_BG);
+    app_fill(&app, 0, (uint32_t)ED_TOOLBAR_H, app.cw,
+             app.ch - (uint32_t)ED_TOOLBAR_H - (uint32_t)ED_STATUS_H, WIN98_CLIENT_BG);
     for (r = 0; r < (uint32_t)ED_ROWS; r++) /* bound: ED_ROWS */
         paint_row(r);
     paint_caret();
@@ -123,8 +125,8 @@ static void paint_page(void)
 
 static void paint_all(void)
 {
-    app_fill(&app, 0, 0, (uint32_t)ED_CLIENT_W, (uint32_t)ED_TOOLBAR_H, WIN98_FACE);
-    app_fill(&app, 0, (uint32_t)ED_TOOLBAR_H - 1u, (uint32_t)ED_CLIENT_W, 1u, WIN98_SHADOW);
+    app_fill(&app, 0, 0, app.cw, (uint32_t)ED_TOOLBAR_H, WIN98_FACE);
+    app_fill(&app, 0, (uint32_t)ED_TOOLBAR_H - 1u, app.cw, 1u, WIN98_SHADOW);
     app_button(&app, ED_SAVE_X, ED_SAVE_Y, ED_SAVE_W, ED_SAVE_H, "Save", 1);
     paint_page();
     paint_status();
@@ -343,13 +345,19 @@ int app_main(void)
             }
             {
                 uint32_t row, col;
-                if (ed_page_hit(app_ev_x(&ev), app_ev_y(&ev), &row, &col))
+                if (ed_page_hit_client(app_ev_x(&ev), app_ev_y(&ev), app.cw, app.ch, &row, &col))
                 {
                     int old = (int)ed.row;
                     ed_place(&ed, row, col);
                     repaint_after(old, (int)ed.row, 0);
                 }
             }
+            break;
+        case GUI_EV_SIZE:
+            /* The server granted a new client: recompute every band from
+             * app.cw/app.ch and repaint the whole window. The document grid
+             * is fixed, so the extra page is white space, as in Notepad. */
+            paint_all();
             break;
         case GUI_EV_KEY: {
             uint32_t code = (uint32_t)ev.w[2];

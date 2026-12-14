@@ -111,6 +111,93 @@ static inline uint32_t wm_drag_y(int32_t py, uint32_t grab_dy, uint32_t h)
     return (uint32_t)y;
 }
 
+/* ---- resize borders ---------------------------------------------------- *
+ * A window can be resized from its left, right and bottom edges. The top
+ * edge is the caption band, where a press must keep meaning "drag the
+ * window", so there is no WM_EDGE_TOP: height only changes at the bottom.
+ * The corner bits combine, so a bottom-right press is BOTTOM|RIGHT. */
+#define WM_EDGE_LEFT 1
+#define WM_EDGE_RIGHT 2
+#define WM_EDGE_BOTTOM 4
+
+/* Resize edge under a screen point, or 0. The frame is the whole outer
+ * rect: a press in the 3px side band is a resize even beside the caption,
+ * exactly as 98 lets the top corners resize. */
+static inline int wm_resize_edge(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                                 uint32_t px, uint32_t py)
+{
+    int edge = 0;
+    if (px < x || px >= x + w || py < y || py >= y + h)
+        return 0;
+    if (px < x + (uint32_t)CHROME_BORDER)
+        edge |= WM_EDGE_LEFT;
+    if (px >= x + w - (uint32_t)CHROME_BORDER)
+        edge |= WM_EDGE_RIGHT;
+    if (py >= y + h - (uint32_t)CHROME_BORDER)
+        edge |= WM_EDGE_BOTTOM;
+    return edge;
+}
+
+/* New outer rect while a border is dragged. The opposite edge stays put;
+ * the dragged edge follows the pointer but never crosses it, and the rect
+ * stays inside the frame and above the taskbar. Width/height are capped at
+ * WM_MAX_W/H, so a drag can never ask for a client the work area cannot
+ * show. `edge` comes from wm_resize_edge(). */
+static inline void wm_resize_drag(int edge, int32_t px, int32_t py, uint32_t *x,
+                                  uint32_t *y, uint32_t *w, uint32_t *h)
+{
+    int32_t right = (int32_t)(*x + *w);
+
+    if ((edge & WM_EDGE_LEFT) != 0)
+    {
+        int32_t nx = px;
+        if (nx < 0)
+            nx = 0;
+        if (nx > right - (int32_t)WM_MIN_W)
+            nx = right - (int32_t)WM_MIN_W;
+        if (right - nx > (int32_t)WM_MAX_W)
+            nx = right - (int32_t)WM_MAX_W;
+        *x = (uint32_t)nx;
+        *w = (uint32_t)(right - nx);
+    }
+    else if ((edge & WM_EDGE_RIGHT) != 0)
+    {
+        int32_t nr = px + 1;
+        if (nr < (int32_t)*x + (int32_t)WM_MIN_W)
+            nr = (int32_t)*x + (int32_t)WM_MIN_W;
+        if (nr > (int32_t)*x + (int32_t)WM_MAX_W)
+            nr = (int32_t)*x + (int32_t)WM_MAX_W;
+        if (nr > (int32_t)GUI_W)
+            nr = (int32_t)GUI_W;
+        *w = (uint32_t)(nr - (int32_t)*x);
+    }
+    if ((edge & WM_EDGE_BOTTOM) != 0)
+    {
+        int32_t nb = py + 1;
+        if (nb < (int32_t)*y + (int32_t)WM_MIN_H)
+            nb = (int32_t)*y + (int32_t)WM_MIN_H;
+        if (nb > (int32_t)*y + (int32_t)WM_MAX_H)
+            nb = (int32_t)*y + (int32_t)WM_MAX_H;
+        if (nb > (int32_t)CHROME_WORK_H)
+            nb = (int32_t)CHROME_WORK_H;
+        *h = (uint32_t)(nb - (int32_t)*y);
+    }
+}
+
+/* Move a rect back inside the frame/work area without changing its size.
+ * 0 when the size itself is illegal (larger than the work area), which a
+ * caller treats as a refused resize rather than a moved window. */
+static inline int wm_fit_rect(uint32_t *x, uint32_t *y, uint32_t w, uint32_t h)
+{
+    if (w == 0u || h == 0u || w > (uint32_t)GUI_W || h > (uint32_t)CHROME_WORK_H)
+        return 0;
+    if (*x > (uint32_t)GUI_W - w)
+        *x = (uint32_t)GUI_W - w;
+    if (*y > (uint32_t)CHROME_WORK_H - h)
+        *y = (uint32_t)CHROME_WORK_H - h;
+    return 1;
+}
+
 /* What a press on a taskbar button does, 98 style: a minimized window
  * restores, the active window minimizes, any other window raises. Kept
  * here as a pure function so the policy is host-testable. */

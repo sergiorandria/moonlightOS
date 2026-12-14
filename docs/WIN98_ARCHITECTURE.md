@@ -261,7 +261,7 @@ Windows 98 stack maps like this:
 | Window class registry | none as a public class API: ids are fixed slots (`WM_N` 10, one per app plus the console), and each app creates and paints its own window through the `wm.h` RPCs | **absent** as a public class API |
 | Message queue / `WndProc` | none as a public message API: the server routes events to the owning compartment, and each app runs its own event loop (`apps/lib/app.h`) | **absent** |
 | Child controls / `WM_COMMAND` | `userspace/gui/ctrl.h` (`ctrl_list_t`: type, id, rect, state, Tab order, hit test, activation) used by the Calculator app | **built** (model + one consumer) |
-| Non-client frame | `chrome.h` (24 px caption, 3 px border, Close/Minimize buttons, title), painted by `gui_hw.c` | built; no resize/maximize |
+| Non-client frame | `chrome.h` (24 px caption, 3 px border, Close/Minimize buttons, title), painted by `gui_hw.c` | built; border resize, no maximize yet |
 | Menus | `gui/menu.h` model (4 bars, 12 rows, 16-byte labels, 16-bit command ids) painted and hit-tested by the server; Editor and Paint declare their bars | built, per window |
 | Dialogs | modal Run box and a common message box (OK / OK-Cancel), both server-owned; no file dialogs yet | partial |
 | Common controls | `ctrl.h` for dialog controls; the apps' `app_button`, `app_bevel` and `app_text` helpers paint them | partial |
@@ -270,7 +270,7 @@ Windows 98 stack maps like this:
 | Clipboard | none (Character Map types glyphs into the console as its "Copy") | **absent** |
 | Drag and drop | none | **absent** |
 | GDI DC + objects + regions | `surf.h` surfaces + `surf_fill_rect`/`surf_line`/`surf_ellipse` + `rect.h` clip checks | simplified |
-| Offscreen window surfaces | on-demand first-fit surfaces in `surf.h` (a window asks for its exact pixels, up to 800×570) | built; no resize |
+| Offscreen window surfaces | on-demand first-fit surfaces in `surf.h` (a window asks for its exact pixels, up to 800×570) | built; live resize reallocates (§5.6) |
 | Direct-to-screen painting with a clip box | none: windows paint into their own surface and the compositor copies | **absent** |
 | Window stations / desktops | one qube 0 desktop per display server | absent |
 | Hooks / accelerators / MDI | none; Alt+Tab and Alt+F4 are hard-coded in `gui_hw.c` | partial |
@@ -309,6 +309,26 @@ Four increments were driven by the Win98 evidence rather than by taste:
    carrying the id — the `WM_COMMAND` message shape §7 asks for. Message
    boxes reuse the Run box's server-owned modal and answer with
    `GUI_EV_MBOX`. Pinned by `tests/test_menu.c` and `tests/test_gui.c`.
+6. **Live resize (`WM_SIZE`-shaped).** Two entry points, one server path.
+   An app asks with `GUI_RPC_WM_RESIZE` (client size packed `cw<<16|ch`);
+   the server clamps it to the frame minimums and the work-area caps, fits
+   the outer rect inside the frame, pre-checks the surface pool when the
+   client grows, reallocates with rollback, clears to the page colour,
+   and replies with the granted size (`GUI_R_DENY` when the pool cannot
+   grant it). The user drags a frame border (left/right/bottom, corners;
+   the top edge is caption) through `wm_resize_edge`/`wm_resize_drag`, and
+   the surface is reallocated in lockstep so the compositor never blits
+   past the block; the release re-sends the final `GUI_EV_SIZE` because a
+   fast drag can fill a slow app's event queue. Every app handles
+   `GUI_EV_SIZE`: list/page apps (Editor, File System, Trash, Browser,
+   Paint) stretch to `app.cw/ch` with whole-row counts recomputed
+   (`ex_rows`, `tr_rows`, `br_page_rows`, `pa_canvas_h`); fixed-content
+   apps (Calculator, Minesweeper, Solitaire, Character Map) centre their
+   natural layout on a face/felt surround. The console (id 9) never
+   resizes. Maximize is the remaining step: a third caption button and
+   double-click, clamped to `CHROME_WORK_H`, building on this path.
+   Pinned by `tests/test_gui.c`, `tests/test_compositor.c`,
+   `tests/test_app_batch.c`, `tests/test_explorer.c` and `tests/test_apps.c`.
 
 ## 6. What is deliberately not copied
 
@@ -318,9 +338,10 @@ Four increments were driven by the Win98 evidence rather than by taste:
   through a DC into the screen with a clip box; this server keeps per-window
   surfaces because it makes occlusion and damage exact and lets the desktop
   retain pixels under windows. The surfaces are allocated on demand from a
-  first-fit pool (`surf.h`), so a window is no longer capped at 400×300; the
-  remaining cost is that there is no resize path (no DC/region model and no
-  `WM_SIZE`-aware layouts in the apps yet).
+  first-fit pool (`surf.h`), so a window is no longer capped at 400×300.
+  Resize does reallocate the surface (§5.6), but the content is cleared on
+  a resize: apps relayout from `GUI_EV_SIZE`, they do not get their old
+  pixels back (Paint's drawing is the visible case).
 - **Registry-backed shell policy.** MoonlightOS has no registry; the shell
   model is compiled in (`chrome.h`, `explorer.h`). That is honest for the
   current feature set but is the reason per-user folders/settings do not
@@ -338,8 +359,10 @@ Four increments were driven by the Win98 evidence rather than by taste:
    by id the way `WM_COMMAND` does. The menu bar already delivers
    `GUI_EV_COMMAND` by id (§5.5); paint, size and key messages are the
    missing half.
-3. **Dynamic layout** (`WM_SIZE` in every app) before any resize/maximize
-   feature; without it a larger client area has nothing to show.
+3. **Maximize on the resize path** (third caption button plus
+   double-click, clamped to `CHROME_WORK_H`); dynamic layout and live
+   resize landed first (§5.6), so a maximized client has content to show
+   at every size.
 4. **A clipboard service** in the display server (text first, then a
    format list) so Character Map, Editor and Paint share data instead of
    typing into the console.

@@ -21,6 +21,18 @@
 static app_t app;
 static cm_t cm;
 
+/* Letterbox offset: the grid and field are fixed-size, so a resized (or
+ * maximized) window centres them on the face-grey surround. Zero whenever
+ * the client is no larger than the natural one, so a shrink clips the
+ * top-left exactly as it always did. */
+static uint32_t cm_ox, cm_oy;
+
+static void cm_recenter(void)
+{
+    cm_ox = app.cw > CM_CLIENT_W ? (app.cw - CM_CLIENT_W) / 2u : 0u;
+    cm_oy = app.ch > CM_CLIENT_H ? (app.ch - CM_CLIENT_H) / 2u : 0u;
+}
+
 static void paint_cells(void)
 {
     uint32_t i;
@@ -30,6 +42,8 @@ static void paint_cells(void)
         char ch = cm_char(i);
         int on = cm.sel == (uint8_t)i;
         cm_cell_rect(i, &x, &y, &w, &h);
+        x += cm_ox;
+        y += cm_oy;
         if (on)
         {
             app_fill(&app, x, y, w, h, WIN98_SELECT);
@@ -47,28 +61,30 @@ static void paint_cells(void)
 
 static void paint_field(void)
 {
-    app_text(&app, CM_FIELD_X, CM_LABEL_Y, "Characters to copy:", CM_CLIENT_W, WIN98_TEXT);
-    app_fill(&app, CM_FIELD_X, CM_FIELD_Y, CM_FIELD_W, CM_FIELD_H, WIN98_CLIENT_BG);
-    app_bevel(&app, CM_FIELD_X, CM_FIELD_Y, CM_FIELD_W, CM_FIELD_H, 0);
+    app_text(&app, CM_FIELD_X + cm_ox, CM_LABEL_Y + cm_oy, "Characters to copy:", CM_CLIENT_W, WIN98_TEXT);
+    app_fill(&app, CM_FIELD_X + cm_ox, CM_FIELD_Y + cm_oy, CM_FIELD_W, CM_FIELD_H, WIN98_CLIENT_BG);
+    app_bevel(&app, CM_FIELD_X + cm_ox, CM_FIELD_Y + cm_oy, CM_FIELD_W, CM_FIELD_H, 0);
     if (cm.len > 0u)
-        app_text(&app, CM_FIELD_X + 4u, CM_FIELD_Y + 3u, cm.text, CM_FIELD_W, WIN98_TEXT);
+        app_text(&app, CM_FIELD_X + 4u + cm_ox, CM_FIELD_Y + 3u + cm_oy, cm.text, CM_FIELD_W, WIN98_TEXT);
 }
 
 static void paint_all(void)
 {
-    app_fill(&app, 0, 0, CM_CLIENT_W, CM_CLIENT_H, WIN98_FACE);
-    app_text(&app, 8u, CM_HEAD_Y, "Font: Moonlight UI 8x16", CM_CLIENT_W, WIN98_TEXT);
+    app_fill(&app, 0, 0, app.cw, app.ch, WIN98_FACE);
+    app_text(&app, 8u + cm_ox, CM_HEAD_Y + cm_oy, "Font: Moonlight UI 8x16", CM_CLIENT_W, WIN98_TEXT);
     paint_cells();
     paint_field();
-    app_button(&app, CM_BTN_COPY_X, CM_BTN_Y, CM_BTN_W, CM_BTN_H, "Copy", 1);
-    app_button(&app, CM_BTN_CLEAR_X, CM_BTN_Y, CM_BTN_W, CM_BTN_H, "Clear", 1);
+    app_button(&app, CM_BTN_COPY_X + cm_ox, CM_BTN_Y + cm_oy, CM_BTN_W, CM_BTN_H, "Copy", 1);
+    app_button(&app, CM_BTN_CLEAR_X + cm_ox, CM_BTN_Y + cm_oy, CM_BTN_W, CM_BTN_H, "Clear", 1);
     app_sync(&app);
 }
 
 /* One press: a cell selects and appends, a button copies or clears. */
 static void click(uint32_t x, uint32_t y)
 {
-    switch (cm_press(&cm, x, y))
+    if (x < cm_ox || y < cm_oy)
+        return;
+    switch (cm_press(&cm, x - cm_ox, y - cm_oy))
     {
     case CM_ACT_COPY:
         app_type(cm.text);
@@ -129,6 +145,12 @@ int app_main(void)
             break;
         switch ((uint32_t)ev.w[0])
         {
+        case GUI_EV_SIZE:
+            /* New client: recentre the fixed grid on the surround and
+             * repaint the whole window. */
+            cm_recenter();
+            paint_all();
+            break;
         case GUI_EV_MOUSE_DOWN:
             if (app_ev_button(&ev) == 1u)
                 click(app_ev_x(&ev), app_ev_y(&ev));

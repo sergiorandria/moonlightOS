@@ -1,8 +1,8 @@
 /* userspace/gui/display.h - Display-server RPC tags (userspace only).
  * Kernel IPC is untyped words (V2_MSG_MAX = 4 words = 32 bytes), so every
  * request below is four 64-bit words. Console render tags (0x2000..0x2005,
- * services/ipc_protocol.h) are fire-and-forget; tags 6..15 are client calls
- * and get one reply word on the sender's endpoint.
+ * services/ipc_protocol.h) are fire-and-forget; tags 6..18 and 22..24 are
+ * client calls and get one reply word on the sender's endpoint.
  *
  * Word 0 carries the 32-bit tag in its low half and, for window calls, the
  * window id in its high half: GUI_RPC_W0(tag, id). The id used to take bits
@@ -25,6 +25,7 @@
  *   WM_RECT    [15,                         xy,       wh]     current colour
  *   WM_PAINT   [16,                         xy,       wh,     rgb24]
  *   WM_TEXT_RGB[17,                         xy,       len|fg, chars]
+ *   WM_RESIZE  [18,                         wh]     requested client size
  *   DRAIN      [22]                                   no present
  *   WM_MENU    [23,                         packed,   label[0..7], label[8..15]]
  *   WM_MSG     [24,                         flags,    chars[0..7], chars[8..15]]
@@ -37,6 +38,15 @@
  * WM_PAINT is the app-friendly primitive: one call, one exact colour, no
  * WM_COLOR state to interleave. Geometry fields are 16 bits each, which is
  * every client surface (the largest is 400x300).
+ *
+ * WM_RESIZE asks the server to give the window a new CLIENT size. The
+ * server clamps the request to what the frame, the work area and the
+ * surface arena can hold, moves the outer rect back inside the frame when
+ * the size would overflow it, and replies with the size it actually
+ * granted, packed as cw<<16|ch (never zero; GUI_R_DENY when refused, which
+ * is what the console and a corrupt request get). The client is told the
+ * same size with GUI_EV_SIZE, so it can relayout whichever way the resize
+ * started (its own request or a border drag).
  *
  * WM_TEXT_RGB is the app text primitive: w2 = len<<24 | fg (24-bit RGB) and
  * the glyphs are inked with no background (the client fills the cell first).
@@ -87,6 +97,7 @@
 #define GUI_RPC_WM_RECT 15u
 #define GUI_RPC_WM_PAINT 16u
 #define GUI_RPC_WM_TEXT_RGB 17u
+#define GUI_RPC_WM_RESIZE 18u
 #define GUI_RPC_DRAIN 22u
 #define GUI_RPC_WM_MENU 23u
 #define GUI_RPC_WM_MSG 24u
@@ -129,6 +140,7 @@
 #define GUI_EV_OPEN 0xE006u       /* [tag, role]: create/raise that window */
 #define GUI_EV_COMMAND 0xE007u    /* [tag, id, cmd, 0]: menu item chosen */
 #define GUI_EV_MBOX 0xE008u       /* [tag, id, result, 0]: message box dismissed */
+#define GUI_EV_SIZE 0xE009u       /* [tag, id, cw<<16|ch, 0]: client resized */
 
 /* 12-bit RGB -> 8-bit components (0..15 -> 0..255, exact). */
 #define GUI_RGB12(r, g, b) ((((uint32_t)(r) & 0xFu) << 8) | (((uint32_t)(g) & 0xFu) << 4) | ((uint32_t)(b) & 0xFu))

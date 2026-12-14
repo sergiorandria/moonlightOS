@@ -78,6 +78,20 @@ static int rx_push(long rc, uint64_t w0, uint64_t w1)
     return 0;
 }
 
+/* An event with all four words the server would send (GUI_EV_SIZE packs the
+ * granted client size into word 2). */
+static int rx_push3(long rc, uint64_t w0, uint64_t w1, uint64_t w2)
+{
+    CHECK(nrx < RX_MAX);
+    rx[nrx].rc = rc;
+    rx[nrx].w[0] = w0;
+    rx[nrx].w[1] = w1;
+    rx[nrx].w[2] = w2;
+    rx[nrx].w[3] = 0;
+    nrx++;
+    return 0;
+}
+
 static long fake_send(unsigned long ep, const uint64_t *p, unsigned long n)
 {
     CHECK(ep == TEST_GUI_TID);
@@ -271,6 +285,42 @@ int main(void)
     CHECK(a.npen == 0u);
     CHECK(rhead == nrx); /* event and reply both consumed */
 
-    printf("PASS: app batching state machine (7 sections)\n");
+    /* 8. GUI_EV_SIZE is state, not input: the event still reaches the app
+     * (it relayouts), but the library records the granted size first, so
+     * every paint in the handler clips against the new client. A close is
+     * still a drop, not a size change. */
+    {
+        app_event_t out;
+        /* Section 7 left one mouse event in the ring; drain it first. */
+        CHECK(app_poll(&a, &out) == 1);
+        CHECK((uint32_t)out.w[0] == GUI_EV_MOUSE_DOWN);
+        a.nwin = 1;
+        a.wins[0].id = 42u;
+        a.wins[0].cw = 120u;
+        a.wins[0].ch = 80u;
+        a.win = 42u;
+        a.cw = 120u;
+        a.ch = 80u;
+        rx_push3(2, GUI_EV_SIZE, 42u, ((uint64_t)200u << 16) | 150u);
+        CHECK(app_next_any(&a, &out) == 1);
+        CHECK((uint32_t)out.w[0] == GUI_EV_SIZE);
+        CHECK(out.w[2] == (((uint64_t)200u << 16) | 150u));
+        CHECK(a.wins[0].cw == 200u && a.wins[0].ch == 150u);
+        CHECK(a.cw == 200u && a.ch == 150u);
+        CHECK(app_resize_window(&a, &out) == 0); /* already recorded */
+        app_queue(&a, out.w);
+        CHECK(app_poll(&a, &out) == 1);
+        CHECK((uint32_t)out.w[0] == GUI_EV_SIZE && a.cw == 200u && a.ch == 150u);
+        rx_push3(2, GUI_EV_SIZE, 43u, ((uint64_t)1u << 16) | 1u);
+        CHECK(app_next_any(&a, &out) == 1); /* a foreign id is still delivered */
+        CHECK(a.cw == 200u && a.ch == 150u); /* ... but cannot resize this app */
+        rx_push(2, GUI_EV_CLOSE, 42u);
+        CHECK(app_next_any(&a, &out) == 1);
+        CHECK((uint32_t)out.w[0] == GUI_EV_CLOSE);
+        CHECK(a.wins[0].id == APP_NO_WIN && a.win == APP_NO_WIN && a.closed == 1u);
+        CHECK(a.cw == 0u && a.ch == 0u);
+    }
+
+    printf("PASS: app batching state machine (8 sections)\n");
     return 0;
 }

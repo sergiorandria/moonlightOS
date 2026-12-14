@@ -270,6 +270,30 @@ static inline void app_drop(app_t *a, uint32_t id)
     a->closed = 1u;
 }
 
+/* Apply a GUI_EV_SIZE event: the server granted the window a new client
+ * size. Returns 1 when the recorded size actually changed, 0 for a window
+ * this app does not own or a malformed event. The selected window's
+ * a->cw/ch follow, because every paint primitive clips against them. */
+static inline int app_resize_window(app_t *a, const app_event_t *e)
+{
+    uint32_t id = (uint32_t)e->w[1];
+    uint32_t cw = (uint32_t)(e->w[2] >> 16);
+    uint32_t ch = (uint32_t)(e->w[2] & 0xFFFFu);
+    app_win_t *w = app_win_of(a, id);
+    if (w == 0 || cw == 0u || ch == 0u)
+        return 0;
+    if (w->cw == cw && w->ch == ch)
+        return 0;
+    w->cw = cw;
+    w->ch = ch;
+    if (a->win == id)
+    {
+        a->cw = cw;
+        a->ch = ch;
+    }
+    return 1;
+}
+
 /* Open windows the app still owns; 0 means it may exit. */
 static inline int app_live(const app_t *a)
 {
@@ -720,6 +744,8 @@ static inline int app_next_any(app_t *a, app_event_t *out)
             a->qn--;
             if ((uint32_t)out->w[0] == GUI_EV_CLOSE)
                 app_drop(a, (uint32_t)out->w[1]);
+            else if ((uint32_t)out->w[0] == GUI_EV_SIZE)
+                (void)app_resize_window(a, out);
             return 1;
         }
         {
@@ -738,6 +764,8 @@ static inline int app_next_any(app_t *a, app_event_t *out)
             out->w[1] = in[1];
             out->w[2] = in[2];
             out->w[3] = in[3];
+            if ((uint32_t)out->w[0] == GUI_EV_SIZE)
+                (void)app_resize_window(a, out);
             return 1;
         }
     }
@@ -762,6 +790,8 @@ static inline int app_poll(app_t *a, app_event_t *out)
     *out = a->q[a->head];
     a->head = (uint8_t)((a->head + 1u) % APP_EVQ);
     a->qn--;
+    if ((uint32_t)out->w[0] == GUI_EV_SIZE)
+        (void)app_resize_window(a, out);
     return 1;
 }
 

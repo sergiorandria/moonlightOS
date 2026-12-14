@@ -59,8 +59,8 @@ static void stroke(int32_t x0, int32_t y0, int32_t x1, int32_t y1)
 
     if (ylo < (int32_t)PA_CANVAS_Y)
         ylo = (int32_t)PA_CANVAS_Y;
-    if (yhi > (int32_t)PA_CANVAS_H - 1)
-        yhi = (int32_t)PA_CANVAS_H - 1;
+    if (yhi > (int32_t)pa_canvas_h(app.ch) - 1)
+        yhi = (int32_t)pa_canvas_h(app.ch) - 1;
     for (y = ylo; y <= yhi; y++) /* bound: the client height */
     {
         int32_t lo = 0x7FFFFFFF, hi = -0x7FFFFFFF;
@@ -99,8 +99,8 @@ static void stroke(int32_t x0, int32_t y0, int32_t x1, int32_t y1)
             continue;
         if (lo < (int32_t)PA_CANVAS_X)
             lo = (int32_t)PA_CANVAS_X;
-        if (hi > (int32_t)PA_CLIENT_W - 1)
-            hi = (int32_t)PA_CLIENT_W - 1;
+        if (hi > (int32_t)app.cw - 1)
+            hi = (int32_t)app.cw - 1;
         if (lo > hi)
             continue;
         app_fill(&app, (uint32_t)lo, (uint32_t)y, (uint32_t)(hi - lo + 1), 1u, c);
@@ -110,7 +110,9 @@ static void stroke(int32_t x0, int32_t y0, int32_t x1, int32_t y1)
 /* Blank sheet: the whole canvas in the background colour. */
 static void clear_canvas(void)
 {
-    app_fill(&app, PA_CANVAS_X, PA_CANVAS_Y, PA_CANVAS_W, PA_CANVAS_H, PA_BG_RGB);
+    uint32_t cy = pa_canvas_h(app.ch);
+    if (app.cw > PA_CANVAS_X && cy > 0u)
+        app_fill(&app, PA_CANVAS_X, PA_CANVAS_Y, pa_canvas_w(app.cw), cy, PA_BG_RGB);
 }
 
 /* Tool pictograms: the six shapes a user has to tell apart at 26 px. */
@@ -150,8 +152,10 @@ static void tool_glyph(int t, uint32_t x, uint32_t y)
 static void paint_chrome(void)
 {
     uint32_t i;
-    app_fill(&app, 0, 0, PA_TOOL_W, PA_CLIENT_H, WIN98_FACE);
-    app_fill(&app, 0, PA_PAL_Y, PA_CLIENT_W, PA_PAL_H, WIN98_FACE);
+    uint32_t pal_y = pa_pal_y(app.ch);
+    app_fill(&app, 0, 0, PA_TOOL_W < app.cw ? PA_TOOL_W : app.cw,
+             pal_y < app.ch ? pal_y : app.ch, WIN98_FACE);
+    app_fill(&app, 0, pal_y, app.cw, app.ch - pal_y, WIN98_FACE);
     for (i = 0; i < (uint32_t)PA_TOOL_N; i++) /* bound: PA_TOOL_N */
     {
         uint32_t x, y, w, h;
@@ -177,7 +181,7 @@ static void paint_chrome(void)
     for (i = 0; i < (uint32_t)PA_SW_N; i++) /* bound: PA_SW_N */
     {
         uint32_t x, y, w, h;
-        pa_swatch_rect((int)i, &x, &y, &w, &h);
+        pa_swatch_rect((int)i, app.ch, &x, &y, &w, &h);
         app_fill(&app, x, y, w, h, pa_color(i));
         app_bevel(&app, x, y, w, h, 0);
         if (pa.fg == (uint8_t)i)
@@ -196,7 +200,7 @@ static void paint_all(void)
  * canvas press starts a stroke (freehand plots its first dot now). */
 static void press(uint32_t x, uint32_t y)
 {
-    int a = pa_press(&pa, x, y);
+    int a = pa_press(&pa, x, y, app.cw, app.ch);
     switch (a)
     {
     case PA_ACT_TOOL:
@@ -226,7 +230,7 @@ static void press(uint32_t x, uint32_t y)
 static void drag(uint32_t x, uint32_t y)
 {
     int32_t ox = pa.lx, oy = pa.ly;
-    if (!pa_move(&pa, x, y))
+    if (!pa_move(&pa, x, y, app.cw, app.ch))
         return;
     stroke(ox, oy, pa.lx, pa.ly);
     app_sync(&app);
@@ -238,7 +242,7 @@ static void drag(uint32_t x, uint32_t y)
 static void release(uint32_t x, uint32_t y)
 {
     uint32_t c;
-    if (!pa_release(&pa, x, y))
+    if (!pa_release(&pa, x, y, app.cw, app.ch))
         return;
     c = pa_pen_rgb(&pa);
     if (pa.tool == (uint8_t)PA_TOOL_LINE)
@@ -385,6 +389,13 @@ int app_main(void)
         case GUI_EV_KEY:
             if (((uint32_t)ev.w[3] & 0xFFFFu) != 0u)
                 key_press((uint32_t)ev.w[2]);
+            break;
+        case GUI_EV_SIZE:
+            /* The server reallocated the surface (and cleared it): the
+             * drawing does not survive a resize, but the chrome repaints
+             * at the new size and the sheet is blank again. */
+            pa.drawing = 0u;
+            paint_all();
             break;
         default:
             break;

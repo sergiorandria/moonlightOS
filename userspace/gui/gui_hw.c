@@ -945,6 +945,109 @@ static void menu_forget(uint32_t id)
     }
 }
 
+/* Tell a window's owner the client size it actually has. The app applies it
+ * on receipt, so it can relayout; an event dropped by a slow app is re-sent
+ * when the resize gesture ends. */
+static void gui_resize_notify(uint32_t id)
+{
+    wm_info_t wi;
+    if (id == WM_CONSOLE_ID || wm_get(id, &wi) != 0)
+        return;
+    gui_send_event((unsigned long)wm_owner(id), GUI_EV_SIZE, id,
+                   (wm_client_w(wi.w) << 16) | win_client_h(&wi), 0u);
+}
+
+/* Give a window a new outer rect and reallocate its client surface. The
+ * caller has already checked the placement; this owns the RAM side: a new
+ * client that does not fit is refused before anything changes, and the old
+ * surface is handed back if the compositor rejects the rect. The new client
+ * is cleared to the page colour so exposed pixels are never stale arena
+ * contents, then the owner gets GUI_EV_SIZE. 0 on success, -1 when nothing
+ * changed. */
+static int gui_window_apply_rect(uint32_t id, uint32_t x, uint32_t y,
+                                 uint32_t w, uint32_t h)
+{
+    wm_info_t wi;
+    uint32_t cw, ch, old_w, old_h;
+
+    if (id == WM_CONSOLE_ID || wm_get(id, &wi) != 0)
+        return -1;
+    if (!wm_place_ok_for(id, x, y, w, h))
+        return -1;
+    cw = wm_client_w(w);
+    ch = wm_client_h_menu(h, wi.menubar);
+    if (!surf_wh_ok((cw << 16) | ch))
+        return -1;
+    old_w = surf_pool_w(&surf_pool, id);
+    old_h = surf_pool_h(&surf_pool, id);
+    if (old_w == 0u || old_h == 0u)
+        return -1; /* a client window without a surface is corrupt */
+    /* A larger client is checked before the free: the pool must hold it on
+     * top of everything else. A smaller one always fits the block it is
+     * about to release, so free/alloc never strands the window. */
+    if ((uint64_t)cw * (uint64_t)ch > (uint64_t)old_w * (uint64_t)old_h &&
+        !surf_pool_fit(&surf_pool, cw, ch))
+        return -1;
+    surf_pool_free(&surf_pool, id);
+    if (surf_pool_alloc(&surf_pool, id, cw, ch) != 0)
+    {
+        (void)surf_pool_alloc(&surf_pool, id, old_w, old_h); /* rollback */
+        return -1;
+    }
+    if (wm_resize(id, x, y, w, h) != 0)
+    {
+        surf_pool_free(&surf_pool, id);
+        (void)surf_pool_alloc(&surf_pool, id, old_w, old_h);
+        return -1;
+    }
+    surf_fill_rect(id, 0, 0, cw, ch, WIN98_CLIENT_BG);
+    frame_dirty = 1;
+    gui_resize_notify(id);
+    return 0;
+}
+
+/* WM_RESIZE: the client asks for a new CLIENT size. Clamp it to the frame
+ * minimums and the work-area caps, fit the resulting outer rect back inside
+ * the frame, then let gui_window_apply_rect own the surface. The reply is
+ * the granted client size packed cw<<16|ch, or GUI_R_DENY when the pool
+ * cannot grant it (the window keeps its current size). The console never
+ * resizes: its store is the fixed desktop rectangle. */
+static void gui_window_resize(uint32_t id, uint32_t req_cw, uint32_t req_ch,
+                              unsigned long sender, int silent)
+{
+    wm_info_t wi;
+    uint32_t band, cw, ch, x, y, w, h;
+
+    if (id == WM_CONSOLE_ID || wm_get(id, &wi) != 0)
+    {
+        window_reply(sender, GUI_R_DENY, silent);
+        return;
+    }
+    band = (uint32_t)WM_CHROME_H +
+           (wi.menubar ? (uint32_t)CHROME_MENUBAR_H : 0u);
+    cw = req_cw;
+    if (cw < (uint32_t)WM_MIN_W - 2u * (uint32_t)CHROME_BORDER)
+        cw = (uint32_t)WM_MIN_W - 2u * (uint32_t)CHROME_BORDER;
+    if (cw > (uint32_t)WM_MAX_W - 2u * (uint32_t)CHROME_BORDER)
+        cw = (uint32_t)WM_MAX_W - 2u * (uint32_t)CHROME_BORDER;
+    ch = req_ch;
+    if (ch < (uint32_t)WM_MIN_H - band)
+        ch = (uint32_t)WM_MIN_H - band;
+    if (ch > (uint32_t)WM_MAX_H - band)
+        ch = (uint32_t)WM_MAX_H - band;
+    x = wi.x;
+    y = wi.y;
+    w = cw + 2u * (uint32_t)CHROME_BORDER;
+    h = ch + band;
+    if (!wm_fit_rect(&x, &y, w, h) ||
+        gui_window_apply_rect(id, x, y, w, h) != 0)
+    {
+        window_reply(sender, GUI_R_DENY, silent);
+        return;
+    }
+    window_reply(sender, (long)((cw << 16) | ch), silent);
+}
+
 /* One window call: authorize by ownership, then paint. The reply is the
  * window id for WM_CREATE and a status for every other call. */
 static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
@@ -1205,6 +1308,11 @@ static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
         if (okay)
             frame_dirty = 1;
         window_reply(sender, okay ? GUI_R_OK : GUI_R_DENY, silent);
+    }
+    else if (tag == GUI_RPC_WM_RESIZE)
+    {
+        gui_window_resize(id, (uint32_t)(w1 >> 16), (uint32_t)(w1 & 0xFFFFu),
+                          sender, silent);
     }
     else
     {
@@ -2078,6 +2186,11 @@ static int menu_hover = -1;
  * from the outer rect's origin to the grab point. Release ends the drag. */
 static int drag_slot = -1;
 static uint32_t drag_dx, drag_dy;
+/* Frame-border resize: -1 when idle, else the slot being resized and the
+ * edge bits (WM_EDGE_*) the press grabbed. A resize takes priority over a
+ * caption drag, so the side bands work even beside the title. */
+static int resize_slot = -1;
+static int resize_edge;
 /* Client window (id) that took the last left press in its client area, or
  * -1. Motion and release go to it as ASEND events, so an app sees a drag
  * even when the pointer leaves its rectangle (offsets stay client-local;
@@ -2668,6 +2781,32 @@ static void gui_mouse_drag(uint32_t px, uint32_t py)
         frame_dirty = 1;
 }
 
+/* Motion while a frame border is held. The dragged edge follows the pointer
+ * and the opposite edge stays put (wm_resize_drag), then the server
+ * reallocates the client surface and tells the app. A rect that did not
+ * change is not reallocated: pointer motion that only moves along the
+ * grabbed edge must not churn the arena. */
+static void gui_mouse_resize(uint32_t px, uint32_t py)
+{
+    wm_info_t wi;
+    uint32_t x, y, w, h;
+    if (resize_slot < 0)
+        return;
+    if (wm_get((uint32_t)resize_slot, &wi) != 0)
+    {
+        resize_slot = -1;
+        return;
+    }
+    x = wi.x;
+    y = wi.y;
+    w = wi.w;
+    h = wi.h;
+    wm_resize_drag(resize_edge, (int32_t)px, (int32_t)py, &x, &y, &w, &h);
+    if (x == wi.x && y == wi.y && w == wi.w && h == wi.h)
+        return;
+    (void)gui_window_apply_rect((uint32_t)resize_slot, x, y, w, h);
+}
+
 /* Everything that must follow a pointer position change, whether the
  * device reported a delta (virtio-mouse) or an absolute axis
  * (virtio-tablet). One home for it is what makes both devices behave
@@ -2675,6 +2814,11 @@ static void gui_mouse_drag(uint32_t px, uint32_t py)
  * row is recomputed from chrome_menu_hit(), the same test a click uses. */
 static void gui_pointer_moved(void)
 {
+    if (mouse.left && resize_slot >= 0)
+    {
+        gui_mouse_resize((uint32_t)mouse.x, (uint32_t)mouse.y);
+        return;
+    }
     if (mouse.left && drag_slot >= 0)
     {
         gui_mouse_drag((uint32_t)mouse.x, (uint32_t)mouse.y);
@@ -2913,6 +3057,7 @@ static void gui_mouse_press(uint32_t px, uint32_t py)
     wm_info_t wi;
 
     drag_slot = -1;
+    resize_slot = -1;
 
     /* The message box is the topmost modal: a press on a button answers it,
      * any other press is swallowed so it cannot reach the window below. */
@@ -3059,6 +3204,20 @@ static void gui_mouse_press(uint32_t px, uint32_t py)
      * it (so a click on Delete both focuses and deletes). */
     if (wm_set_focus(slot) == 0)
         frame_dirty = 1;
+    /* A press on a frame border starts a resize. Checked before the menu
+     * band and the caption: the side bands work at every height, exactly as
+     * 98 lets the top corners resize even though the top edge is caption. */
+    {
+        int edge = wm_resize_edge(wi.x, wi.y, wi.w, wi.h, px, py);
+        if (edge != 0)
+        {
+            wm_raise((uint32_t)slot);
+            resize_slot = slot;
+            resize_edge = edge;
+            frame_dirty = 1;
+            return;
+        }
+    }
     /* The non-client menu band sits between the caption and the client. A
      * press on a title opens (or toggles) its bar; a press on the band but
      * between titles closes any open menu. */
@@ -3492,6 +3651,16 @@ static void gui_input_event(const volatile struct virtio_input_event *ev, int *m
                                        ((uint32_t)lx << 16) | (uint32_t)ly, 1u);
                     }
                     client_grab = -1;
+                }
+                /* The final size must reach the owner even when a fast drag
+                 * filled its event queue with per-step GUI_EV_SIZE events:
+                 * a slow app would otherwise keep painting the old client.
+                 * The duplicate is harmless (app_resize_window ignores an
+                 * unchanged size). */
+                if (resize_slot >= 0)
+                {
+                    gui_resize_notify((uint32_t)resize_slot);
+                    resize_slot = -1;
                 }
                 drag_slot = -1;
             }

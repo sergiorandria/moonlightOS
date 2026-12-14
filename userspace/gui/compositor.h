@@ -49,6 +49,11 @@ int wm_set_title(uint32_t id, uint32_t off, uint32_t chars);
 /* Move the outer rect (title-bar drag). The size is unchanged, so a drag
  * can never resize the client surface; the caller clamps via wm_drag_*(). */
 int wm_move(uint32_t id, uint32_t x, uint32_t y);
+/* Give the window a new outer rect (border drag or maximize). The caller
+ * has already clamped it and reallocated the surface; this only records
+ * the geometry, so painting, hit-testing and occlusion all see the new
+ * size. The id and placement rules are validated again here. */
+int wm_resize(uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h);
 /* Declare (or clear) the non-client menu band. The outer rect already
  * includes it when the window was created; the flag exists so painting and
  * input agree on where the client starts. */

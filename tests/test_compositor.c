@@ -118,6 +118,24 @@ int main(void)
     CHECK(wm_move(9, 0, 0) == -1, "move bad id");
     CHECK(wm_move(0, 0, 0) == -1, "move unused");
 
+    /* Resize: wm_resize records a new outer rect after the same placement
+     * checks as create/move. The caller has already reallocated the client
+     * surface, so the model only has to keep paint, hit-test and occlusion
+     * agreeing on the new geometry. */
+    reset();
+    CHECK(wm_create(1, 100, 50, 300, 200) == 0, "resize create");
+    CHECK(wm_resize(1, 100, 50, 400, 300) == 0, "resize ok");
+    CHECK(wm_get(1, &wi) == 0 && wi.x == 100 && wi.y == 50 && wi.w == 400 && wi.h == 300,
+          "resize applied");
+    CHECK(wm_hit(490, 340) == 1, "hit follows the resize");
+    CHECK(wm_resize(1, 100, 50, WM_MAX_W + 1u, 300) == -1, "resize wider than the cap");
+    CHECK(wm_resize(1, 100, 50, 400, WM_MAX_H + 1u) == -1, "resize taller than the cap");
+    CHECK(wm_resize(1, 700, 500, 300, 200) == -1, "resize off-frame");
+    CHECK(wm_resize(1, 100, 50, WM_MIN_W - 1u, 300) == -1, "resize below the min width");
+    CHECK(wm_get(1, &wi) == 0 && wi.w == 400 && wi.h == 300, "rejected resize leaves the rect");
+    CHECK(wm_resize(9, 0, 0, 100, 100) == -1, "resize bad id");
+    CHECK(wm_resize(0, 0, 0, 100, 100) == -1, "resize unused");
+
     /* The console (id 9) shares the window model but not the surface cap:
      * its client is a 640x400 backing store in the desktop surface, so it
      * is the one window allowed past WM_MAX_W/H - and it still may not

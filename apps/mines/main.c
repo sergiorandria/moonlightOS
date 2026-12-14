@@ -23,6 +23,18 @@ static app_t app;
 static ms_t game;
 static uint8_t face_down; /* smiley currently held down */
 
+/* Letterbox offset: the board is a fixed 152x184, so a resized (or
+ * maximized) window centres it on the face-grey surround. Zero whenever
+ * the client is no larger than the natural one, so a shrink clips the
+ * top-left exactly as it always did. */
+static uint32_t ms_ox, ms_oy;
+
+static void ms_recenter(void)
+{
+    ms_ox = app.cw > MS_CLIENT_W ? (app.cw - MS_CLIENT_W) / 2u : 0u;
+    ms_oy = app.ch > MS_CLIENT_H ? (app.ch - MS_CLIENT_H) / 2u : 0u;
+}
+
 /* 98's digit colours, 1..8. */
 static uint32_t digit_color(uint8_t n)
 {
@@ -51,8 +63,8 @@ static void led(uint32_t x, uint32_t y, int value)
         b[1] = (char)('0' + (value / 10) % 10);
         b[2] = (char)('0' + value % 10);
     }
-    app_fill(&app, x, y, 28u, MS_CELL, WIN98_DARK);
-    app_text(&app, x + 2u, y, b, 28u, 0xFF0000u);
+    app_fill(&app, x + ms_ox, y + ms_oy, 28u, MS_CELL, WIN98_DARK);
+    app_text(&app, x + 2u + ms_ox, y + ms_oy, b, 28u, 0xFF0000u);
 }
 
 /* The mine itself: a black 8x8 blob with four spikes. */
@@ -90,7 +102,7 @@ static void draw_cross(uint32_t x, uint32_t y)
  * face shifts one pixel while the pointer holds it down. */
 static void paint_face(void)
 {
-    uint32_t x = MS_FACE_X, y = MS_FACE_Y;
+    uint32_t x = MS_FACE_X + ms_ox, y = MS_FACE_Y + ms_oy;
     uint32_t ox = face_down ? 1u : 0u;
     uint32_t ink = WIN98_DARK;
 
@@ -129,7 +141,7 @@ static void paint_face(void)
 
 static void paint_cell(int x, int y)
 {
-    uint32_t px = ms_cell_x(x), py = ms_cell_y(y);
+    uint32_t px = ms_cell_x(x) + ms_ox, py = ms_cell_y(y) + ms_oy;
     char num[2];
 
     app_fill(&app, px, py, MS_CELL, MS_CELL, WIN98_FACE);
@@ -164,7 +176,7 @@ static void paint_cell(int x, int y)
 static void paint_all(void)
 {
     int x, y;
-    app_fill(&app, 0, 0, MS_CLIENT_W, MS_CLIENT_H, WIN98_FACE);
+    app_fill(&app, 0, 0, app.cw, app.ch, WIN98_FACE);
     /* Header: the mine counter, the cells-left field and the smiley. The
      * right field counts cells left to clear - an app has no clock it can
      * read, so a dead "000" timer would be a lie painted on screen. */
@@ -179,6 +191,10 @@ static void paint_all(void)
 
 static void mouse_down(uint32_t lx, uint32_t ly, uint32_t button)
 {
+    if (lx < ms_ox || ly < ms_oy)
+        return;
+    lx -= ms_ox;
+    ly -= ms_oy;
     if (button == 2u)
     {
         int cell = ms_cell_at(lx, ly);
@@ -213,7 +229,7 @@ static void mouse_up(uint32_t lx, uint32_t ly, uint32_t button)
     if (button != 1u || !face_down)
         return;
     face_down = 0;
-    if (ms_face_hit(lx, ly))
+    if (lx >= ms_ox && ly >= ms_oy && ms_face_hit(lx - ms_ox, ly - ms_oy))
     {
         ms_reset(&game);
         paint_all();
@@ -241,6 +257,12 @@ int app_main(void)
             break;
         switch ((uint32_t)ev.w[0])
         {
+        case GUI_EV_SIZE:
+            /* New client: recentre the fixed board on the surround and
+             * repaint it whole (the server cleared the new surface). */
+            ms_recenter();
+            paint_all();
+            break;
         case GUI_EV_MOUSE_DOWN:
             mouse_down(app_ev_x(&ev), app_ev_y(&ev), app_ev_button(&ev));
             break;

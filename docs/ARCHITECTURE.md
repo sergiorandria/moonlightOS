@@ -507,11 +507,20 @@ against the control buttons (`chrome_btn_hit`), so Close destroys and
 Minimize collapses the window to its task button; a bare title-bar press
 raises the window and starts a drag, and motion with the button held
 moves the outer rect via `wm_drag_x`/`wm_drag_y` (grab offset kept, rect
-pinned inside the work area). Windows move but do not yet resize: there
-is no `WM_RESIZE` RPC, so a window keeps the size it was created with.
-Since S4h that size is no longer capped at a fixed 400×300 slot — the
-client surface is allocated to fit at create — but live resize/maximize
-awaits a resize RPC that reallocates the surface and notifies the app.
+pinned inside the work area). Windows also resize: a press on a left,
+right or bottom frame border (or a corner) starts a resize instead of a
+drag, and motion reallocates the client surface in lockstep. An app can
+ask for the same thing with `GUI_RPC_WM_RESIZE` (client size packed
+`cw<<16|ch`); the server clamps to the frame minimums and the work-area
+caps, pre-checks the surface pool, reallocates with rollback, and answers
+with the granted size. Creator and resizer share one path
+(`gui_window_apply_rect`): since S4h the client surface is allocated to
+fit at create, and a resize frees/allocs a fresh block, clears it to the
+page colour and sends `GUI_EV_SIZE` so the app relayouts before the user
+sees dead space. List/page apps stretch to the new client; fixed-content
+apps centre their natural layout. The console never resizes, and
+maximize (third caption button, double-click) is the remaining step on
+this path.
 `gui/chrome.h` is the single home for the Windows 98 palette, the
 button/taskbar rectangles and the work area, so the code that PAINTS a
 control and the code that HIT-TESTS it read the same numbers. The skin is

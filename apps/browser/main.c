@@ -39,6 +39,19 @@ static app_t app;
 static br_state br;
 static br_net_t net;
 
+/* Dynamic bands for a resized client: the toolbar and status strip are
+ * fixed, the text page gets as many whole 16px rows as fit between them. */
+static uint32_t br_status_y(void)
+{
+    return app.ch > BR_STATUS_H ? app.ch - BR_STATUS_H : 0u;
+}
+
+static uint32_t br_page_rows(void)
+{
+    uint32_t sy = br_status_y();
+    return sy > BR_TEXT_Y ? (sy - BR_TEXT_Y) / 16u : 0u;
+}
+
 /* Last URL that produced a page, distinct from the address box while the
  * user is editing. History stores this, not a half-typed address. */
 static char br_current[BR_MAX_URL + 1];
@@ -118,13 +131,17 @@ static void br_status_text(char *buf, uint32_t cap)
 
 static void paint_all(void)
 {
-    uint32_t r;
+    uint32_t r, cw, rows, status_y, ind_x, addr_w;
     char status[64];
     char ind[16];
 
-    app_fill(&app, 0, 0, BR_CLIENT_W, BR_CLIENT_H, WIN98_FACE);
-    app_fill(&app, 0, 0, BR_CLIENT_W, BR_TOOLBAR_H, WIN98_FACE);
-    app_fill(&app, 0, BR_TOOLBAR_H - 1u, BR_CLIENT_W, 1u, WIN98_SHADOW);
+    cw = app.cw;
+    rows = br_page_rows();
+    status_y = br_status_y();
+
+    app_fill(&app, 0, 0, cw, app.ch, WIN98_FACE);
+    app_fill(&app, 0, 0, cw, BR_TOOLBAR_H, WIN98_FACE);
+    app_fill(&app, 0, BR_TOOLBAR_H - 1u, cw, 1u, WIN98_SHADOW);
 
     app_button(&app, 4u, 3u, 34u, 21u, "Back", br.hist_n > 0u);
     app_button(&app, 40u, 3u, 38u, 21u, "Home", 1);
@@ -134,25 +151,31 @@ static void paint_all(void)
     /* Address field: sunken white box, tail of the URL when it is longer
      * than the field so the caret end (the edit point) is always visible.
      * A URL the user has not typed yet is shown selected, because the next
-     * keystroke replaces it. */
+     * keystroke replaces it. A narrow client drops the field entirely; the
+     * buttons keep their own geometry. */
+    addr_w = cw > 154u ? cw - 154u : 0u;
+    if (addr_w > 0u)
     {
         const char *show = br.url;
         if (br.url_len > 28u)
             show = br.url + br.url_len - 28u;
-        app_fill(&app, 150u, 3u, 246u, 21u, WIN98_CLIENT_BG);
-        app_bevel(&app, 150u, 3u, 246u, 21u, 0);
+        app_fill(&app, 150u, 3u, addr_w, 21u, WIN98_CLIENT_BG);
+        app_bevel(&app, 150u, 3u, addr_w, 21u, 0);
         if (br_addr_sel && br.url_len > 0u)
         {
-            app_fill(&app, 152u, 5u, 242u, 16u, WIN98_SELECT);
-            app_text(&app, 154u, 5u, show, 240u, WIN98_SELECT_FG);
+            if (addr_w > 4u)
+                app_fill(&app, 152u, 5u, addr_w - 4u, 16u, WIN98_SELECT);
+            app_text(&app, 154u, 5u, show, addr_w > 4u ? addr_w - 4u : 0u,
+                     WIN98_SELECT_FG);
         }
         else
-            app_text(&app, 154u, 5u, show, 240u, WIN98_TEXT);
+            app_text(&app, 154u, 5u, show, addr_w > 4u ? addr_w - 4u : 0u,
+                     WIN98_TEXT);
     }
 
     /* The page: white paper, one fixed 8x16 cell per character. */
-    app_fill(&app, 0, BR_TOOLBAR_H, BR_CLIENT_W, BR_STATUS_Y - BR_TOOLBAR_H, WIN98_CLIENT_BG);
-    for (r = 0; r < (uint32_t)BR_ROWS; r++) /* bound: BR_ROWS */
+    app_fill(&app, 0, BR_TOOLBAR_H, cw, status_y - BR_TOOLBAR_H, WIN98_CLIENT_BG);
+    for (r = 0; r < rows; r++) /* bound: br_page_rows() */
     {
         const char *ln = br_line(&br, (uint16_t)r);
         if (!ln)
@@ -161,10 +184,12 @@ static void paint_all(void)
     }
 
     /* Status strip: the tunnel state on the left, scroll position right. */
-    app_fill(&app, 0, BR_STATUS_Y, BR_CLIENT_W, BR_STATUS_H, WIN98_FACE);
-    app_fill(&app, 0, BR_STATUS_Y, BR_CLIENT_W, 1u, WIN98_SHADOW);
+    app_fill(&app, 0, status_y, cw, BR_STATUS_H, WIN98_FACE);
+    app_fill(&app, 0, status_y, cw, 1u, WIN98_SHADOW);
     br_status_text(status, sizeof(status));
-    app_text(&app, 6u, BR_STATUS_Y + 3u, status, 340u, WIN98_TEXT);
+    ind_x = cw > 62u ? cw - 62u : 0u;
+    app_text(&app, 6u, status_y + 3u, status,
+             ind_x > 12u ? ind_x - 12u : 0u, WIN98_TEXT);
     {
         uint32_t n = ui_num_str((uint32_t)br.scroll + 1u, ind);
         if (n + 1u < sizeof(ind))
@@ -175,7 +200,8 @@ static void paint_all(void)
         }
         /* nlines can reach BR_MAX_LINES (3 digits), so leave room for
          * "999/999": 34 px showed only four glyphs ("1/150" read "1/15"). */
-        app_text(&app, 338u, BR_STATUS_Y + 3u, ind, 56u, WIN98_TEXT_DIS);
+        if (ind_x > 0u)
+            app_text(&app, ind_x, status_y + 3u, ind, 56u, WIN98_TEXT_DIS);
     }
     app_sync(&app);
 }
@@ -256,8 +282,8 @@ static void click(uint32_t lx, uint32_t ly)
         }
     }
     /* A press in the address field selects it, so the next key replaces the
-     * URL instead of appending to it. */
-    if (ly >= 3u && ly < 24u && lx >= 150u && lx < 396u)
+     * URL instead of appending to it. The field ends 4px before the frame. */
+    if (ly >= 3u && ly < 24u && lx >= 150u && lx + 4u < app.cw)
     {
         br_addr_sel = 1;
         paint_all();
@@ -306,13 +332,15 @@ static void key_press(uint16_t code, uint32_t mods)
     }
     if (code == KEY_PAGEUP)
     {
-        br_scroll_by(&br, -(int)BR_ROWS + 1);
+        int page = (int)br_page_rows();
+        br_scroll_by(&br, -(page > 0 ? page : 1) + 1);
         paint_all();
         return;
     }
     if (code == KEY_PAGEDOWN)
     {
-        br_scroll_by(&br, (int)BR_ROWS - 1);
+        int page = (int)br_page_rows();
+        br_scroll_by(&br, (page > 0 ? page : 1) - 1);
         paint_all();
         return;
     }
@@ -373,6 +401,11 @@ void app_main(void)
         case GUI_EV_KEY:
             if (((uint32_t)ev.w[3] & 0xFFFFu) != 0u)
                 key_press((uint16_t)(uint32_t)ev.w[2], ((uint32_t)ev.w[3] >> 16) & 0xFFFFu);
+            break;
+        case GUI_EV_SIZE:
+            /* New client: refill the paper, recompute the row count and
+             * repaint the whole window from app.cw/app.ch. */
+            paint_all();
             break;
         default:
             break;

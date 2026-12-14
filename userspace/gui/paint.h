@@ -67,6 +67,27 @@
 #define PA_SW_DX 22u              /* 20px swatch + 2px gap */
 #define PA_SW_Y (PA_PAL_Y + 3u)
 
+/* ---- dynamic geometry -------------------------------------------------- *
+ * The window opens at 400x300, but a resize gives the sheet whatever the
+ * frame does not use: the tool column stays 32 px wide and the palette band
+ * 28 px tall on the bottom edge, so the canvas is the rest. A client smaller
+ * than the fixed chrome clips it at the top-left; every helper is bounded by
+ * the cw x ch client it is given, never by the default size. */
+static inline uint32_t pa_pal_y(uint32_t ch)
+{
+    return ch > PA_PAL_H ? ch - PA_PAL_H : 0u;
+}
+
+static inline uint32_t pa_canvas_w(uint32_t cw)
+{
+    return cw > PA_CANVAS_X ? cw - PA_CANVAS_X : 0u;
+}
+
+static inline uint32_t pa_canvas_h(uint32_t ch)
+{
+    return pa_pal_y(ch);
+}
+
 /* ---- tools ------------------------------------------------------------ */
 #define PA_TOOL_PENCIL 0
 #define PA_TOOL_BRUSH 1
@@ -114,9 +135,9 @@ static inline void pa_init(pa_t *p)
     p->ax = p->ay = p->lx = p->ly = 0;
 }
 
-static inline int pa_canvas_ok(uint32_t x, uint32_t y)
+static inline int pa_canvas_ok(uint32_t x, uint32_t y, uint32_t cw, uint32_t ch)
 {
-    return x >= PA_CANVAS_X && x < PA_CLIENT_W && y < PA_CANVAS_H;
+    return x >= PA_CANVAS_X && x < cw && y < pa_canvas_h(ch);
 }
 
 /* Tool button i's rectangle (client pixels). */
@@ -128,10 +149,14 @@ static inline void pa_tool_rect(int i, uint32_t *x, uint32_t *y, uint32_t *w, ui
     *h = PA_TOOL_BTN;
 }
 
-/* Which tool button is under (x,y), or -1. */
-static inline int pa_tool_at(uint32_t x, uint32_t y)
+/* Which tool button is under (x,y), or -1. The palette band is painted over
+ * the bottom of the column in a very short client, so a point below it is
+ * the band's. */
+static inline int pa_tool_at(uint32_t x, uint32_t y, uint32_t ch)
 {
     int i;
+    if (y >= pa_pal_y(ch))
+        return -1;
     for (i = 0; i < PA_TOOL_N; i++) /* bound: PA_TOOL_N */
     {
         uint32_t bx, by, bw, bh;
@@ -142,29 +167,31 @@ static inline int pa_tool_at(uint32_t x, uint32_t y)
     return -1;
 }
 
-static inline int pa_clear_at(uint32_t x, uint32_t y)
+static inline int pa_clear_at(uint32_t x, uint32_t y, uint32_t ch)
 {
-    return x >= PA_CLEAR_X && x < PA_CLEAR_X + PA_CLEAR_W &&
+    return y < pa_pal_y(ch) &&
+           x >= PA_CLEAR_X && x < PA_CLEAR_X + PA_CLEAR_W &&
            y >= PA_CLEAR_Y && y < PA_CLEAR_Y + PA_CLEAR_H;
 }
 
-static inline void pa_swatch_rect(int i, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h)
+static inline void pa_swatch_rect(int i, uint32_t ch, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h)
 {
     *x = PA_SW_X0 + (uint32_t)i * PA_SW_DX;
-    *y = PA_SW_Y;
+    *y = pa_pal_y(ch) + 3u;
     *w = PA_SW_W;
     *h = PA_SW_H;
 }
 
-/* Palette index under (x,y), or -1. */
-static inline int pa_swatch_at(uint32_t x, uint32_t y)
+/* Palette index under (x,y), or -1. A narrow client simply has no room for
+ * the rightmost swatches: they are clipped by the surface, not hit. */
+static inline int pa_swatch_at(uint32_t x, uint32_t y, uint32_t cw, uint32_t ch)
 {
     int i;
     for (i = 0; i < PA_SW_N; i++) /* bound: PA_SW_N */
     {
         uint32_t bx, by, bw, bh;
-        pa_swatch_rect(i, &bx, &by, &bw, &bh);
-        if (x >= bx && x < bx + bw && y >= by && y < by + bh)
+        pa_swatch_rect(i, ch, &bx, &by, &bw, &bh);
+        if (x >= bx && x < bx + bw && y >= by && y < by + bh && x < cw)
             return i;
     }
     return -1;
@@ -196,12 +223,13 @@ static inline int pa_is_shape(uint8_t tool)
            tool == (uint8_t)PA_TOOL_ELLIPSE;
 }
 
-/* Resolve one press. Tool/colour/Clear act immediately; a press on the
- * canvas begins a stroke (anchor = last = the press point) and is reported
- * as PA_ACT_DOWN so the caller can plot the first dot. */
-static inline int pa_press(pa_t *p, uint32_t x, uint32_t y)
+/* Resolve one press against a cw x ch client. Tool/colour/Clear act
+ * immediately; a press on the canvas begins a stroke (anchor = last = the
+ * press point) and is reported as PA_ACT_DOWN so the caller can plot the
+ * first dot. */
+static inline int pa_press(pa_t *p, uint32_t x, uint32_t y, uint32_t cw, uint32_t ch)
 {
-    int t = pa_tool_at(x, y);
+    int t = pa_tool_at(x, y, ch);
     int c;
     if (t >= 0)
     {
@@ -209,18 +237,18 @@ static inline int pa_press(pa_t *p, uint32_t x, uint32_t y)
         p->drawing = 0u;
         return PA_ACT_TOOL;
     }
-    if (pa_clear_at(x, y))
+    if (pa_clear_at(x, y, ch))
     {
         p->drawing = 0u;
         return PA_ACT_CLEAR;
     }
-    c = pa_swatch_at(x, y);
+    c = pa_swatch_at(x, y, cw, ch);
     if (c >= 0)
     {
         p->fg = (uint8_t)c;
         return PA_ACT_COLOR;
     }
-    if (pa_canvas_ok(x, y))
+    if (pa_canvas_ok(x, y, cw, ch))
     {
         p->drawing = 1u;
         p->ax = (int16_t)x;
@@ -235,9 +263,9 @@ static inline int pa_press(pa_t *p, uint32_t x, uint32_t y)
 /* Motion with the button held. Freehand tools return 1 and advance the last
  * point (the caller strokes a segment from the previous point); a shape
  * tool returns 0, because its outline is committed on release. */
-static inline int pa_move(pa_t *p, uint32_t x, uint32_t y)
+static inline int pa_move(pa_t *p, uint32_t x, uint32_t y, uint32_t cw, uint32_t ch)
 {
-    if (!p->drawing || !pa_canvas_ok(x, y))
+    if (!p->drawing || !pa_canvas_ok(x, y, cw, ch))
         return 0;
     if (pa_is_shape(p->tool))
         return 0;
@@ -250,13 +278,13 @@ static inline int pa_move(pa_t *p, uint32_t x, uint32_t y)
 
 /* Release: 1 when the release completed a shape (the caller draws it from
  * the anchor to (x,y)), 0 for a freehand stroke, which already painted. */
-static inline int pa_release(pa_t *p, uint32_t x, uint32_t y)
+static inline int pa_release(pa_t *p, uint32_t x, uint32_t y, uint32_t cw, uint32_t ch)
 {
     int shape;
     if (!p->drawing)
         return 0;
     p->drawing = 0u;
-    if (!pa_canvas_ok(x, y))
+    if (!pa_canvas_ok(x, y, cw, ch))
         return 0;
     shape = pa_is_shape(p->tool);
     p->lx = (int16_t)x;

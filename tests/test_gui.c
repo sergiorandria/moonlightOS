@@ -403,6 +403,72 @@ int main(void) {
     CHECK(wm_drag_y(200, 10, 100) == 190);
     CHECK(wm_drag_y(5, 10, 100) == 0);
     CHECK(wm_drag_y(590, 10, 100) == 470); /* taskbar edge: 570 - h */
+    /* Resize borders: 3px side/bottom bands, corners combine, the caption
+     * band is not a top edge (a caption press must keep dragging). */
+    CHECK(wm_resize_edge(100, 50, 300, 200, 100, 51) == WM_EDGE_LEFT);
+    CHECK(wm_resize_edge(100, 50, 300, 200, 102, 200) == WM_EDGE_LEFT);
+    CHECK(wm_resize_edge(100, 50, 300, 200, 103, 200) == 0);
+    CHECK(wm_resize_edge(100, 50, 300, 200, 399, 100) == WM_EDGE_RIGHT);
+    CHECK(wm_resize_edge(100, 50, 300, 200, 397, 100) == WM_EDGE_RIGHT);
+    CHECK(wm_resize_edge(100, 50, 300, 200, 396, 100) == 0);
+    CHECK(wm_resize_edge(100, 50, 300, 200, 200, 249) == WM_EDGE_BOTTOM);
+    CHECK(wm_resize_edge(100, 50, 300, 200, 200, 247) == WM_EDGE_BOTTOM);
+    CHECK(wm_resize_edge(100, 50, 300, 200, 200, 246) == 0);
+    CHECK(wm_resize_edge(100, 50, 300, 200, 399, 249) == (WM_EDGE_RIGHT | WM_EDGE_BOTTOM));
+    CHECK(wm_resize_edge(100, 50, 300, 200, 101, 249) == (WM_EDGE_LEFT | WM_EDGE_BOTTOM));
+    CHECK(wm_resize_edge(100, 50, 300, 200, 99, 100) == 0);
+    CHECK(wm_resize_edge(100, 50, 300, 200, 400, 100) == 0);
+    CHECK(wm_resize_edge(100, 50, 300, 200, 200, 250) == 0);
+    /* Border drag: the opposite edge stays put, the dragged edge follows
+     * the pointer, and the frame/work-area caps win at the extremes. */
+    {
+        uint32_t x = 100, y = 50, w = 300, h = 200;
+        wm_resize_drag(WM_EDGE_RIGHT, 499, 100, &x, &y, &w, &h);
+        CHECK(x == 100 && y == 50 && w == 400 && h == 200);
+        x = 100; y = 50; w = 300; h = 200;
+        wm_resize_drag(WM_EDGE_RIGHT, 50, 100, &x, &y, &w, &h);
+        CHECK(x == 100 && w == WM_MIN_W); /* never crosses the left edge */
+        x = 100; y = 50; w = 300; h = 200;
+        wm_resize_drag(WM_EDGE_RIGHT, 790, 100, &x, &y, &w, &h);
+        CHECK(x == 100 && w == 691); /* right edge is px + 1 */
+        x = 100; y = 50; w = 300; h = 200;
+        wm_resize_drag(WM_EDGE_RIGHT, 900, 100, &x, &y, &w, &h);
+        CHECK(x == 100 && w == 700); /* frame edge: 800 - x */
+        x = 100; y = 50; w = 300; h = 200;
+        wm_resize_drag(WM_EDGE_LEFT, 150, 100, &x, &y, &w, &h);
+        CHECK(x == 150 && w == 250);
+        x = 100; y = 50; w = 300; h = 200;
+        wm_resize_drag(WM_EDGE_LEFT, 399, 100, &x, &y, &w, &h);
+        CHECK(x == 400 - WM_MIN_W && w == WM_MIN_W);
+        x = 100; y = 50; w = 300; h = 200;
+        wm_resize_drag(WM_EDGE_LEFT, -20, 100, &x, &y, &w, &h);
+        CHECK(x == 0 && w == 400); /* frame edge: right stays at 400 */
+        x = 100; y = 50; w = 300; h = 200;
+        wm_resize_drag(WM_EDGE_BOTTOM, 100, 349, &x, &y, &w, &h);
+        CHECK(y == 50 && h == 300);
+        x = 100; y = 50; w = 300; h = 200;
+        wm_resize_drag(WM_EDGE_BOTTOM, 100, 10, &x, &y, &w, &h);
+        CHECK(y == 50 && h == WM_MIN_H);
+        x = 100; y = 50; w = 300; h = 200;
+        wm_resize_drag(WM_EDGE_BOTTOM, 100, 590, &x, &y, &w, &h);
+        CHECK(y == 50 && h == 520); /* taskbar edge: 570 - y */
+        x = 100; y = 50; w = 300; h = 200;
+        wm_resize_drag(WM_EDGE_LEFT | WM_EDGE_BOTTOM, 150, 349, &x, &y, &w, &h);
+        CHECK(x == 150 && y == 50 && w == 250 && h == 300);
+    }
+    /* wm_fit_rect moves a rect back inside the frame without resizing it. */
+    {
+        uint32_t x = 700, y = 500;
+        CHECK(wm_fit_rect(&x, &y, 300, 200));
+        CHECK(x == 500 && y == 370);
+        x = 0; y = 0;
+        CHECK(!wm_fit_rect(&x, &y, 801, 200));
+        CHECK(!wm_fit_rect(&x, &y, 300, 571));
+        CHECK(!wm_fit_rect(&x, &y, 0, 100));
+        x = 0; y = 50;
+        CHECK(wm_fit_rect(&x, &y, 800, 570));
+        CHECK(x == 0 && y == 0);
+    }
     /* A menu band is extra NON-CLIENT height: the outer rect grows by
      * CHROME_MENUBAR_H and the client keeps its size and position relative
      * to the caption. The surface cap still applies to the client. */
@@ -636,6 +702,25 @@ int main(void) {
         CHECK(!ed_page_hit(ED_PAD_X, (uint32_t)ED_TOOLBAR_H, NULL, NULL)); /* toolbar band */
         CHECK(!ed_page_hit(0, (uint32_t)ED_TOOLBAR_H + ED_PAD_Y, NULL, NULL));
         CHECK(!ed_save_hit(ED_PAD_X, (uint32_t)ED_TOOLBAR_H + ED_PAD_Y));
+
+        /* Resized client: the page is the whole white area between the
+         * toolbar and the status strip, so a press below or right of the
+         * default document grid still hits its (clamped-by-ed_place) cell,
+         * and the default-size hit test is unchanged. */
+        {
+            uint32_t cw2 = (uint32_t)ED_CLIENT_W + 100u, ch2 = (uint32_t)ED_CLIENT_H + 60u;
+            uint32_t y1 = ch2 - (uint32_t)ED_STATUS_H;
+            CHECK(ed_page_hit_client(ED_PAD_X, (uint32_t)ED_TOOLBAR_H + ED_PAD_Y, cw2, ch2, &i, &pos));
+            CHECK(i == 0 && pos == 0);
+            CHECK(ed_page_hit_client(cw2 - 1u, y1 - 1u, cw2, ch2, &i, &pos));
+            CHECK(i > (uint32_t)ED_ROWS && pos > (uint32_t)ED_COLS); /* clamped by ed_place */
+            CHECK(!ed_page_hit_client(cw2 - 1u, y1, cw2, ch2, NULL, NULL)); /* status strip */
+            CHECK(!ed_page_hit_client(ED_PAD_X, (uint32_t)ED_TOOLBAR_H, cw2, ch2, NULL, NULL));
+            CHECK(!ed_page_hit_client(cw2, y1 - 1u, cw2, ch2, NULL, NULL)); /* outside */
+            CHECK(ed_page_hit(ED_PAD_X + 5u * ED_CELL_W + 7u,
+                              (uint32_t)ED_TOOLBAR_H + ED_PAD_Y + 3u * ED_CELL_H + 15u, &i, &pos));
+            CHECK(i == 3 && pos == 5);
+        }
     }
     printf("PASS: test_gui\n");
     return 0;

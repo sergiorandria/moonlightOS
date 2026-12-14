@@ -28,9 +28,22 @@ static uint32_t seed = 0x51ED5EEDu;
 #define SOL_NEW_W 64u
 #define SOL_NEW_H 20u
 
+/* Letterbox offset: the layout is a fixed 400x300, so a resized (or
+ * maximized) window centres the felt table on the surround. Zero whenever
+ * the client is no larger than the natural one, so a shrink clips the
+ * top-left exactly as it always did. Every fill goes through fill(), so
+ * the offset lives in one place. */
+static uint32_t sol_ox, sol_oy;
+
+static void sol_recenter(void)
+{
+    sol_ox = app.cw > SOL_CLIENT_W ? (app.cw - SOL_CLIENT_W) / 2u : 0u;
+    sol_oy = app.ch > SOL_CLIENT_H ? (app.ch - SOL_CLIENT_H) / 2u : 0u;
+}
+
 static void fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgb)
 {
-    app_fill(&app, x, y, w, h, rgb);
+    app_fill(&app, x + sol_ox, y + sol_oy, w, h, rgb);
 }
 
 /* A 1 px outline: four fills, which is the cheapest frame the ABI offers. */
@@ -95,7 +108,7 @@ static void card_paint(uint32_t x, uint32_t y, const sol_card_t *c, int up, int 
     frame(x, y, SOL_CARD_W, SOL_CARD_H, sel ? WIN98_TITLE : SOL_CARD_EDGE);
     if (sel)
         frame(x + 1u, y + 1u, SOL_CARD_W - 2u, SOL_CARD_H - 2u, WIN98_TITLE);
-    app_text(&app, x + 2u, y + 3u, sol_rank_label(c->rank), SOL_CARD_W - 2u, sol_suit_color(c->suit));
+    app_text(&app, x + 2u + sol_ox, y + 3u + sol_oy, sol_rank_label(c->rank), SOL_CARD_W - 2u, sol_suit_color(c->suit));
     suit_glyph(x + 2u, y + 19u, c->suit);
 }
 
@@ -110,13 +123,13 @@ static void paint_moves(void)
     while (noun[i] != '\0' && n + 1u < (uint32_t)sizeof(buf)) /* bound: 6 */
         buf[n++] = noun[i++];
     buf[n] = '\0';
-    app_text(&app, SOL_NEW_X + SOL_NEW_W + 8u, SOL_NEW_Y + 2u, buf, 64u, WIN98_CLIENT_BG);
+    app_text(&app, SOL_NEW_X + SOL_NEW_W + 8u + sol_ox, SOL_NEW_Y + 2u + sol_oy, buf, 64u, WIN98_CLIENT_BG);
 }
 
 static void paint_board(void)
 {
     int i, j;
-    fill(0, 0, SOL_CLIENT_W, SOL_CLIENT_H, SOL_FELT);
+    app_fill(&app, 0, 0, app.cw, app.ch, SOL_FELT);
 
     if (sol.stock.n > 0u)
         card_paint(SOL_STOCK_X, SOL_TOP_Y, &sol.stock.c[sol.stock.n - 1u], 0, 0);
@@ -176,13 +189,14 @@ static void paint_board(void)
         }
     }
 
-    app_button(&app, SOL_NEW_X, SOL_NEW_Y, SOL_NEW_W, SOL_NEW_H, "New Deal", 1);
+    app_button(&app, SOL_NEW_X + sol_ox, SOL_NEW_Y + sol_oy, SOL_NEW_W, SOL_NEW_H, "New Deal", 1);
     paint_moves();
 
     /* The 98 win: every foundation complete. */
     if (sol.won)
     {
-        uint32_t bx = SOL_CLIENT_W / 2u - 60u, by = SOL_CLIENT_H / 2u - 14u;
+        uint32_t bx = app.cw >= 120u ? app.cw / 2u - 60u : 0u;
+        uint32_t by = app.ch >= 28u ? app.ch / 2u - 14u : 0u;
         fill(bx, by, 120u, 28u, WIN98_FACE);
         app_bevel(&app, bx, by, 120u, 28u, 1);
         app_text(&app, bx + (120u - app_text_w("YOU WIN!")) / 2u, by + 6u, "YOU WIN!", 120u, WIN98_TEXT);
@@ -199,6 +213,10 @@ static void new_deal(void)
 
 static void board_click(uint32_t x, uint32_t y)
 {
+    if (x < sol_ox || y < sol_oy)
+        return;
+    x -= sol_ox;
+    y -= sol_oy;
     if (x >= SOL_NEW_X && x < SOL_NEW_X + SOL_NEW_W && y >= SOL_NEW_Y && y < SOL_NEW_Y + SOL_NEW_H)
     {
         new_deal();
@@ -226,6 +244,12 @@ int app_main(void)
             break;
         switch ((uint32_t)ev.w[0])
         {
+        case GUI_EV_SIZE:
+            /* New client: recentre the fixed table on the felt surround
+             * and repaint the board whole. */
+            sol_recenter();
+            paint_board();
+            break;
         case GUI_EV_MOUSE_DOWN:
             if (app_ev_button(&ev) == 1u)
                 board_click(app_ev_x(&ev), app_ev_y(&ev));

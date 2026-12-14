@@ -308,19 +308,31 @@ static inline int ed_save_hit(uint32_t lx, uint32_t ly)
     return lx >= ED_SAVE_X && lx < ED_SAVE_X + ED_SAVE_W && ly >= ED_SAVE_Y && ly < ED_SAVE_Y + ED_SAVE_H;
 }
 
-/* 1 when the pointer is on the text page; row/col are the cell under it. */
-static inline int ed_page_hit(uint32_t lx, uint32_t ly, uint32_t *row, uint32_t *col)
+/* 1 when the pointer is on the text page of a cw x ch client; row/col are
+ * the cell under it. The document is still ED_COLS x ED_ROWS cells, but a
+ * resized window has more white page around it: a press anywhere on the page
+ * reports its cell and ed_place() clamps it onto the document. */
+static inline int ed_page_hit_client(uint32_t lx, uint32_t ly, uint32_t cw, uint32_t ch,
+                                     uint32_t *row, uint32_t *col)
 {
     uint32_t x0 = ED_PAD_X, y0 = (uint32_t)ED_TOOLBAR_H + ED_PAD_Y;
-    if (lx < x0 || ly < y0)
+    uint32_t y1 = ch > (uint32_t)ED_STATUS_H ? ch - (uint32_t)ED_STATUS_H : 0u;
+    if (cw <= x0 || y1 <= y0)
         return 0;
-    if (lx >= x0 + (uint32_t)ED_COLS * ED_CELL_W || ly >= y0 + (uint32_t)ED_ROWS * ED_CELL_H)
+    if (lx < x0 || ly < y0 || lx >= cw || ly >= y1)
         return 0;
     if (row)
         *row = (ly - y0) / ED_CELL_H;
     if (col)
         *col = (lx - x0) / ED_CELL_W;
     return 1;
+}
+
+/* The same test at the app's default client size. */
+static inline int ed_page_hit(uint32_t lx, uint32_t ly, uint32_t *row, uint32_t *col)
+{
+    return ed_page_hit_client(lx, ly, (uint32_t)ED_CLIENT_W, (uint32_t)ED_CLIENT_H,
+                              row, col);
 }
 
 /* Text byte at document offset `off` counting newlines between lines, or -1

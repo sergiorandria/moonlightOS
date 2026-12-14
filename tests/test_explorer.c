@@ -129,6 +129,21 @@ int main(void) {
     CHECK(ex_row_at(EX_ROWS_Y - 1u) == -1);          /* address strip */
     CHECK(ex_row_at(EX_ROWS_Y + EX_ROWS_H) == -1);   /* status bar */
 
+    /* Dynamic rows: at the default client the count is EX_ROWS; a taller
+     * client fits whole rows by the same arithmetic, and a hit below the
+     * last whole row (the slack above the status bar) selects nothing. */
+    CHECK(ex_status_y(EX_CLIENT_H) == EX_STATUS_Y);
+    CHECK(ex_rows(EX_CLIENT_H) == EX_ROWS);
+    CHECK(ex_rows(EX_CLIENT_H + EX_ROW_H) == EX_ROWS + 1u);
+    CHECK(ex_rows(EX_CLIENT_H + 1u) == EX_ROWS + 1u); /* the default slack is 19px */
+    CHECK(ex_row_at_client(EX_ROWS_Y, EX_CLIENT_H) == 0);
+    CHECK(ex_row_at_client(EX_ROWS_Y + EX_ROWS_H - 1u, EX_CLIENT_H) == (int)EX_ROWS - 1);
+    CHECK(ex_row_at_client(EX_STATUS_Y - 1u, EX_CLIENT_H + 40u) >= 0);
+    CHECK(ex_row_at_client(EX_ROWS_Y + ex_rows(EX_CLIENT_H + 40u) * EX_ROW_H,
+                           EX_CLIENT_H + 40u) == -1); /* slack band */
+    CHECK(ex_row_at_client(EX_ROWS_Y - 1u, EX_CLIENT_H) == -1);
+    CHECK(ex_rows(EX_STATUS_H) == 0u); /* degenerate client: no rows */
+
     /* Toolbar buttons: three cells, flush at x=4, gaps are dead. */
     CHECK(EX_BTN_N == 3 && ex_btn_x(0) == 4u && ex_btn_x(1) == 64u && ex_btn_x(2) == 124u);
     CHECK(ex_btn_at(4u, EX_BTN_Y) == 0);
@@ -149,6 +164,13 @@ int main(void) {
     CHECK(tr_row_at(TR_ROWS_Y) == 0);
     CHECK(tr_row_at(TR_ROWS_Y - 1u) == -1);
     CHECK(tr_row_at(TR_ROWS_Y + TR_ROWS_H) == -1);
+    /* Dynamic Trash rows, same rule as File System. */
+    CHECK(tr_status_y(TR_CLIENT_H) == TR_STATUS_Y);
+    CHECK(tr_rows(TR_CLIENT_H) == TR_ROWS);
+    CHECK(tr_rows(TR_CLIENT_H + 2u * EX_ROW_H) == TR_ROWS + 2u);
+    CHECK(tr_row_at_client(TR_ROWS_Y, TR_CLIENT_H) == 0);
+    CHECK(tr_row_at_client(TR_ROWS_Y + tr_rows(TR_CLIENT_H) * EX_ROW_H, TR_CLIENT_H) == -1);
+    CHECK(tr_row_at_client(TR_ROWS_Y - 1u, TR_CLIENT_H) == -1);
     CHECK(tr_btn_at(4u, EX_BTN_Y) == TR_BTN_RESTORE);
     CHECK(tr_btn_at(tr_btn_x(TR_BTN_EMPTY), EX_BTN_Y) == TR_BTN_EMPTY);
     CHECK(tr_btn_x(TR_BTN_EMPTY) + TR_BTN_W <= TR_CLIENT_W);

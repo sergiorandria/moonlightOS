@@ -339,50 +339,68 @@ static int test_paint(void)
     {
         uint32_t x, y, w, h;
         pa_tool_rect(i, &x, &y, &w, &h);
-        CHECK(pa_tool_at(x + w / 2u, y + h / 2u) == i);
-        CHECK(pa_tool_at(x + w + 1u, y) == -1);
+        CHECK(pa_tool_at(x + w / 2u, y + h / 2u, PA_CLIENT_H) == i);
+        CHECK(pa_tool_at(x + w + 1u, y, PA_CLIENT_H) == -1);
         CHECK(y + h <= PA_CANVAS_H);
     }
     /* palette: each swatch maps back to its index, the band edges do not */
     for (int i = 0; i < PA_SW_N; i++)
     {
         uint32_t x, y, w, h;
-        pa_swatch_rect(i, &x, &y, &w, &h);
-        CHECK(pa_swatch_at(x + 1u, y + 1u) == i);
+        pa_swatch_rect(i, PA_CLIENT_H, &x, &y, &w, &h);
+        CHECK(pa_swatch_at(x + 1u, y + 1u, PA_CLIENT_W, PA_CLIENT_H) == i);
     }
-    CHECK(pa_swatch_at(PA_SW_X0 + 1u + PA_SW_DX, PA_SW_Y) == 1);
-    CHECK(pa_swatch_at(0, 0) == -1);
-    CHECK(pa_clear_at(PA_CLEAR_X + 1u, PA_CLEAR_Y + 1u));
-    CHECK(!pa_clear_at(PA_CLEAR_X + PA_CLEAR_W, PA_CLEAR_Y));
+    CHECK(pa_swatch_at(PA_SW_X0 + 1u + PA_SW_DX, PA_SW_Y, PA_CLIENT_W, PA_CLIENT_H) == 1);
+    CHECK(pa_swatch_at(0, 0, PA_CLIENT_W, PA_CLIENT_H) == -1);
+    CHECK(pa_clear_at(PA_CLEAR_X + 1u, PA_CLEAR_Y + 1u, PA_CLIENT_H));
+    CHECK(!pa_clear_at(PA_CLEAR_X + PA_CLEAR_W, PA_CLEAR_Y, PA_CLIENT_H));
 
     /* a press resolves to the control it landed on */
-    CHECK(pa_press(&p, PA_CLEAR_X + 2u, PA_CLEAR_Y + 2u) == PA_ACT_CLEAR);
-    CHECK(pa_press(&p, PA_TOOL_X + 2u, PA_TOOL_Y(PA_TOOL_RECT) + 2u) == PA_ACT_TOOL);
+    CHECK(pa_press(&p, PA_CLEAR_X + 2u, PA_CLEAR_Y + 2u, PA_CLIENT_W, PA_CLIENT_H) == PA_ACT_CLEAR);
+    CHECK(pa_press(&p, PA_TOOL_X + 2u, PA_TOOL_Y(PA_TOOL_RECT) + 2u, PA_CLIENT_W, PA_CLIENT_H) == PA_ACT_TOOL);
     CHECK(p.tool == PA_TOOL_RECT && !p.drawing);
     {
         uint32_t x, y, w, h;
-        pa_swatch_rect(9, &x, &y, &w, &h);
-        CHECK(pa_press(&p, x + 1u, y + 1u) == PA_ACT_COLOR);
+        pa_swatch_rect(9, PA_CLIENT_H, &x, &y, &w, &h);
+        CHECK(pa_press(&p, x + 1u, y + 1u, PA_CLIENT_W, PA_CLIENT_H) == PA_ACT_COLOR);
         CHECK(p.fg == 9 && pa_pen_rgb(&p) == pa_color(9));
     }
     /* canvas: a press anchors, a move advances only for freehand tools */
-    CHECK(pa_press(&p, PA_CANVAS_X + 10u, 20u) == PA_ACT_DOWN);
+    CHECK(pa_press(&p, PA_CANVAS_X + 10u, 20u, PA_CLIENT_W, PA_CLIENT_H) == PA_ACT_DOWN);
     CHECK(p.drawing && p.ax == (int16_t)(PA_CANVAS_X + 10u) && p.ay == 20);
-    CHECK(pa_move(&p, PA_CANVAS_X + 20u, 30u) == 0); /* rectangle: no preview */
-    CHECK(pa_release(&p, PA_CANVAS_X + 40u, 50u) == 1); /* commits a shape */
+    CHECK(pa_move(&p, PA_CANVAS_X + 20u, 30u, PA_CLIENT_W, PA_CLIENT_H) == 0); /* rectangle: no preview */
+    CHECK(pa_release(&p, PA_CANVAS_X + 40u, 50u, PA_CLIENT_W, PA_CLIENT_H) == 1); /* commits a shape */
     CHECK(!p.drawing);
     /* a freehand tool strokes as it moves and commits nothing on release */
     p.tool = PA_TOOL_PENCIL;
-    CHECK(pa_press(&p, PA_CANVAS_X + 5u, 5u) == PA_ACT_DOWN);
-    CHECK(pa_move(&p, PA_CANVAS_X + 6u, 6u) == 1);
+    CHECK(pa_press(&p, PA_CANVAS_X + 5u, 5u, PA_CLIENT_W, PA_CLIENT_H) == PA_ACT_DOWN);
+    CHECK(pa_move(&p, PA_CANVAS_X + 6u, 6u, PA_CLIENT_W, PA_CLIENT_H) == 1);
     CHECK(p.lx == (int16_t)(PA_CANVAS_X + 6u) && p.ly == 6);
-    CHECK(pa_move(&p, PA_CANVAS_X + 6u, 6u) == 0); /* same point: no segment */
-    CHECK(pa_release(&p, PA_CANVAS_X + 6u, 6u) == 0);
+    CHECK(pa_move(&p, PA_CANVAS_X + 6u, 6u, PA_CLIENT_W, PA_CLIENT_H) == 0); /* same point: no segment */
+    CHECK(pa_release(&p, PA_CANVAS_X + 6u, 6u, PA_CLIENT_W, PA_CLIENT_H) == 0);
     /* a release without a press is a no-op */
-    CHECK(pa_release(&p, PA_CANVAS_X + 1u, 1u) == 0);
+    CHECK(pa_release(&p, PA_CANVAS_X + 1u, 1u, PA_CLIENT_W, PA_CLIENT_H) == 0);
     /* presses outside every control do nothing */
-    CHECK(pa_press(&p, 0, PA_CANVAS_H) == PA_ACT_NONE);
-    CHECK(pa_press(&p, PA_CLIENT_W - 1u, PA_CANVAS_H) == PA_ACT_NONE);
+    CHECK(pa_press(&p, 0, PA_CANVAS_H, PA_CLIENT_W, PA_CLIENT_H) == PA_ACT_NONE);
+    CHECK(pa_press(&p, PA_CLIENT_W - 1u, PA_CANVAS_H, PA_CLIENT_W, PA_CLIENT_H) == PA_ACT_NONE);
+
+    /* dynamic geometry: a taller/wider client moves the palette band and
+     * grows the canvas; a shorter one clips the column and swatches */
+    CHECK(pa_pal_y(PA_CLIENT_H) == PA_PAL_Y && pa_canvas_h(PA_CLIENT_H) == PA_CANVAS_H);
+    CHECK(pa_pal_y(400u) == 400u - PA_PAL_H && pa_canvas_h(400u) == 400u - PA_PAL_H);
+    CHECK(pa_canvas_w(500u) == 500u - PA_CANVAS_X);
+    CHECK(pa_canvas_w(PA_CANVAS_X) == 0u && pa_pal_y(PA_PAL_H) == 0u);
+    CHECK(pa_canvas_ok(PA_CLIENT_W - 1u, pa_canvas_h(400u) - 1u, PA_CLIENT_W, 400u));
+    CHECK(!pa_canvas_ok(PA_CANVAS_X - 1u, 0u, PA_CLIENT_W, 400u));
+    CHECK(pa_tool_at(6u, 3u, 400u) == 0);
+    CHECK(pa_tool_at(6u, pa_pal_y(400u), 400u) == -1); /* on the band: not a tool */
+    {
+        uint32_t x, y, w, h;
+        pa_swatch_rect(0, 400u, &x, &y, &w, &h);
+        CHECK(y == 400u - PA_PAL_H + 3u);
+        CHECK(pa_press(&p, x + 1u, y + 1u, PA_CLIENT_W, 400u) == PA_ACT_COLOR);
+        CHECK(pa_swatch_at(PA_CLIENT_W - 1u, y + 1u, 100u, 400u) == -1); /* clipped */
+    }
     /* radii: pencil 1, brush 2, eraser 5, shapes thin */
     CHECK(pa_radius(PA_TOOL_PENCIL) == 1 && pa_radius(PA_TOOL_BRUSH) == 2);
     CHECK(pa_radius(PA_TOOL_ERASER) == 5 && pa_radius(PA_TOOL_LINE) == 1);
