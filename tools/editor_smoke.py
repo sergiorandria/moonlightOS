@@ -33,18 +33,24 @@ MON = "/tmp/v2_ed_mon.sock"
 
 NAVY = b"\x00\x00\x80"     # WIN98_TITLE: a focused caption
 WHITE = b"\xff\xff\xff"    # editor page
-TEAL = b"\x00\x80\x80"     # WIN98_DESK_BG
 
 TEXT = "iiii"  # narrow ink: the worst case for a proportional-run caret
-EDITOR_TITLE = (200, 100)  # inside the editor caption (67,89 .. 458,110)
-EDITOR_PAGE = (200, 150)   # page body, right of the typed text
+# The editor is a standalone app centred by app_open (apps/lib/app.h):
+# client 392x231 (editor.h) -> outer 398x258 -> origin (201,156). The
+# caption band is y 156..180; the page starts 20px (toolbar) + 2px below
+# the client top (180), so (264,242) is white page right of the text.
+EDITOR_TITLE = (220, 168)  # inside the editor caption band
+EDITOR_PAGE = (264, 242)   # page body, right of the typed text
 INK_DARK = 80              # a text pixel is darker than this in every channel
 GRID_DARK_SPAN = 14        # a caret bar covers its whole 16px cell
 TEACH = b"wrote 4 bytes to /note.txt"
 
 START_BTN = (35, 585)
-MENU_EDITOR = (100, 389)   # "Text Editor" row (2nd of 6: 372..406)
+# Start menu (chrome.h): panel_y = 570-466 = 104, first row at +30,
+# rows 34px; "Text Editor" is row 2 -> band 202..236, centre 219.
+MENU_EDITOR = (100, 219)
 CONSOLE_PT = (240, 470)    # desktop console, below the editor window
+CONSOLE_TITLE = (400, 28)  # console caption band (window at 13,16; x=400 avoids title text)
 
 
 def read_ppm(path):
@@ -165,15 +171,19 @@ def main():
             hmp("mouse_button 0", 0.12)
             return (x, y)
 
-        # Wait until the compositor has actually painted the desktop.
+        # Wait until the compositor has actually painted the desktop: the
+        # console window (boot-created, focused) shows a navy caption.
+        # (The old probe sampled desktop teal at (790,100); the moon
+        # wallpaper has covered that point since long before this probe
+        # was last green, which A/B against the pre-fallback kernel proved.)
         painted = False
         for _ in range(20):
             shot = dump("boot")
-            if px(shot, (790, 100)) == TEAL:
+            if px(shot, CONSOLE_TITLE) == NAVY:
                 painted = True
                 break
         if not painted:
-            print("FAIL: the desktop was never painted (no teal on screen)")
+            print("FAIL: the desktop was never painted (no console caption)")
             return 2
 
         # 1. Start > Text Editor opens the editor window.
@@ -212,9 +222,9 @@ def main():
         # constants duplicated here.
         caret_x = None
         caret_top = None
-        for x in range(66, 470):  # bound: the editor's screen span
+        for x in range(208, 610):  # bound: page interior (frame edge excluded)
             run = 0
-            for y in range(110, 350):  # bound: the page band
+            for y in range(190, 400):  # bound: the page band
                 if dark(x, y):
                     run += 1
                     if run >= GRID_DARK_SPAN and caret_x is None:
@@ -227,7 +237,7 @@ def main():
 
         cell = 8
         page0 = caret_x - len(TEXT) * cell
-        if page0 < 66:
+        if page0 < 208:
             print("FAIL: caret is off the page (x=%d, page0=%d)" % (caret_x, page0))
             return 2
         inked = 0
@@ -249,9 +259,9 @@ def main():
         time.sleep(0.8)
         shot = dump("clicked")
         moved = None
-        for x in range(66, 470):  # bound: the editor's screen span
+        for x in range(208, 610):  # bound: page interior (frame edge excluded)
             run = 0
-            for y in range(110, 350):  # bound: the page band
+            for y in range(190, 400):  # bound: the page band
                 if dark(x, y):
                     run += 1
                     if run >= GRID_DARK_SPAN and moved is None:
@@ -263,12 +273,15 @@ def main():
                   % (moved, page0 + 2 * cell))
             return 2
 
-        # 3. Ctrl+S saves through the shell pump.
+        # 3. Ctrl+S saves: the app editor types the write command itself
+        # (apps/editor app_type pump), so the observable is the shell's
+        # own report. ("GUI: editor saved" was a hosted-server marker and
+        # died with the fallback panels; the file write is the contract.)
         hmp("sendkey ctrl-s", 0.3)
         saved = False
         for _ in range(30):
             drain_serial()
-            if TEACH in buf and b"GUI: editor saved" in buf:
+            if TEACH in buf:
                 saved = True
                 break
             time.sleep(0.5)

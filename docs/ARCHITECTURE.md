@@ -652,38 +652,35 @@ made the old per-batch `COMPOSE` flicker.
 `app_main` returns. The font and its advance table are the server's own
 (`gui/font_ui.h`, `gui/text.h`), so a client positions a text run exactly
 where the server inks it; `gui/calc.h` keeps the Calculator model and
-geometry (including `calc_key_name`) shared by the app and the server's
-fallback panel.
+geometry (including `calc_key_name`) — a pure header the app includes,
+with no server-side counterpart left.
 
 Adding an app is four edits: a rule in `userspace/Makefile`, an entry in
 `tools/mkinitrd.sh` (which regenerates `kernel/initrd_data.c`), a
 `shell_programs.h` row pinned by `tests/test_shell_programs.c`, and an
 `app_slots[]` row. Calculator (initrd 12), Minesweeper (initrd 13), the Text
 Editor (initrd 14), Character Map (initrd 15), Solitaire (initrd 16), Paint
-(initrd 17), Files (initrd 18) and the Browser (initrd 19) are migrated; a
-build without `build/calc.elf`, `build/mines.elf`, `build/editor.elf`,
-`build/charmap.elf`, `build/solitaire.elf`, `build/paint.elf`,
-`build/files.elf` or `build/browser.elf` still gets the old server-hosted
-panel, so those fallbacks are what remains to remove once every image ships
-the ELFs. The Editor app
+(initrd 17), Files (initrd 18) and the Browser (initrd 19) are migrated;
+every shipped image includes all eight ELFs, and the server‑hosted
+fallback panels were deleted once that held (2026‑12‑14) — a launch that
+fails anyway (custom image, no free compartment) shows a message box
+naming the app instead of opening a hosted window. The Editor app
 keeps the same
-`gui/editor.h` page the hosted window used, and its Save types
+`gui/editor.h` page geometry the desktop has always used, and its Save types
 `write -x /note.txt <hex>` at the shell prompt (the desktop's existing
 paste path), so the app needs no new privilege and the file really lands in
-the vault. The Minesweeper app also does two things the hosted panel did
-not: its smiley reads pressed while held and only restarts on a release
-over it, and a lost board reveals every mine and marks a wrong flag with a
-red cross. Character Map keeps its Copy honest the same way: the app types
+the vault. The Minesweeper app's smiley reads pressed while held and only
+restarts on a release over it, and a lost board reveals every mine and
+marks a wrong flag with a red cross. Character Map keeps its Copy honest the same way: the app types
 the collected string through the console one character per slice.
-Solitaire paints the same pack as the fallback because the card colours and
-the 7x8 suit marks live in `gui/solitaire.h`, and it adds what the hosted
-panel never had: a visible New Deal button (the keyboard's `N` still works)
-and a move counter beside it.
+Solitaire keeps the card colours and the 7x8 suit marks in
+`gui/solitaire.h`, and shows a visible New Deal button (the keyboard's
+`N` still works) and a move counter beside it.
 
 Paint is the first app whose whole surface changes pixel by pixel, and it
 keeps `gui/paint.h` as the shared model: the tool/palette hit tests, the
-colour table and the stroke state machine are the same ones the hosted
-panel used. The app streams its strokes as row runs rather than pixels. A
+colour table and the stroke state machine live there and nowhere else. The
+app streams its strokes as row runs rather than pixels. A
 freehand point inks a square blob of side `2r+1` and consecutive points
 overlap, so the union of a row is one horizontal `WM_PAINT`: a 260-pixel
 eraser stroke costs eleven fills instead of 31,000 one-pixel RPCs, which is
@@ -698,8 +695,8 @@ Files is the only app that owns two windows, because File System and Trash
 are one model: a delete in one window is the row the other lists.
 `gui/explorer.h` stays the shared model (`ex_state_t`, navigation,
 delete/restore, the row and button hit tests) and now also owns the type
-column and the row icon, so the app and the hosted fallback describe an
-entry the same way. One compartment means one copy of the delete bits and no
+column and the row icon, so the app describes an entry one way, in one
+place. One compartment means one copy of the delete bits and no
 files service between two windows. The app keeps one selection per window
 and repaints both only when the shared model changes (a delete, a restore or
 an empty); a selection or a folder change repaints the window it happened
@@ -721,10 +718,10 @@ percent-encoded into a DuckDuckGo Lite URL (`moonlight os` becomes
 `https://lite.duckduckgo.com/lite/?q=moonlight+os`). Turning it into
 `http://moonlightos` instead would only be a DNS failure. There are no
 clickable links: the results page prints each hit's URL as text, and the
-reader types the one they want. `gui/browser_tunnel.h` is the transport, one
-copy shared by the app and the server-hosted fallback (the two differ only
-in what they do with a foreign message while a fetch waits: the app queues
-it as input, the server dispatches it as a client RPC). The app's main is
+reader types the one they want. `gui/browser_tunnel.h` is the transport;
+while a fetch waits, a foreign message (a GUI event for the browser) is
+queued as input by the app's event buffer, never dispatched as an RPC.
+The app's main is
 the window: toolbar (Back, Home, Reload, Go), address bar, text rows and
 the status line (`Tunnel ok: N bytes`, or the stage that failed). A failed
 connect also carries the net service's reason, so the strip reads
@@ -767,9 +764,7 @@ the app: a fetch blocks one compartment, not the display server, so the
 desktop keeps painting and routing input while the host does the fetch.
 `browser_fetch()` paints the `Tunnel: fetching...` status, presents that
 frame, and only then enters the tunnel, so a slow site shows a window that
-says what it is doing rather than a stale page. The server-hosted fallback
-still blocks the desktop for the length of the fetch, which is one more
-reason it is only a fallback. The guest's TCP stack advertises a 536-byte
+says what it is doing rather than a stale page. The guest's TCP stack advertises a 536-byte
 MSS but spools an in-order segment up to the 1460-byte Ethernet maximum
 across consecutive queue slots, because slirp forwards a whole host write as
 one segment regardless of the advertised MSS.
@@ -833,10 +828,11 @@ because this kernel has an initrd and a vault rather than a general VFS.
 The view is honest about that: a drive letter would describe a namespace the
 machine does not have. Deleting marks a node and Trash lists the marked
 nodes; restore clears the mark, so a restored folder brings its children
-back because nothing was ever copied. The server still hosts the windows
-it owns (ids 0..8: Editor 1, Explorer 2, Trash 3, Minesweeper 4, Paint 5,
-Solitaire 6, Character Map 7, Browser 8); ids 1..8 are now only the hosted
-fallbacks for an image without the matching app ELF. Icon cells are redrawn
+back because nothing was ever copied. The app windows (ids 0..8:
+Calculator 0, Editor 1, Explorer 2, Trash 3, Minesweeper 4, Paint 5,
+Solitaire 6, Character Map 7, Browser 8) belong to their compartments —
+the server frames them and routes input, nothing more; there is no
+server‑hosted panel behind any of them. Icon cells are redrawn
 through `desktop_icon_redraw` when a selection changes.
 
 The boot demo (`kernel/user.c`, immediates only, no literals, no globals)

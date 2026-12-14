@@ -10,8 +10,8 @@ checks the framebuffer at each step:
   3. typing "explorer" puts INK in the field and puts nothing on the serial
      console - the dialog is modal, so a keystroke cannot leak into the TTY;
   4. Enter closes the dialog and opens My Computer (its navy caption band is
-     at the explorer's own position), with the desktop teal where the dialog
-     was.
+     at the app's own position), with whatever the dialog covered restored
+     where the dialog was.
 
 Pixel values are the chrome.h palette read through QEMU's 24bpp screendump.
 
@@ -33,13 +33,21 @@ MON = "/tmp/v2_run_mon.sock"
 NAVY = b"\x00\x00\x80"     # WIN98_TITLE
 FACE = b"\xc0\xc0\xc0"     # WIN98_FACE
 WHITE = b"\xff\xff\xff"    # edit field page / client page
-TEAL = b"\x00\x80\x80"     # WIN98_DESK_BG
 
-PANEL_HEAD = (180, 320)    # panel caption band (panel y = work_h - 262 = 308)
-RUN_ROW = (100, 457)       # centre of the "Run..." row (4th of 6, 440..474)
+# Desktop confirm: the boot console's focused caption band. The old probe
+# sampled bare teal at (790,100), but the moon wallpaper has covered that
+# point since long before this probe was last green. x=400 avoids the title
+# text.
+CONSOLE_TITLE = (400, 28)
+
+# Start panel (chrome.h): panel_y = 570-466 = 104, head band 104..128, rows
+# start at +30 and are 34 px; "Run..." is row 9 -> 440..474.
+PANEL_HEAD = (180, 112)    # inside the panel caption band
+PANEL_BODY = (10, 457)     # left margin of the Run row: face grey, no icon
+RUN_ROW = (100, 457)       # centre of the "Run..." row (row 9)
 DIALOG_TITLE = (240, 228)  # inside the dialog caption, left of any window
-DIALOG_FIELD = (300, 285)  # inside the edit field, past the typed text
-EXPLORER_TITLE = (396, 142)  # My Computer's caption band (296,132)+centred
+DIALOG_FIELD = (500, 285)  # empty right side of the edit field (text is left)
+EXPLORER_TITLE = (396, 142)  # File System's caption band (outer 296,132)
 EXPLORER_ROW1 = (302, 248)   # 2nd row band, left of the icon box (rows start at client y 64)
 GREY = b"\x80\x80\x80"       # WIN98_TITLE_IN: an unfocused caption
 
@@ -124,7 +132,7 @@ def main():
         # The socket client attaches a moment after QEMU starts, so early
         # boot lines can be gone. The prompt is the last thing the kernel
         # prints; the desktop is then confirmed from a screendump below
-        # (a marker is not visible to us, a painted teal pixel is).
+        # (a marker is not visible to us, a painted caption is).
         while time.time() < deadline and b"SHELL: moonsh prompt up" not in buf:
             drain_serial()
         if b"SHELL: moonsh prompt up" not in buf:
@@ -168,16 +176,17 @@ def main():
             return (x, y)
 
         cur = (0, 0)
-        # Wait until the compositor has actually painted the desktop: the teal
-        # background has to be in the frame before any click means anything.
+        # Wait until the compositor has actually painted the desktop: the
+        # boot console's caption has to be in the frame before any click
+        # means anything.
         painted = False
         for _ in range(20):
             shot = dump("boot")
-            if px(shot, (790, 100)) == TEAL:
+            if px(shot, CONSOLE_TITLE) == NAVY:
                 painted = True
                 break
         if not painted:
-            print("FAIL: the desktop was never painted (no teal on screen)")
+            print("FAIL: the desktop was never painted (no console caption)")
             return 2
 
         # 1. Start button (x 2..72, taskbar y 570..600) opens the panel.
@@ -186,8 +195,9 @@ def main():
         if px(shot, PANEL_HEAD) != NAVY:
             print("FAIL: Start painted no panel caption (got %r)" % px(shot, PANEL_HEAD))
             return 2
-        if px(shot, (10, 380)) != FACE:
-            print("FAIL: Start menu body is not the 98 face grey")
+        if px(shot, PANEL_BODY) != FACE:
+            print("FAIL: Start menu body is not the 98 face grey (got %r)"
+                  % px(shot, PANEL_BODY))
             return 2
 
         # 2. Run... row (442..476) opens the modal dialog.

@@ -144,9 +144,13 @@ def main():
         # Pointer trail: the sprite used to save-under itself straight into the
         # scanout buffer, so after a flip its saved pixels came from the OTHER
         # frame and moving the mouse dragged stale desktop around. Sweep the
-        # pointer across an empty teal patch in small steps and require that
-        # the swept pixels are still exactly the desktop colour - a leftover
-        # arrow would be white, not teal.
+        # pointer across an empty piece of desktop in small steps and require
+        # that the swept pixels are byte-identical to the pre-sweep capture -
+        # a leftover arrow would be. (The old check demanded bare WIN98 teal;
+        # the moon wallpaper has covered this patch since long before this
+        # probe was last green, which A/B against the pre-fallback kernel
+        # proved. The invariant that catches a trail is "unchanged", not a
+        # particular colour.)
         def hmp(cmd, settle=0.05):
             mon.sendall((cmd + "\n").encode())
             time.sleep(settle)
@@ -164,14 +168,13 @@ def main():
         time.sleep(0.8)
         dump("/tmp/shot3.ppm")
         c = read_ppm("/tmp/shot3.ppm")
-        teal = b"\x00\x80\x80"
         trail = 0
         for y in range(455, 520):  # the sprite is 16px tall below the path
             # Stops short of the FINAL sprite (x 728..744): the live pointer is
-            # not a trail, everything before it must be bare desktop again.
+            # not a trail, everything before it must be the desktop again.
             for x in range(600, 724):
                 i = (y * W + x) * 3
-                if c[i:i + 3] != teal:
+                if c[i:i + 3] != b[i:i + 3]:
                     trail += 1
         if trail:
             print("FAIL: %d pointer-trail pixels left on the desktop" % trail)

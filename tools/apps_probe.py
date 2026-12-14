@@ -262,9 +262,13 @@ def main():
         charmap = shot("apps_charmap.ppm")
 
         def cell(col, row):
-            # window (132,82) + 3px frame + 24px caption, grid at (8,32),
-            # 22x24 cells: aim at the middle of the glyph box
-            return 135 + 8 + col * 22 + 11, 106 + 32 + row * 24 + 12
+            # app_open centres the window in the work area (apps/lib/app.h
+            # app_create): outer 406x327 -> origin (197,121); +3px frame
+            # and +24px caption put the client at (200,145), grid at (8,32),
+            # 22x24 cells: aim at the middle of the glyph box. (The hosted
+            # placement (132,82) these coords used to assume is gone with
+            # the fallback panels.)
+            return 200 + 8 + col * 22 + 11, 145 + 32 + row * 24 + 12
 
         def goto(x, y):
             mouse(-2000, -2000)  # top-left corner
@@ -274,7 +278,7 @@ def main():
             x, y = cell(col, row)
             goto(x, y)
             click()
-        goto(135 + 256 + 32, 106 + 268 + 11)  # Copy
+        goto(200 + 256 + 32, 145 + 268 + 11)  # Copy (256,268 = CM_BTN_COPY_X/Y)
         click()
         time.sleep(0.6)
         charmap2 = shot("apps_charmap_copied.ppm")

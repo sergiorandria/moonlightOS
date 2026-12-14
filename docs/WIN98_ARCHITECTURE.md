@@ -258,19 +258,19 @@ Windows 98 stack maps like this:
 | Win98 concept | MoonlightOS equivalent | Status |
 |---|---|---|
 | USER window manager | `userspace/gui/compositor.c` + `wm.h` (id-keyed windows, z-order, focus, minimize, drag, occlusion) | built, single-process |
-| Window class registry | none for clients: window ids are fixed slots (`WM_N` 8) and each maps to a server-side app module | **absent** as a public class API |
-| Message queue / `WndProc` | none: the event loop calls per-app handlers directly (`desktop_window_key`, `gui_mouse_press`) | **absent** |
-| Child controls / `WM_COMMAND` | `userspace/gui/ctrl.h` (`ctrl_list_t`: type, id, rect, state, Tab order, hit test, activation) used by Calculator | **built** (model + one consumer) |
+| Window class registry | none as a public class API: ids are fixed slots (`WM_N` 10, one per app plus the console), and each app creates and paints its own window through the `wm.h` RPCs | **absent** as a public class API |
+| Message queue / `WndProc` | none as a public message API: the server routes events to the owning compartment, and each app runs its own event loop (`apps/lib/app.h`) | **absent** |
+| Child controls / `WM_COMMAND` | `userspace/gui/ctrl.h` (`ctrl_list_t`: type, id, rect, state, Tab order, hit test, activation) used by the Calculator app | **built** (model + one consumer) |
 | Non-client frame | `chrome.h` (24 px caption, 3 px border, Close/Minimize buttons, title), painted by `gui_hw.c` | built; no resize/maximize |
 | Menus | `gui/menu.h` model (4 bars, 12 rows, 16-byte labels, 16-bit command ids) painted and hit-tested by the server; Editor and Paint declare their bars | built, per window |
 | Dialogs | modal Run box and a common message box (OK / OK-Cancel), both server-owned; no file dialogs yet | partial |
-| Common controls | `surf_button`, `surf_bevel`, `surf_text_grid` are painting primitives, not control objects | partial (now with `ctrl.h`) |
-| `explorer.exe` shell + taskbar | in-server desktop/Explorer/Recycle Bin/taskbar/Start menu; one button per open window | built, in-process |
+| Common controls | `ctrl.h` for dialog controls; the apps' `app_button`, `app_bevel` and `app_text` helpers paint them | partial |
+| `explorer.exe` shell + taskbar | in-server desktop, taskbar and Start menu; File System, Trash and every application are separate compartments, one taskbar button per open window | built, mixed |
 | Shell namespace (COM) | fixed `ex_nodes[12]` model with delete/restore LIFO | simplified |
 | Clipboard | none (Character Map types glyphs into the console as its "Copy") | **absent** |
 | Drag and drop | none | **absent** |
 | GDI DC + objects + regions | `surf.h` surfaces + `surf_fill_rect`/`surf_line`/`surf_ellipse` + `rect.h` clip checks | simplified |
-| Offscreen window surfaces | per-slot arena surfaces (400×300, one 240×200) | built; fixed size |
+| Offscreen window surfaces | on-demand first-fit surfaces in `surf.h` (a window asks for its exact pixels, up to 800×570) | built; no resize |
 | Direct-to-screen painting with a clip box | none: windows paint into their own surface and the compositor copies | **absent** |
 | Window stations / desktops | one qube 0 desktop per display server | absent |
 | Hooks / accelerators / MDI | none; Alt+Tab and Alt+F4 are hard-coded in `gui_hw.c` | partial |
@@ -315,11 +315,12 @@ Four increments were driven by the Win98 evidence rather than by taste:
 - **The 16-bit/32-bit thunk split.** It was a migration artifact, not a
   design goal. MoonlightOS keeps one 64-bit userspace.
 - **Per-window offscreen surfaces are a MoonlightOS choice.** Win98 paints
-  through a DC into the screen with a clip box; this server keeps a fixed
-  arena because it makes occlusion and damage exact and lets the desktop
-  retain pixels under windows. The cost is the fixed 400×300 cap and no
-  resize. Removing the cap requires a DC/region model plus `WM_SIZE`-aware
-  layouts in every app, which is the next architectural step, not a flag.
+  through a DC into the screen with a clip box; this server keeps per-window
+  surfaces because it makes occlusion and damage exact and lets the desktop
+  retain pixels under windows. The surfaces are allocated on demand from a
+  first-fit pool (`surf.h`), so a window is no longer capped at 400×300; the
+  remaining cost is that there is no resize path (no DC/region model and no
+  `WM_SIZE`-aware layouts in the apps yet).
 - **Registry-backed shell policy.** MoonlightOS has no registry; the shell
   model is compiled in (`chrome.h`, `explorer.h`). That is honest for the
   current feature set but is the reason per-user folders/settings do not
@@ -329,9 +330,9 @@ Four increments were driven by the Win98 evidence rather than by taste:
 
 ## 7. Next steps this reference argues for
 
-1. **A window-class registry for server-hosted windows** (open/paint/key/
-   click ops keyed by id) so adding a window is data, not another branch in
-   `gui_mouse_press`.
+1. **A window-class registry for chrome-owned windows** (Run box, message
+   box, future file dialogs) so adding a server-owned modal is data, not
+   another branch in `gui_mouse_press`.
 2. **Message-shaped app callbacks** (`WM_PAINT`, `WM_SIZE`, `WM_KEYDOWN`,
    `WM_COMMAND`) over the existing handlers, so controls can notify parents
    by id the way `WM_COMMAND` does. The menu bar already delivers
