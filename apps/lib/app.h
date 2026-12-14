@@ -73,6 +73,22 @@ typedef struct
 #define APP_NO_WIN 0xFFFFFFFFu
 #define APP_ERR (-1L)
 
+/* The IPC transport, named once so a host test can drive the batching state
+ * machine against a fake server (tests/test_app_batch.c). The target build
+ * uses the real ecalls; only the host test defines these. */
+#ifndef APP_SEND
+#define APP_SEND u_send
+#endif
+#ifndef APP_ASEND
+#define APP_ASEND u_asend
+#endif
+#ifndef APP_RECV
+#define APP_RECV u_recv
+#endif
+#ifndef APP_SELF
+#define APP_SELF u_self
+#endif
+
 /* ---- plumbing ---------------------------------------------------------- */
 
 static inline void app_queue(app_t *a, const uint64_t *in)
@@ -100,11 +116,11 @@ static inline long app_call(app_t *a, const uint64_t *m)
     uint64_t in[4];
     unsigned long sender = 0;
 
-    if (u_send(APP_GUI_TID, m, 4u) < 0)
+    if (APP_SEND(APP_GUI_TID, m, 4u) < 0)
         return APP_ERR;
     for (;;) /* bound: one reply; events are queued and the loop continues */
     {
-        long rc = u_recv(a->tid, in, 4u, &sender, 0, 0);
+        long rc = APP_RECV(a->tid, in, 4u, &sender, 0, 0);
         if (rc <= 0)
             return APP_ERR;
         if (sender != APP_GUI_TID)
@@ -141,10 +157,10 @@ static inline void app_paint(app_t *a, uint32_t tag, uint32_t id, uint64_t w1, u
     m[1] = w1;
     m[2] = w2;
     m[3] = w3;
-    if (u_asend(APP_GUI_TID, m, 4u) < 0)
+    if (APP_ASEND(APP_GUI_TID, m, 4u) < 0)
     {
         app_drain(a);
-        (void)u_asend(APP_GUI_TID, m, 4u);
+        (void)APP_ASEND(APP_GUI_TID, m, 4u);
     }
     if (++a->npen >= (uint8_t)APP_BATCH)
         app_drain(a);
@@ -211,7 +227,7 @@ static inline int app_connect(app_t *a)
     a->nwin = 0u;
     a->head = 0u;
     a->closed = 0u;
-    a->tid = (unsigned long)u_self();
+    a->tid = (unsigned long)APP_SELF();
     return (long)a->tid <= 0 ? -1 : 0;
 }
 
@@ -668,7 +684,7 @@ static inline int app_type_char(char c)
     k.ev.ascii = (uint32_t)(uint8_t)c;
     k.ev.modifiers = 0u;
     k.ev.pressed = 1u;
-    return (int)u_asend(APP_CONSOLE_TID, k.w, 3u);
+    return (int)APP_ASEND(APP_CONSOLE_TID, k.w, 3u);
 }
 
 /* Type a whole string at the console prompt, one character per slice: the
@@ -709,7 +725,7 @@ static inline int app_next_any(app_t *a, app_event_t *out)
         {
             uint64_t in[4];
             unsigned long sender = 0;
-            long rc = u_recv(a->tid, in, 4u, &sender, 0, 0);
+            long rc = APP_RECV(a->tid, in, 4u, &sender, 0, 0);
             if (rc <= 0)
                 return 0;
             if (sender != APP_GUI_TID || !app_is_event(in, rc))

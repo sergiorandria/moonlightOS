@@ -239,6 +239,7 @@ run_test test_gui bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_gui tests/test
 # two-register read (userspace/gui/clock.h, host-testable).
 run_test test_gui_clock bash -c "gcc -Wall -Wextra -Werror -I userspace/gui -o /tmp/test_gui_clock tests/test_gui_clock.c 2>&1 && /tmp/test_gui_clock"
 run_test test_apps bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_apps tests/test_apps.c 2>&1 && /tmp/test_apps"
+run_test test_app_batch bash -c "gcc -Wall -Wextra -Werror -I userspace -I userspace/include -o /tmp/test_app_batch tests/test_app_batch.c 2>&1 && /tmp/test_app_batch"
 # D5/D6: pin the kernel display windows against the userspace BAR/VBE policy.
 run_test test_gui_pci bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_gui_pci tests/test_gui_pci.c 2>&1 && /tmp/test_gui_pci"
 run_test test_explorer bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_explorer tests/test_explorer.c 2>&1 && /tmp/test_explorer"
