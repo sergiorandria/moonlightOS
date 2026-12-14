@@ -511,12 +511,14 @@ button/taskbar rectangles and the work area, so the code that PAINTS a
 control and the code that HIT-TESTS it read the same numbers. The skin is
 one flat face grey (`WIN98_FACE`) plus a hard 2px bevel: white over
 #DFDFDF on the top and left for anything raised, #808080 over black for
-anything sunken, and the inverse for the same shape pressed in. There are
-no gradients: a title band, the taskbar, the tray and the Start button are
-each a single fill, and the caption is flat navy (`WIN98_TITLE`) when the
-window has focus, flat grey when it does not. The console is a WM window
-too (id 9), so it obeys exactly that rule: `lfb_window()` alone decides
-which band is navy, and the desktop never shows two active captions. Its
+anything sunken, and the inverse for the same shape pressed in. The one
+ramp is the focused caption: `chrome_title_rgb()` paints a horizontal navy
+(`WIN98_TITLE`) to `#1084D0` (`WIN98_TITLE_END`) blend across the band,
+which is how 98 draws an active title bar; an unfocused caption stays flat
+grey. The taskbar, the tray and the Start button are single fills. The
+console is a WM window too (id 9), so it obeys exactly that rule:
+`lfb_window()` alone decides which band is navy, and the desktop never
+shows two active captions. Its
 client is the one window not backed by a SURF slot — the console service
 keeps painting a fixed 640×400 store in the desktop surface at
 `CONSOLE_PX_*` — so `lfb_window()` blits from that store into the window's
@@ -813,12 +815,15 @@ photograph. `tools/moon_wall.py` composes a public-domain NASA/Goddard
 image (`GSFC_20171208_Archive_e001861`) into a fixed 16-colour palette and
 writes `userspace/gui/moon_wall.h`: 400×300 at 4 bits per pixel, 60,000
 bytes of `static const` data in the server ELF (no file, no allocator, no
-decoder at boot). `wall_blit()` doubles every pixel into the 800×600
-desktop surface by nearest-neighbour, and `desktop_clear_rect()` repaints
-from the same source, so a window drag never smears it. The oversized
-pixels are the point: it reads as a moon at 800×600 while costing 60 KB
-instead of the 1.9 MB a true-colour wallpaper would need. The two windows
-the desktop icons open are the Files app (`apps/files`, ids chosen by the
+decoder at boot). `wall_blit()` reconstructs every destination pixel at
+2× as a fixed 3:1 bilinear blend of the four neighbouring palette entries
+(the destination sample sits a quarter pixel off the source centre), and
+32-bit headroom lets the result land between palette colours instead of
+hard 2×2 blocks. `desktop_clear_rect()` repaints from the same `wall_px()`,
+so a window drag never smears it and an icon erase matches the boot paint.
+The upscale is the point: it reads as a moon at 800×600 while costing 60 KB
+of palette source instead of the 1.9 MB a true-colour wallpaper would need.
+The two windows the desktop icons open are the Files app (`apps/files`, ids chosen by the
 server), which paints through `app_fill`/`app_bevel`/`app_button`, so their
 toolbars, headers, list selection (`WIN98_SELECT`) and status bars use the
 same relief as the frame around them. File System shows the Linux

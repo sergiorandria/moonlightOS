@@ -1333,20 +1333,57 @@ static void ink_text(uint32_t *base, uint32_t stride, uint32_t x, uint32_t y, co
 
 /* ---- desktop background ------------------------------------------------ *
  * A night sky with the full Moon, stored as a 400x300 4bpp image (moon_wall.h)
- * and doubled by a nearest-neighbour blit. The wall is 60,000 bytes of
- * rodata and no 800x600x4 buffer ever exists: a wallpaper on this machine
- * must not cost a second framebuffer. Every desktop repaint goes through
- * wall_px(), so an icon erase and the boot paint can never disagree about
- * what the background is. */
+ * and reconstructed at 2x from its 16-colour palette. Doubling by nearest
+ * neighbour made every source pixel a hard 2x2 block; instead each output
+ * pixel is a fixed 3:1 bilinear blend in RGB. Destination x maps to source
+ * x/2 - 1/4, so the sample is 9/16 one palette entry, 3/16 each of its two
+ * neighbours and 1/16 the diagonal. The LFB is 32-bit, so the blend may land
+ * between palette entries - that is what turns the coarse 400x300 source
+ * into a moon that reads photographic at 800x600. Nothing is precomputed:
+ * the wall is 60,000 bytes of rodata and no 800x600 buffer ever exists: a
+ * wallpaper on this machine must not cost a second framebuffer. Every
+ * desktop repaint goes through wall_px(), so an icon erase and the boot
+ * paint can never disagree about what the background is. */
+
+/* Palette colour at source pixel (sx,sy), clamped to the image edge: the
+ * reconstruction samples one pixel past the border at x=0 and x=799. */
+static uint32_t wall_src(int32_t sx, int32_t sy)
+{
+    uint32_t x = (sx < 0) ? 0u : (uint32_t)sx;
+    uint32_t y = (sy < 0) ? 0u : (uint32_t)sy;
+    const uint8_t *row;
+    uint8_t packed;
+
+    if (x >= (uint32_t)MOON_WALL_W)
+        x = (uint32_t)MOON_WALL_W - 1u;
+    if (y >= (uint32_t)MOON_WALL_H)
+        y = (uint32_t)MOON_WALL_H - 1u;
+    row = &moon_wall_px[y * MOON_WALL_ROW_BYTES];
+    packed = row[x >> 1];
+    return moon_wall_pal[(x & 1u) ? (uint32_t)(packed & 0x0Fu) : (uint32_t)(packed >> 4)];
+}
+
 /* Wallpaper pixel at desktop (x,y). Also what a vacated console backing
- * store is replaced with, instead of leaving terminal text on the desktop. */
+ * store is replaced with, instead of leaving terminal text on the desktop.
+ * R and B ride in one packed lane: the 9+3+3+1 weights sum to 16 and no
+ * field can carry into the other, so this is two multiplies per channel
+ * pair instead of twelve. */
 static uint32_t wall_px(uint32_t x, uint32_t y)
 {
-    const uint8_t *src = &moon_wall_px[(y >> 1) * MOON_WALL_ROW_BYTES];
     uint32_t sx = x >> 1;
-    uint8_t packed = src[sx >> 1];
-    uint32_t idx = (sx & 1u) ? (uint32_t)(packed & 0x0Fu) : (uint32_t)(packed >> 4);
-    return 0xFF000000u | moon_wall_pal[idx];
+    uint32_t sy = y >> 1;
+    int32_t ax = (x & 1u) ? 1 : -1; /* neighbour away from the sample centre */
+    int32_t ay = (y & 1u) ? 1 : -1;
+    uint32_t c00 = wall_src((int32_t)sx, (int32_t)sy);
+    uint32_t c10 = wall_src((int32_t)sx + ax, (int32_t)sy);
+    uint32_t c01 = wall_src((int32_t)sx, (int32_t)sy + ay);
+    uint32_t c11 = wall_src((int32_t)sx + ax, (int32_t)sy + ay);
+    uint32_t rb = ((c00 & 0x00FF00FFu) * 9u + (c10 & 0x00FF00FFu) * 3u +
+                   (c01 & 0x00FF00FFu) * 3u + (c11 & 0x00FF00FFu) + 0x00080008u) >> 4;
+    uint32_t g = (((c00 >> 8) & 0xFFu) * 9u + ((c10 >> 8) & 0xFFu) * 3u +
+                  ((c01 >> 8) & 0xFFu) * 3u + ((c11 >> 8) & 0xFFu) + 8u) >> 4;
+
+    return 0xFF000000u | (rb & 0x00FF00FFu) | ((g & 0xFFu) << 8);
 }
 
 static void wall_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
@@ -1743,9 +1780,21 @@ static void lfb_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rg
             lfb[(cy + r) * FB_WIDTH + (cx + c)] = v;
 }
 
+/* Focused caption band: 98's navy -> #1084D0 ramp, one column at a time.
+ * Only the active band ramps; an unfocused window paints the flat grey
+ * directly. chrome_title_rgb() owns the arithmetic, so tests/test_gui.c can
+ * pin the endpoints and the midpoint. */
+static void lfb_title_band(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    uint32_t c;
+    for (c = 0; c < w; c++) /* bound: FB_WIDTH */
+        lfb_fill(x + c, y, 1u, h, chrome_title_rgb(c, w));
+}
+
 /* Windows 98 relief: a 2px bevel. Raised is white then #DFDFDF on the top
  * and left, #808080 then black on the bottom and right; sunken swaps the
- * pairs. That is the whole of 98's 3D vocabulary - no gradients anywhere. */
+ * pairs. That is the whole of 98's 3D vocabulary; the only ramp in the
+ * skin is the focused caption above. */
 static void lfb_bevel(uint32_t x, uint32_t y, uint32_t w, uint32_t h, int raised)
 {
     if (w < 2u || h < 2u)
@@ -1815,8 +1864,9 @@ static void lfb_menu_label(uint32_t x, uint32_t y, const char *s, uint32_t fg)
 }
 
 /* One window, in 98's paint order: face-grey body, 2px raised relief, a
- * flat caption between the side borders (navy when focused, grey when not),
- * the caption buttons, then the client surface inside a 1px sunken line. */
+ * caption between the side borders (navy ramp when focused, flat grey when
+ * not), the caption buttons, then the client surface inside a 1px sunken
+ * line. */
 static void lfb_window(const wm_info_t *wi, int active)
 {
     uint32_t cw = wm_client_w(wi->w);
@@ -1840,8 +1890,10 @@ static void lfb_window(const wm_info_t *wi, int active)
     lfb_bevel(wi->x, wi->y, wi->w, wi->h, 1);
     /* 98 sets the caption 2px below the top edge rather than centring it,
      * which is what keeps the look once the bar is taller than 18px. */
-    lfb_fill(tx, wi->y + 1u, tw, (uint32_t)CHROME_H - 1u,
-             active ? WIN98_TITLE : WIN98_TITLE_IN);
+    if (active)
+        lfb_title_band(tx, wi->y + 1u, tw, (uint32_t)CHROME_H - 1u);
+    else
+        lfb_fill(tx, wi->y + 1u, tw, (uint32_t)CHROME_H - 1u, WIN98_TITLE_IN);
     ink_text((uint32_t *)lfb, FB_WIDTH, tx + (uint32_t)CHROME_TITLE_INSET, wi->y + 3u, wi->title,
              chrome_title_chars(wi->w), active ? WIN98_TITLE_FG : WIN98_TITLE_FG_IN, 1);
     for (r = 0; r < (uint32_t)CHROME_BTN_COUNT; r++) /* bound: 2 */
@@ -1968,8 +2020,8 @@ static void lfb_mbox(void)
     ty = chrome_mbox_text_y();
 
     lfb_fill(x, y, (uint32_t)CHROME_MBOX_W, (uint32_t)CHROME_MBOX_H, WIN98_FACE);
-    lfb_fill(x + 1u, y + 1u, (uint32_t)CHROME_MBOX_W - 2u,
-             (uint32_t)CHROME_H - 2u, WIN98_TITLE);
+    lfb_title_band(x + 1u, y + 1u, (uint32_t)CHROME_MBOX_W - 2u,
+                   (uint32_t)CHROME_H - 2u);
     ink_text((uint32_t *)lfb, FB_WIDTH, x + 6u, y + 4u, title, (uint32_t)WM_TITLE_MAX - 1u,
              WIN98_TITLE_FG, 1);
 
@@ -2228,8 +2280,8 @@ static void menu_glyph(uint32_t gx, uint32_t gy, int which)
     }
 }
 
-/* Start menu: a grey panel under a navy title band, one band per row, and a
- * grey footer with the dismissal hint. The hover fill comes from
+/* Start menu: a grey panel under a ramped title band, one band per row, and
+ * a grey footer with the dismissal hint. The hover fill comes from
  * chrome_menu_hit() - the same geometry a click uses. */
 /* A 16x16 "window with a prompt" mark for the Run row. It deliberately does
  * not reuse an app's icon: this row opens a text box, not an application. */
@@ -2250,8 +2302,8 @@ static void lfb_start_panel(int hover)
         "Restart", "Turn Off Computer"};
 
     lfb_fill(px, py, (uint32_t)CHROME_PANEL_W, (uint32_t)CHROME_PANEL_H, WIN98_FACE);
-    lfb_fill(px + 1u, py + 1u, (uint32_t)CHROME_PANEL_W - 2u,
-             (uint32_t)CHROME_PANEL_HEAD - 2u, WIN98_TITLE);
+    lfb_title_band(px + 1u, py + 1u, (uint32_t)CHROME_PANEL_W - 2u,
+                   (uint32_t)CHROME_PANEL_HEAD - 2u);
     ink_text((uint32_t *)lfb, FB_WIDTH, px + 6u, py + 3u, "MoonlightOS v2", 14u, WIN98_TITLE_FG, 1);
     /* 98 puts a hairline above the shutdown block; it has no icon column. */
     lfb_fill(px + 3u, chrome_menu_row_y((uint32_t)CHROME_MENU_LIFE) - 3u,
@@ -2307,7 +2359,7 @@ static void lfb_run_dialog(void)
     uint32_t i;
 
     lfb_fill(x, y, (uint32_t)CHROME_RUN_W, (uint32_t)CHROME_RUN_H, WIN98_FACE);
-    lfb_fill(x + 1u, y + 1u, (uint32_t)CHROME_RUN_W - 2u, (uint32_t)CHROME_H - 2u, WIN98_TITLE);
+    lfb_title_band(x + 1u, y + 1u, (uint32_t)CHROME_RUN_W - 2u, (uint32_t)CHROME_H - 2u);
     ink_text((uint32_t *)lfb, FB_WIDTH, x + 6u, y + 4u, "Run", 3u, WIN98_TITLE_FG, 1);
     /* 37 cells: the longest prompt that fits between the side insets at an
      * 8px advance (340 - 24 - 8 = 308px of room). */

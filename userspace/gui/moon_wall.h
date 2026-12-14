@@ -6,8 +6,8 @@
  * copyrighted in the United States; credit is kept here.
  *
  * 400x300, 4 bits per pixel (high nibble = left pixel), 16-colour
- * palette. 60,000 bytes of rodata; the display server doubles it to
- * 800x600 with a nearest-neighbour blit, so no 32-bit wallpaper buffer
+ * palette. 60,000 bytes of rodata; the display server reconstructs it
+ * at 2x with a 3:1 bilinear blend in RGB, so no 32-bit wallpaper buffer
  * ever exists in RAM. */
 #ifndef GUI_MOON_WALL_H
 #define GUI_MOON_WALL_H

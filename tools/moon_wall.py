@@ -8,9 +8,10 @@ NASA images are not copyrighted in the United States (NASA media usage
 guidelines); the derived asset below keeps the credit in moon_wall.h.
 
 The desktop is 800x600 but the wall is stored at 400x300, 4 bits per pixel:
-the display server doubles it with a nearest-neighbour blit. 60,000 bytes of
-rodata, 16 colours, no framebuffer-sized RAM buffer. That is the whole point:
-a wallpaper must not cost 1.9 MB on a machine this small.
+the display server reconstructs it at 2x with a fixed 3:1 bilinear blend in
+RGB, so neighbouring palette entries blend into in-between tones. 60,000 bytes
+of rodata, 16 colours, no framebuffer-sized RAM buffer. That is the whole
+point: a wallpaper must not cost 1.9 MB on a machine this small.
 
 Requires Pillow (PIL). The generated header is committed, so a normal build
 does not need Pillow or the network.
@@ -159,8 +160,8 @@ def emit(indexed, out_path):
     lines.append(" * copyrighted in the United States; credit is kept here.")
     lines.append(" *")
     lines.append(" * 400x300, 4 bits per pixel (high nibble = left pixel), 16-colour")
-    lines.append(" * palette. 60,000 bytes of rodata; the display server doubles it to")
-    lines.append(" * 800x600 with a nearest-neighbour blit, so no 32-bit wallpaper buffer")
+    lines.append(" * palette. 60,000 bytes of rodata; the display server reconstructs it")
+    lines.append(" * at 2x with a 3:1 bilinear blend in RGB, so no 32-bit wallpaper buffer")
     lines.append(" * ever exists in RAM. */")
     lines.append("#ifndef GUI_MOON_WALL_H")
     lines.append("#define GUI_MOON_WALL_H")

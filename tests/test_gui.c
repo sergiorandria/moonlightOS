@@ -172,6 +172,14 @@ int main(void) {
     CHECK(WIN98_TITLE_FG == 0xFFFFFFu && WIN98_TITLE_FG_IN == 0xC0C0C0u);
     CHECK(WIN98_CLIENT_BG == 0xFFFFFFu && WIN98_TEXT == 0x000000u);
     CHECK(WIN98_SELECT == 0x000080u && WIN98_SELECT_FG == 0xFFFFFFu);
+    /* Focused caption ramp: navy at the left edge, #1084D0 at the right,
+     * linear between; an unfocused caption never calls it. */
+    CHECK(WIN98_TITLE_END == 0x1084D0u);
+    CHECK(chrome_title_rgb(0, 640) == WIN98_TITLE);
+    CHECK(chrome_title_rgb(639, 640) == WIN98_TITLE_END);
+    CHECK(chrome_title_rgb(640, 640) == WIN98_TITLE_END); /* clamp past the band */
+    CHECK(chrome_title_rgb(0, 1) == WIN98_TITLE);         /* degenerate width */
+    CHECK(chrome_title_rgb(320, 641) == 0x0842A8u);       /* exact midpoint */
     /* Frame split: border on the sides/bottom, title on top. */
     CHECK(chrome_client_x(40) == 43);
     CHECK(chrome_client_y(60) == 84);

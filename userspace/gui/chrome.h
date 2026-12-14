@@ -9,10 +9,11 @@
  * read the same numbers. A button that moves is a change to chrome_btn_x(),
  * not two edits that can disagree.
  *
- * This skin has no gradients: 98 is one flat face grey, a hard 2px bevel
- * (white top-left, dark bottom-right) for anything raised and the inverse
- * for anything sunken, a navy caption and a teal desktop. Painting a band
- * is one fill, which is why there is no ramp math left in this header.
+ * 98 is one flat face grey, a hard 2px bevel (white top-left, dark
+ * bottom-right) for anything raised and the inverse for anything sunken,
+ * and a teal desktop. The one ramp in the skin is the focused caption:
+ * navy on the left, #1084D0 on the right, computed per column by
+ * chrome_title_rgb(). Everything else is a single fill.
  *
  * Portable C99, stdint.h only, no allocation, no LFB: tests/test_gui.c
  * checks the palette and the geometry on the host.
@@ -97,14 +98,16 @@
 
 /* ---- Windows 98 palette (0xRRGGBB) ------------------------------------ *
  * Sixteen-plus-grey: one face colour for every control, a hard 2px bevel
- * for relief, a navy caption and a teal desktop. Nothing here is a ramp. */
+ * for relief, a caption ramp and a teal desktop. Only the caption ramps;
+ * every other surface is one value. */
 #define WIN98_FACE 0xC0C0C0u     /* window frame, buttons, taskbar, menus */
 #define WIN98_HI 0xFFFFFFu       /* raised: top and left */
 #define WIN98_LT 0xDFDFDFu       /* raised: the inner highlight row */
 #define WIN98_SHADOW 0x808080u   /* raised: bottom and right */
 #define WIN98_DARK 0x000000u     /* sunken: top and left, and 1px outlines */
 
-#define WIN98_TITLE 0x000080u    /* active caption band */
+#define WIN98_TITLE 0x000080u    /* active caption: left end of the ramp */
+#define WIN98_TITLE_END 0x1084D0u /* active caption: right end of the ramp */
 #define WIN98_TITLE_IN 0x808080u /* inactive caption band */
 #define WIN98_TITLE_FG 0xFFFFFFu
 #define WIN98_TITLE_FG_IN 0xC0C0C0u /* grey-on-grey, exactly as 98 draws it */
@@ -114,6 +117,26 @@
 #define WIN98_TEXT_DIS 0x808080u /* disabled label */
 #define WIN98_SELECT 0x000080u   /* list selection and menu hot row */
 #define WIN98_SELECT_FG 0xFFFFFFu
+
+/* Focused caption: 98 ramps the band horizontally from navy to #1084D0.
+ * x is the column inside the band and w its width, so the same call paints
+ * a 640px window caption and a 196px panel header, and the last column
+ * always lands exactly on WIN98_TITLE_END. An unfocused caption never
+ * calls this: it stays the flat WIN98_TITLE_IN. Integer only, one divide
+ * per column. */
+static inline uint32_t chrome_title_rgb(uint32_t x, uint32_t w)
+{
+    uint32_t t, d, r, g, b;
+
+    if (w < 2u)
+        return WIN98_TITLE;
+    t = (x < w) ? x : w - 1u;
+    d = w - 1u;
+    r = (0x10u * t) / d;
+    g = (0x84u * t) / d;
+    b = 0x80u + (0x50u * t) / d;
+    return (r << 16) | (g << 8) | b;
+}
 
 /* ---- desktop background ------------------------------------------------ *
  * 98's default teal. One flat colour: no wallpaper, no gradient, so every
