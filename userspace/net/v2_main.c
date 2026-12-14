@@ -356,6 +356,10 @@ _Static_assert(NET_USED_OFF + 4u + NET_QNUM_MAX * 8u <= 2048u, "net used ring ov
  * NET_MSG_BIT is the V2_WAIT return bit for a queued ep-6 message
  * (kernel/syscall_ipc.c sys_wait/sys_send use 1UL << 4). */
 #define NET_MSG_BIT 0x10L
+/* NET_TICK_BIT is the 1 Hz scheduler wake (kernel/platform.h NET_TICK_BIT,
+ * sched.c net_tick_wake): it returns WAIT with no IRQ/message pending so
+ * the expiry sweep and timers below run against a silent peer. */
+#define NET_TICK_BIT 0x20L
 #define NET_VIRTIO_HDR 12u
 #define NET_TX_HDR_OFF 2048u
 #define NET_TX_PAY_OFF 2060u
@@ -1681,9 +1685,20 @@ static void net_phase2(struct net_wire *w)
     if (isr)
         net_w(regs, NET_R_IACK, isr);
     net_fence();
-    bits = u_wait();
-    if ((bits & NET_IRQ_BIT) == 0)
-        u_park(); /* completion unconfirmed: park with no marker */
+    /* Consume the IRQ bit (pending: claimed at the PLIC before we woke).
+     * The 1 Hz tick wake can return WAIT first with only NET_TICK_BIT
+     * set — keep waiting on the same rdtime budget, park fail-closed
+     * past it rather than claiming a completion we never saw. */
+    bits = 0;
+    {
+        uint64_t t0 = u_rdtime();
+        while ((bits & NET_IRQ_BIT) == 0)
+        {
+            if (u_rdtime() - t0 > (uint64_t)NET_IRQ_TIMEOUT_TICKS)
+                u_park(); /* completion unconfirmed: park with no marker */
+            bits = u_wait();
+        }
+    }
     u_puts("NET: tx ok\n");
 }
 
@@ -1760,7 +1775,8 @@ void net_main(void)
 
     for (;;)
     {                         /* bound: inf - service loop */
-        long bits = u_wait(); /* wakes on NIC IRQ (0x1) or queued message (0x10) */
+        long bits = u_wait(); /* wakes on NIC IRQ (0x1), queued message (0x10),
+                                 or the 1 Hz tick (0x20: timers/sweep only) */
         uint64_t now = u_rdtime();
 
         /* ARP-table expiry runs on the same timebase as the IRQ timeout. */

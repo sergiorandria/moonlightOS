@@ -72,6 +72,12 @@
  * while the desktop is idle. It rides the same WAIT return as the device
  * bits; the tray repaints only when the minute text actually changed. */
 #define CLOCK_WAKE_BIT 0x20UL /* tid 10 */
+/* Same shape for the net service (tid 6): sched_tick hands it this bit
+ * once a second (sched.c net_tick_wake) so its waiter-expiry sweep and
+ * retransmit timers run even when the peer is silent and no IRQ/message
+ * ever wakes it. Notify bits are per-thread, so reusing 0x20 is safe;
+ * the net service mirrors it as NET_TICK_BIT. */
+#define NET_TICK_BIT 0x20UL /* tid 6 */
 /* Reserved badges: recorded on IRQ_KIND_STUB routes only. The handler
  * must not wake a thread on these until a live owner tid exists. */
 #define RNG_IRQ_BIT_RESERVED 0x10UL

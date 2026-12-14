@@ -290,6 +290,24 @@ static void clock_wake_display(void)
         threads[T_GUI].notify |= CLOCK_WAKE_BIT; /* pending for the next WAIT */
 }
 
+/* Timer wake for the net service, same contract as the tray clock above.
+ * The net service parks in WAIT with recv waiters armed; without a
+ * periodic wake its S_TIMEOUT expiry sweep (and retransmit/ARP timers)
+ * can only run on the next IRQ or message — a silent peer would strand
+ * an armed waiter forever. One tick wake per second bounds expiry to
+ * deadline + 1 s. Boot probes that WAIT for the IRQ bit tolerate the
+ * tick bit by looping on their rdtime budget (net v2_main.c). */
+static void net_tick_wake(void)
+{
+    if (threads[T_NET].state == T_BLOCKED && threads[T_NET].wait_kind == V2_WK_WAIT)
+    {
+        threads[T_NET].notify |= NET_TICK_BIT;
+        threads[T_NET].state = T_RUNNABLE;
+    }
+    else
+        threads[T_NET].notify |= NET_TICK_BIT; /* pending for the next WAIT */
+}
+
 /* sched_tick: S-mode timer preemption (S-mode timer). Guard: a timer
  * interrupt during halt must never return (would corrupt kernel state
  * via the trap.S epilogue with zeroed sepc/sp). */
@@ -312,15 +330,17 @@ void sched_tick(void)
      * blocking, so they are safe on the trap path (no nested trap). */
     kernel_monitor_tick();   /* kernel uptime + per-subsystem clock */
     ipc_deadlock_tick();     /* wait-for graph clock (deadlock timeouts) */
-    /* One tray-clock wake per second: 10 ticks of 100 ms. Cheap enough to live
-     * on the trap path (one compare, at most one OR), and it is the only
-     * periodic event the idle desktop has. */
+    /* One tray-clock + net-tick wake per second: 10 ticks of 100 ms.
+     * Cheap enough to live on the trap path (one compare, at most two
+     * ORs), and they are the only periodic events the idle desktop and
+     * the parked net service have. */
     {
         static unsigned clock_wake_ticks = 0;
         if (++clock_wake_ticks >= 10u)
         {
             clock_wake_ticks = 0;
             clock_wake_display();
+            net_tick_wake();
         }
     }
     /* R2.5: detect and break a circular wait on the scheduling clock, so a

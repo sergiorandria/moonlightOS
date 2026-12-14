@@ -249,7 +249,12 @@ chain on the way out — including its success path; a probe that returned
 early without re-posting would silently deafen the NIC (that bug is what
 the `NET: rx post failed` guard now reports).
 
-Clients reach the stack over the service's RPC on EP6, never by touching a
+The service loop parks in `WAIT`; the scheduler hands tid 6 a tick wake
+(`NET_TICK_BIT`, 1 Hz — the same mechanism as the tray clock) so the
+waiter‑expiry sweep, ARP expiry and retransmit timers run against a
+silent peer instead of stranding an armed `S_RECV` waiter forever
+(expiry bound: deadline + 1 s). Clients reach the stack over the
+service's RPC on EP6, never by touching a
 queue: `S_STATUS` (`net`) answers from the live address state, `S_PING`
 runs an echo in the server and returns the round-trip in ms, and
 `S_OPEN`/`S_SEND`/`S_RECV`/`S_CLOSE` are the UDP/TCP socket calls (owner =
