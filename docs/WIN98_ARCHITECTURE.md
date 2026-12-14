@@ -263,7 +263,7 @@ Windows 98 stack maps like this:
 | Child controls / `WM_COMMAND` | `userspace/gui/ctrl.h` (`ctrl_list_t`: type, id, rect, state, Tab order, hit test, activation) used by the Calculator app | **built** (model + one consumer) |
 | Non-client frame | `chrome.h` (24 px caption, 3 px border, Close/Maximize/Minimize buttons, title), painted by `gui_hw.c` | built; border resize + maximize (§5.6) |
 | Menus | `gui/menu.h` model (4 bars, 12 rows, 16-byte labels, 16-bit command ids) painted and hit-tested by the server; Editor and Paint declare their bars | built, per window |
-| Dialogs | modal Run box and a common message box (OK / OK-Cancel), both server-owned; no file dialogs yet | partial |
+| Dialogs | modal Run box, common message box and common file dialog (open/save over the fixed explorer tree), all server-owned registry modals (§5.9, §5.12); Editor Save As uses it | built |
 | Common controls | `ctrl.h` for dialog controls; the apps' `app_button`, `app_bevel` and `app_text` helpers paint them | partial |
 | `explorer.exe` shell + taskbar | in-server desktop, taskbar and Start menu; File System, Trash and every application are separate compartments, one taskbar button per open window | built, mixed |
 | Shell namespace (COM) | fixed `ex_nodes[12]` model with delete/restore LIFO | simplified |
@@ -387,6 +387,19 @@ Four increments were driven by the Win98 evidence rather than by taste:
     app_clip_get` in `apps/lib/app.h`, pinned by `tests/test_app_batch.c`
     (chunking, MORE flags, GET offsets, empty clipboard) and
     `tests/test_gui.c` (wire values).
+12. **Common file dialog.** The registry's third modal (§5.9): the fixed
+    explorer tree as a folder list (click a folder to enter it, Up button
+    to leave, arrows/click select a file into the name field), Accept
+    resolving the field against the current folder (bare names join the
+    folder path; Open accepts only live files here, Save any name).
+    `GUI_RPC_FILEDLG` opens it (refused while any modal is up), the answer
+    is `GUI_EV_FILEDLG`, the path is fetched with `GUI_RPC_FILEDLG_GET`.
+    Editor's Save As (previously greyed out) uses it: the chosen path
+    becomes the document's name — caption included — and Save writes
+    there by the same hex-typed `write -x` path. There is no contents
+    read-back service yet, so Open returns a name an app must still open
+    itself; the dialog exists for the naming half, which is the half the
+    fixed tree can honestly show. Geometry pinned by `tests/test_gui.c`.
 
 ## 6. What is deliberately not copied
 
@@ -409,9 +422,10 @@ Four increments were driven by the Win98 evidence rather than by taste:
 
 ## 7. Next steps this reference argues for
 
-1. **File dialogs** (open/save) as compositions of `ctrl.h`, the shell
-   model and the VFS; the message box already shares the Run box's modal
-   shape.
-
-Each of these is a separate, testable increment; none of them requires
-changing the microkernel's display invariant (one LFB writer, tid 10).
+All four increments this list carried are built: the window-class
+registry (§5.9), the message shapes (§5.10), the clipboard service
+(§5.11) and the common file dialog (§5.12). What remains on the table
+is deliberately not Win98-shaped: a file-contents read service (so Open
+can load, not just name), clipboard format lists beyond text, and
+drag-and-drop. Each would be its own increment, argued on its own
+evidence rather than by analogy.

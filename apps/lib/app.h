@@ -551,6 +551,55 @@ static inline int app_clip_get(app_t *a, char *buf, uint32_t cap)
     return (int)(off < cap ? off : cap - 1u);
 }
 
+/* Open the server's common file dialog (GUI_FDLG_OPEN/SAVE). The answer
+ * arrives later as GUI_EV_FILEDLG; on GUI_FDLG_OK fetch the chosen path
+ * with app_file_name(). 0 when the dialog opened, -1 when refused (a
+ * modal is already up, or the app owns no window). */
+static inline int app_file_dialog(app_t *a, uint32_t mode)
+{
+    uint64_t m[4];
+    if (a->win == APP_NO_WIN)
+        return -1;
+    m[0] = GUI_RPC_W0(GUI_RPC_FILEDLG, a->win);
+    m[1] = mode;
+    m[2] = m[3] = 0;
+    return app_call(a, m) == GUI_R_OK ? 0 : -1;
+}
+
+/* Fetch the file dialog's chosen path (same packing as app_clip_get). */
+static inline int app_file_name(app_t *a, char *buf, uint32_t cap)
+{
+    uint32_t off = 0, total = 0xFFFFFFFFu;
+    if (a->win == APP_NO_WIN || !buf || cap == 0u)
+        return -1;
+    buf[0] = '\0';
+    for (;;) /* bound: result/6 calls */
+    {
+        uint64_t m[4];
+        long r;
+        uint64_t v;
+        uint32_t i, n;
+        m[0] = GUI_RPC_W0(GUI_RPC_FILEDLG_GET, a->win);
+        m[1] = off;
+        m[2] = m[3] = 0;
+        r = app_call(a, m);
+        if (r == APP_ERR)
+            return -1;
+        v = (uint64_t)r;
+        total = (uint32_t)(v >> 48);
+        n = total > off ? total - off : 0u;
+        if (n > 6u)
+            n = 6u;
+        for (i = 0; i < n && off + i + 1u < cap; i++) /* bound: 6 */
+            buf[off + i] = (char)((v >> (8u * i)) & 0xFFu);
+        off += n;
+        if (off >= total || n == 0u)
+            break;
+    }
+    buf[off < cap ? off : cap - 1u] = '\0';
+    return (int)(off < cap ? off : cap - 1u);
+}
+
 /* Close this app's window on demand. The server answers with a close event
  * like a caption click; the app exits after app_live() reaches 0. */
 static inline void app_destroy(app_t *a)

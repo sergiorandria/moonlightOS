@@ -552,6 +552,32 @@ int main(void) {
     CHECK(chrome_mbox_btn_hit(420, 330, 1) == -1); /* OK-only: button moved right */
     CHECK(chrome_mbox_btn_hit(500, 330, 1) == 0);
     CHECK(chrome_mbox_in_dialog(220, 210) && !chrome_mbox_in_dialog(219, 210));
+    /* Common file dialog: centred, six list rows, field right of the Up
+     * button, Accept/Cancel like the message box. */
+    CHECK(chrome_fdlg_x() == 220 && chrome_fdlg_y() == 169);
+    CHECK(chrome_fdlg_x() + CHROME_FDLG_W <= GUI_W &&
+          chrome_fdlg_y() + CHROME_FDLG_H == 401);
+    CHECK(chrome_fdlg_list_x() == 232 && chrome_fdlg_list_y() == 201);
+    CHECK(chrome_fdlg_list_w() == 336 && chrome_fdlg_list_h() == 120);
+    CHECK(chrome_fdlg_row_at(201, 6) == 0);
+    CHECK(chrome_fdlg_row_at(201 + 20u * 5u + 19u, 6) == 5);
+    CHECK(chrome_fdlg_row_at(201 + 120u, 6) == -1); /* below the list */
+    CHECK(chrome_fdlg_row_at(200, 6) == -1);        /* above the list */
+    CHECK(chrome_fdlg_row_at(201 + 40u, 2) == -1);  /* past live children */
+    CHECK(chrome_fdlg_field_y() == 333 && chrome_fdlg_field_x() == 320);
+    CHECK(chrome_fdlg_field_w() == 248);
+    CHECK(chrome_fdlg_up_hit(232, 333) && chrome_fdlg_up_hit(271, 355));
+    CHECK(!chrome_fdlg_up_hit(272, 333) && !chrome_fdlg_up_hit(232, 356));
+    CHECK(chrome_fdlg_btn_y() == 366);
+    CHECK(chrome_fdlg_btn_x(0) == 412 && chrome_fdlg_btn_x(1) == 493);
+    CHECK(chrome_fdlg_btn_x(1) + CHROME_RUN_BTN_W ==
+          chrome_fdlg_x() + CHROME_FDLG_W - CHROME_FDLG_MARGIN);
+    CHECK(chrome_fdlg_btn_hit(420, 370) == CHROME_FDLG_BTN_ACCEPT);
+    CHECK(chrome_fdlg_btn_hit(500, 370) == CHROME_FDLG_BTN_CANCEL);
+    CHECK(chrome_fdlg_btn_hit(490, 370) == -1); /* the gap */
+    CHECK(chrome_fdlg_btn_hit(420, 365) == -1); /* above the buttons */
+    CHECK(chrome_fdlg_in_dialog(220, 169) && !chrome_fdlg_in_dialog(219, 169));
+    CHECK(!chrome_fdlg_in_dialog(220, 169 + CHROME_FDLG_H));
     /* display RPC tags and 12-bit colour expansion. */
     CHECK(GUI_RPC_FILL == 6u);
     CHECK(GUI_RPC_WM_CREATE == 7u && GUI_RPC_WM_DESTROY == 8u);
@@ -571,6 +597,10 @@ int main(void) {
     CHECK(GUI_RPC_CLIP_SET == 25u && GUI_RPC_CLIP_GET == 26u &&
           GUI_EV_CLIPBOARD == 0xE00Bu);
     CHECK(GUI_CLIP_MAX == 512u && GUI_CLIP_MORE == 0x80000000u);
+    CHECK(GUI_RPC_FILEDLG == 27u && GUI_RPC_FILEDLG_GET == 28u &&
+          GUI_EV_FILEDLG == 0xE00Cu);
+    CHECK(GUI_FDLG_OPEN == 1u && GUI_FDLG_SAVE == 2u &&
+          GUI_FDLG_OK == 1u && GUI_FDLG_CANCEL == 2u);
     CHECK(GUI_MBOX_OK == 1u && GUI_MBOX_CANCEL == 2u);
     /* Silent paint rides a tag bit, so masking it must give the tag back and
      * leave the id in word 0 untouched: an app batches calls by ASEND with

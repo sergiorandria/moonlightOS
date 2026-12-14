@@ -109,6 +109,8 @@
 #define GUI_RPC_WM_RESIZE 18u
 #define GUI_RPC_CLIP_SET 25u
 #define GUI_RPC_CLIP_GET 26u
+#define GUI_RPC_FILEDLG 27u
+#define GUI_RPC_FILEDLG_GET 28u
 #define GUI_RPC_DRAIN 22u
 #define GUI_RPC_WM_MENU 23u
 #define GUI_RPC_WM_MSG 24u
@@ -160,6 +162,18 @@
                                    * a resize the preserve could not keep,
                                    * or the window was restored) */
 #define GUI_EV_CLIPBOARD 0xE00Bu  /* [tag, 0, 0, 0]: clipboard text changed */
+
+/* The common file dialog (server modal): GUI_RPC_FILEDLG with word 1 =
+ * GUI_FDLG_OPEN or GUI_FDLG_SAVE opens it for the calling window; the
+ * answer arrives as GUI_EV_FILEDLG [tag, id, GUI_FDLG_OK/CANCEL, 0], and
+ * on OK the chosen path is fetched with GUI_RPC_FILEDLG_GET (word 1 =
+ * byte offset; reply packs total length over 6 bytes, exactly like
+ * GUI_RPC_CLIP_GET). */
+#define GUI_EV_FILEDLG 0xE00Cu
+#define GUI_FDLG_OPEN 1u
+#define GUI_FDLG_SAVE 2u
+#define GUI_FDLG_OK 1u
+#define GUI_FDLG_CANCEL 2u
 
 /* The display server's text clipboard: one NUL-terminated string, set and
  * gotten in 16-byte wire chunks (CLIP_SET, GUI_CLIP_MORE in word 1 while

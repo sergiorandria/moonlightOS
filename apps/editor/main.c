@@ -23,9 +23,10 @@
 
 static app_t app;
 static ed_t ed;
-static int title_dirty; /* the caption still says a different dirty state */
 
 #define ED_PATH "/note.txt"
+static char ed_name[64] = ED_PATH; /* the path Save writes; Save As repoints it */
+static int ed_save_as_pending;     /* a Save As dialog is open for us */
 #define ED_SAVE_CHUNK 40u /* document bytes per write command */
 #define ED_CMD_MAX 128u
 
@@ -35,7 +36,7 @@ static int title_dirty; /* the caption still says a different dirty state */
  * nothing to act on. */
 #define ED_CMD_NEW 1u
 #define ED_CMD_SAVE 2u
-#define ED_CMD_SAVE_AS 3u /* grayed: one fixed document path */
+#define ED_CMD_SAVE_AS 3u /* server file dialog */
 #define ED_CMD_EXIT 5u
 #define ED_CMD_UNDO 10u /* grayed */
 #define ED_CMD_CUT 11u  /* grayed */
@@ -51,14 +52,39 @@ static int title_dirty; /* the caption still says a different dirty state */
 
 static const char ed_hexdig[16] = {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
 
-/* Notepad's caption tells the user the page has unsaved edits. */
+/* Notepad's caption names the document (base name, 15 chars of caption)
+ * and tells the user the page has unsaved edits. */
+static char title_last[16];
 static void update_title(void)
 {
-    int want = ed.dirty ? 1 : 0;
-    if (want == title_dirty)
+    const char *base = ed_name;
+    const char *p;
+    char title[16];
+    uint32_t n = 0, k;
+    int same;
+    for (p = ed_name; *p != '\0'; p++)
+        if (*p == '/')
+            base = p + 1;
+    while (base[n] != '\0' && n < 13u) /* bound: caption room */
+    {
+        title[n] = base[n];
+        n++;
+    }
+    if (ed.dirty)
+    {
+        title[n++] = ' ';
+        title[n++] = '*';
+    }
+    title[n] = '\0';
+    same = 1;
+    for (k = 0; k < n; k++)
+        if (title[k] != title_last[k])
+            same = 0;
+    if (same && title_last[n] == '\0')
         return;
-    title_dirty = want;
-    app_title(&app, ed.dirty ? "Editor *" : "Editor");
+    for (k = 0; k <= n; k++)
+        title_last[k] = title[k];
+    app_title(&app, title);
 }
 
 static void paint_row(uint32_t r)
@@ -164,13 +190,14 @@ static void save_page(void)
     app_type("\x03"); /* drop any half-typed prompt line first */
     for (;;)          /* bound: total / ED_SAVE_CHUNK + 1 commands */
     {
-        const char *pre = off == 0u ? "write -x " ED_PATH " " : "write -a -x " ED_PATH " ";
-        uint32_t c = 0, n = 0;
-        while (pre[c] != '\0' && c + 1u < (uint32_t)sizeof(cmd)) /* bound: 24 */
-        {
-            cmd[c] = pre[c];
-            c++;
-        }
+        const char *verb = off == 0u ? "write -x " : "write -a -x ";
+        uint32_t c = 0, n = 0, k;
+        for (k = 0; verb[k] != '\0' && c + 1u < (uint32_t)sizeof(cmd); k++) /* bound: 24 */
+            cmd[c++] = verb[k];
+        for (k = 0; ed_name[k] != '\0' && c + 1u < (uint32_t)sizeof(cmd); k++)
+            cmd[c++] = ed_name[k]; /* bound: path length */
+        if (c + 1u < (uint32_t)sizeof(cmd))
+            cmd[c++] = ' ';
         while (n < ED_SAVE_CHUNK && off < total && c + 2u < (uint32_t)sizeof(cmd)) /* bound: 40 */
         {
             int b = ed_byte(&ed, off, 0);
@@ -287,7 +314,7 @@ static void send_menu(void)
     (void)app_menu_bar(&app, 0u, "&File");
     (void)app_menu_item(&app, 0u, 0u, ED_CMD_NEW, 0u, "&New");
     (void)app_menu_item(&app, 0u, 1u, ED_CMD_SAVE, 0u, "&Save");
-    (void)app_menu_item(&app, 0u, 2u, ED_CMD_SAVE_AS, MENU_F_DISABLE, "Save &As...");
+    (void)app_menu_item(&app, 0u, 2u, ED_CMD_SAVE_AS, 0u, "Save &As...");
     (void)app_menu_sep(&app, 0u, 3u);
     (void)app_menu_item(&app, 0u, 4u, ED_CMD_EXIT, 0u, "E&xit");
 
@@ -319,14 +346,25 @@ static int do_command(uint32_t cmd)
 {
     switch (cmd)
     {
-    case ED_CMD_NEW:
+    case ED_CMD_NEW: {
+        uint32_t k = 0;
         ed_init(&ed);
-        title_dirty = -1;
+        while (ED_PATH[k] != '\0' && k < (uint32_t)sizeof(ed_name) - 1u)
+        {
+            ed_name[k] = ED_PATH[k];
+            k++;
+        }
+        ed_name[k] = '\0';
         paint_all();
-        title_dirty = 0;
+        update_title();
         return 0;
+    }
     case ED_CMD_SAVE:
         save_page();
+        return 0;
+    case ED_CMD_SAVE_AS:
+        if (app_file_dialog(&app, GUI_FDLG_SAVE) == 0)
+            ed_save_as_pending = 1;
         return 0;
     case ED_CMD_DELETE:
     {
@@ -362,10 +400,8 @@ int app_main(void)
     app_event_t ev;
 
     ed_init(&ed);
-    title_dirty = -1;
     if (app_open_menu(&app, (uint32_t)ED_CLIENT_W, (uint32_t)ED_CLIENT_H, "Editor") != 0)
         return 1;
-    title_dirty = 0;
     send_menu();
     paint_all();
 
@@ -378,6 +414,29 @@ int app_main(void)
         case GUI_EV_COMMAND:
             if (do_command((uint32_t)ev.w[2]) < 0)
                 return 0;
+            break;
+        case GUI_EV_FILEDLG:
+            /* The Save As answer: on OK, fetch the path, repoint Save at
+             * it and write the page there. Cancel changes nothing. */
+            if (ed_save_as_pending)
+            {
+                ed_save_as_pending = 0;
+                if ((uint32_t)ev.w[2] == GUI_FDLG_OK)
+                {
+                    char path[128];
+                    if (app_file_name(&app, path, (uint32_t)sizeof(path)) > 0)
+                    {
+                        uint32_t k = 0;
+                        while (path[k] != '\0' && k < (uint32_t)sizeof(ed_name) - 1u)
+                        {
+                            ed_name[k] = path[k];
+                            k++;
+                        }
+                        ed_name[k] = '\0';
+                        save_page();
+                    }
+                }
+            }
             break;
         case GUI_EV_MOUSE_DOWN:
             if (app_ev_button(&ev) != 1u)
