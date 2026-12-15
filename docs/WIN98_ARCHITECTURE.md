@@ -400,6 +400,19 @@ Four increments were driven by the Win98 evidence rather than by taste:
     read-back service yet, so Open returns a name an app must still open
     itself; the dialog exists for the naming half, which is the half the
     fixed tree can honestly show. Geometry pinned by `tests/test_gui.c`.
+13. **File-contents readback.** There is still no read service — the
+    shell owns the only file table and apps cannot IPC into it — so the
+    display server reads through the console it already renders:
+    `GUI_RPC_FILE_READ` carries a path (CLIP-shaped chunks), the server
+    types the shell applet's new `cat -x <path>` hex mode at the prompt,
+    and a shadow of the console grid (plus rows scrolled off during the
+    capture) is scanned for the `MOONREAD` marker pair and decoded
+    (`gui/readback.h`, host-pinned). `GUI_EV_FILEREAD` answers, bytes come
+    back over `GUI_RPC_FILE_READ_GET`. Editor's Open… completes the loop:
+    dialog → readback → document, named by its path, with a message box
+    on failure. Costs, honestly: the typed command and its hex scroll
+    through the user's terminal, one capture runs at a time, and the
+    budget is the shell table's own 1024-byte file cap.
 
 ## 6. What is deliberately not copied
 
@@ -424,8 +437,9 @@ Four increments were driven by the Win98 evidence rather than by taste:
 
 All four increments this list carried are built: the window-class
 registry (§5.9), the message shapes (§5.10), the clipboard service
-(§5.11) and the common file dialog (§5.12). What remains on the table
-is deliberately not Win98-shaped: a file-contents read service (so Open
-can load, not just name), clipboard format lists beyond text, and
+(§5.11) and the common file dialog (§5.12) — and the readback that
+makes its Open mode load (§5.13). What remains on the table
+is deliberately not Win98-shaped: a real read service in place of the
+console capture, clipboard format lists beyond text, and
 drag-and-drop. Each would be its own increment, argued on its own
 evidence rather than by analogy.

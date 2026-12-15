@@ -63,6 +63,7 @@
 #include "input.h"
 #include "pci.h"
 #include "rect.h"
+#include "readback.h"
 #include "services/ipc_helpers.h"
 #include "services/ipc_protocol.h"
 #include "services/v2_uabi.h" /* syscall numbers + ecall stubs, shared */
@@ -439,6 +440,71 @@ static void glyph_span(uint32_t *base, uint32_t stride, uint32_t x, uint32_t y,
  * to, so cursor erases and scrolled-in rows match instead of guessing. */
 static uint32_t con_bg = 0x000000u;
 
+/* ---- file readback capture ---------------------------------------------- *
+ * The display server renders every console glyph, so a file read can be
+ * observed in that stream: FILE_READ types `cat -x <path>` (the shell's
+ * hex mode between MOONREAD markers, gui/readback.h) and this state
+ * watches the shadow grid below for the end marker. Rows the terminal
+ * scrolls off the top during a capture are kept in frd_hist (row-stride
+ * CONSOLE_GRID_COLS) so a long hex dump still parses whole. The capture
+ * times out after a few tray-clock ticks (the loop's 1 Hz wake), so a
+ * wedged shell can never hang the requesting app's event. */
+static void gui_send_event(unsigned long tid, uint32_t tag, uint32_t a,
+                           uint32_t b, uint32_t c);
+static char con_grid[CONSOLE_GRID_ROWS][CONSOLE_GRID_COLS];
+#define FRD_HIST_ROWS 80u
+static char frd_hist[FRD_HIST_ROWS][CONSOLE_GRID_COLS];
+static uint8_t frd_buf[GUI_FRD_MAX];
+static uint32_t frd_len;
+static int frd_active;
+static uint32_t frd_hist_rows;
+static uint32_t frd_ticks;
+static uint32_t frd_win;
+static unsigned long frd_owner;
+
+static void frd_finish(uint32_t result)
+{
+    unsigned long owner = frd_owner;
+    uint32_t win = frd_win;
+    frd_active = 0;
+    if (result != GUI_READ_OK)
+        frd_len = 0u;
+    if (owner != 0u)
+        gui_send_event(owner, GUI_EV_FILEREAD, win, result, frd_len);
+}
+
+/* The end marker just landed in the grid: snapshot the live grid after
+ * the scrolled-off history and let the parser decode the lot. */
+static void frd_scan_finish(void)
+{
+    uint32_t r, c;
+    for (r = 0; r < (uint32_t)CONSOLE_GRID_ROWS && frd_hist_rows < FRD_HIST_ROWS; r++)
+    {
+        for (c = 0; c < (uint32_t)CONSOLE_GRID_COLS; c++) /* bound: COLS */
+            frd_hist[frd_hist_rows][c] = con_grid[r][c];
+        frd_hist_rows++;
+    }
+    {
+        int rc = rb_scan(&frd_hist[0][0], frd_hist_rows, (uint32_t)CONSOLE_GRID_COLS,
+                         frd_buf, (uint32_t)GUI_FRD_MAX, &frd_len);
+        if (rc == 1)
+            frd_finish(GUI_READ_OK);
+        else if (rc == 0)
+            frd_finish(GUI_READ_ERR);
+        /* rc < 0 with an end marker present means the decode itself was
+         * malformed (odd nibble / over cap): report the error, not a hang. */
+        else
+            frd_finish(GUI_READ_ERR);
+    }
+}
+
+/* One tray-clock tick (1 Hz): a capture older than a few ticks failed. */
+static void frd_tick(void)
+{
+    if (frd_active && ++frd_ticks > 4u)
+        frd_finish(GUI_READ_ERR);
+}
+
 static inline int con_cell_ok(uint32_t col, uint32_t row)
 {
     return col < (uint32_t)CONSOLE_GRID_COLS && row < (uint32_t)CONSOLE_GRID_ROWS;
@@ -475,6 +541,19 @@ static void con_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rg
      * which a shrink may have made smaller than the grid. */
     if (surf_pool_live(&surf_pool, WM_CONSOLE_ID))
         surf_fill_rect(WM_CONSOLE_ID, x, y, x1 - x, y1 - y, rgb);
+    /* Shadow grid (readback capture): a fill blanks the cells it covers. */
+    {
+        uint32_t cx0 = x / FONT_W, cy0 = y / FONT_H;
+        uint32_t cx1 = (x1 - 1u) / FONT_W, cy1 = (y1 - 1u) / FONT_H;
+        uint32_t cx, cy;
+        if (cx1 >= (uint32_t)CONSOLE_GRID_COLS)
+            cx1 = (uint32_t)CONSOLE_GRID_COLS - 1u;
+        if (cy1 >= (uint32_t)CONSOLE_GRID_ROWS)
+            cy1 = (uint32_t)CONSOLE_GRID_ROWS - 1u;
+        for (cy = cy0; cy <= cy1; cy++) /* bound: GRID_ROWS */
+            for (cx = cx0; cx <= cx1; cx++) /* bound: GRID_COLS */
+                con_grid[cy][cx] = ' ';
+    }
 }
 
 /* Scroll the box up by n text rows in one pass (destination rows are above
@@ -505,6 +584,24 @@ static void con_scroll_n(uint32_t n)
         }
     }
     con_fill(0, rows, (uint32_t)CONSOLE_PX_W, shift, con_bg);
+    /* Shadow grid: rows scrolled off the top are kept for a running
+     * readback capture, the rest shift up with the pixels. */
+    {
+        uint32_t k, q;
+        if (frd_active)
+            for (k = 0; k < n && frd_hist_rows < FRD_HIST_ROWS; k++)
+            {
+                for (q = 0; q < (uint32_t)CONSOLE_GRID_COLS; q++) /* bound: COLS */
+                    frd_hist[frd_hist_rows][q] = con_grid[k][q];
+                frd_hist_rows++;
+            }
+        for (k = 0; k + n < (uint32_t)CONSOLE_GRID_ROWS; k++) /* bound: GRID_ROWS */
+            for (q = 0; q < (uint32_t)CONSOLE_GRID_COLS; q++) /* bound: COLS */
+                con_grid[k][q] = con_grid[k + n][q];
+        for (; k < (uint32_t)CONSOLE_GRID_ROWS; k++)
+            for (q = 0; q < (uint32_t)CONSOLE_GRID_COLS; q++) /* bound: COLS */
+                con_grid[k][q] = ' ';
+    }
     frame_dirty = 1;
 }
 
@@ -523,6 +620,11 @@ static void con_glyph(char c, uint32_t col, uint32_t row, uint32_t fg, uint32_t 
     if (!base || st == 0u)
         return;
     glyph_at(base, st, con_px_x(col), con_px_y(row), c, fg, bg);
+    if (col < (uint32_t)CONSOLE_GRID_COLS && row < (uint32_t)CONSOLE_GRID_ROWS)
+        con_grid[row][col] = c;
+    if (frd_active && row < (uint32_t)CONSOLE_GRID_ROWS &&
+        rb_row_contains(con_grid[row], (uint32_t)CONSOLE_GRID_COLS, RB_END))
+        frd_scan_finish();
     frame_dirty = 1;
 }
 
@@ -1060,6 +1162,90 @@ static void clip_get(uint32_t off, unsigned long sender, int silent)
     window_reply(sender, (long)v, silent);
 }
 
+/* ---- file readback (path in, captured bytes out) ------------------------ *
+ * The path arrives in CLIP-shaped chunks; the commit types
+ * `cat -x <path>` at the console prompt through the ordinary key path and
+ * arms the capture (state above, at the console painters). One capture at
+ * a time: a second commit while one runs is refused. The typed command
+ * scrolls through the user's terminal like any shell command typed for
+ * them — visible, and the price of having no read service. */
+static char frd_path[64];
+static uint32_t frd_path_len;
+static int frd_path_pending;
+static unsigned long frd_path_from;
+
+static void frd_begin(const char *path, uint32_t win, unsigned long sender)
+{
+    uint32_t i;
+    static const char pre[] = "cat -x ";
+    frd_active = 1;
+    frd_hist_rows = 0u;
+    frd_ticks = 0u;
+    frd_len = 0u;
+    frd_win = win;
+    frd_owner = sender;
+    for (i = 0; pre[i] != '\0'; i++) /* bound: 7 */
+        gui_send_key_event(0, (uint32_t)(uint8_t)pre[i], 0u, 1u);
+    for (i = 0; path[i] != '\0'; i++) /* bound: path cap */
+        gui_send_key_event(0, (uint32_t)(uint8_t)path[i], 0u, 1u);
+    gui_send_key_event(0, (uint32_t)'\n', 0u, 1u);
+}
+
+static void frd_chunk(uint32_t flags, uint64_t lo, uint64_t hi,
+                      uint32_t win, unsigned long sender, int silent)
+{
+    uint32_t i;
+
+    if (frd_active)
+    {
+        window_reply(sender, GUI_R_DENY, silent);
+        return;
+    }
+    if (!frd_path_pending || frd_path_from != sender)
+    {
+        frd_path_pending = 1;
+        frd_path_from = sender;
+        frd_path_len = 0u;
+        frd_path[0] = '\0';
+    }
+    for (i = 0; i < 16u; i++) /* bound: 16 wire bytes */
+    {
+        uint64_t w = (i < 8u) ? lo : hi;
+        char c = (char)((w >> (8u * (i & 7u))) & 0xFFu);
+        if (c == '\0')
+            break;
+        if (frd_path_len < (uint32_t)sizeof(frd_path) - 1u)
+            frd_path[frd_path_len++] = c;
+    }
+    frd_path[frd_path_len] = '\0';
+
+    if ((flags & GUI_CLIP_MORE) != 0u)
+    {
+        window_reply(sender, GUI_R_OK, silent);
+        return;
+    }
+    frd_path_pending = 0;
+    if (frd_path_len == 0u)
+    {
+        window_reply(sender, GUI_R_DENY, silent);
+        return;
+    }
+    frd_begin(frd_path, win, sender);
+    window_reply(sender, GUI_R_OK, silent);
+}
+
+static void frd_get(uint32_t off, unsigned long sender, int silent)
+{
+    uint64_t v = (uint64_t)frd_len << 48;
+    uint32_t i;
+
+    if (off > frd_len)
+        off = frd_len;
+    for (i = 0; i < 6u && off + i < frd_len; i++) /* bound: 6 */
+        v |= (uint64_t)frd_buf[off + i] << (8u * i);
+    window_reply(sender, (long)v, silent);
+}
+
 /* The common file dialog (defined with the other chrome modals below, ahead
  * of the registry table): the RPC points here. */
 static int chrome_win_modal_open(void);
@@ -1541,6 +1727,14 @@ static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
     else if (tag == GUI_RPC_FILEDLG_GET)
     {
         fdlg_get(w1, sender, silent);
+    }
+    else if (tag == GUI_RPC_FILE_READ)
+    {
+        frd_chunk(w1, gui_rq(m, 16), gui_rq(m, 24), id, sender, silent);
+    }
+    else if (tag == GUI_RPC_FILE_READ_GET)
+    {
+        frd_get(w1, sender, silent);
     }
     else
     {
@@ -3153,9 +3347,12 @@ static int fdlg_accept(void)
         return 0;
     chosen[n] = '\0';
 
-    if (fdlg_mode == GUI_FDLG_OPEN)
+    if (fdlg_mode == GUI_FDLG_OPEN && chosen[0] != '/')
     {
-        /* The chosen base name must be a live file in this folder. */
+        /* A relative name must be a live file in this folder. An absolute
+         * path is taken as typed: the dialog's tree is the fixed explorer
+         * table, while real files live in the shell's table, and the
+         * readback capture surfaces the shell's own verdict. */
         const char *base = chosen;
         const char *p = chosen;
         uint32_t r;
@@ -4602,6 +4799,7 @@ void gui_main(void)
         {
             if (tray_clock_sync())
                 frame_dirty = 1;
+            frd_tick();
         }
 
         /* A silent paint batch holds its composite until the COMPOSE that

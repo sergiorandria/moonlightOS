@@ -7,10 +7,14 @@
  *
  * SAVE is the one way out of the page, and it goes through the shell like
  * every other privileged action on this desktop: the document is serialised
- * to hex and typed at the prompt as `write [-a] -x /note.txt <bytes>`. The
- * console accepts key events from any service (that is how the server typed
- * for the hosted editor too), so the app needs no new privilege - only the
- * pacing in app_type(), which puts one character on the console per slice.
+ * to hex and typed at the prompt as `write [-a] -x <name> <bytes>`, where
+ * <name> is the document's path (Save As repoints it through the server
+ * file dialog). The console accepts key events from any service (that is
+ * how the server typed for the hosted editor too), so the app needs no new
+ * privilege - only the pacing in app_type(), which puts one character on
+ * the console per slice. OPEN is the same path backwards: the server
+ * types `cat -x <path>` and captures the hex off its own render stream
+ * (gui/readback.h), so the page fills from the shell's file table.
  *
  * The page is a grid: the caret and the click hit test both use
  * ED_CELL_W/ED_CELL_H, so the glyphs are drawn one per fixed cell
@@ -27,6 +31,9 @@ static ed_t ed;
 #define ED_PATH "/note.txt"
 static char ed_name[64] = ED_PATH; /* the path Save writes; Save As repoints it */
 static int ed_save_as_pending;     /* a Save As dialog is open for us */
+static int ed_open_pending;        /* an Open dialog is open for us */
+static int ed_read_pending;        /* a FILE_READ capture is running for us */
+static char ed_read_path[64];      /* path the running read will name the doc */
 #define ED_SAVE_CHUNK 40u /* document bytes per write command */
 #define ED_CMD_MAX 128u
 
@@ -37,6 +44,7 @@ static int ed_save_as_pending;     /* a Save As dialog is open for us */
 #define ED_CMD_NEW 1u
 #define ED_CMD_SAVE 2u
 #define ED_CMD_SAVE_AS 3u /* server file dialog */
+#define ED_CMD_OPEN 4u    /* server file dialog + readback */
 #define ED_CMD_EXIT 5u
 #define ED_CMD_UNDO 10u /* grayed */
 #define ED_CMD_CUT 11u  /* grayed */
@@ -307,16 +315,47 @@ static void paste_clip(void)
     repaint_after(0, 0, 1);
 }
 
+/* Load readback bytes as the new document: fresh page, lines split on
+ * '\n', printable ASCII inserted at the caret (the model refuses what
+ * does not fit, exactly as fast typing would). The path becomes the
+ * document's name, so Save writes back where it came from. */
+static void load_readback(const uint8_t *data, uint32_t len)
+{
+    uint32_t i, k = 0;
+    ed_init(&ed);
+    for (i = 0; i < len; i++) /* bound: GUI_FRD_MAX */
+    {
+        char c = (char)data[i];
+        if (c == '\n')
+        {
+            if (!ed_newline(&ed))
+                break;
+        }
+        else if (c >= ' ' && c < 0x7F)
+            (void)ed_insert(&ed, c);
+    }
+    while (ed_read_path[k] != '\0' && k < (uint32_t)sizeof(ed_name) - 1u)
+    {
+        ed_name[k] = ed_read_path[k];
+        k++;
+    }
+    ed_name[k] = '\0';
+    ed.dirty = 0u;
+    paint_all();
+    update_title();
+}
+
 /* Declare the Notepad-shaped menu. Records are sent in paint order: a bar,
  * then its rows, so the server's item indexes match the template. */
 static void send_menu(void)
 {
     (void)app_menu_bar(&app, 0u, "&File");
     (void)app_menu_item(&app, 0u, 0u, ED_CMD_NEW, 0u, "&New");
-    (void)app_menu_item(&app, 0u, 1u, ED_CMD_SAVE, 0u, "&Save");
-    (void)app_menu_item(&app, 0u, 2u, ED_CMD_SAVE_AS, 0u, "Save &As...");
-    (void)app_menu_sep(&app, 0u, 3u);
-    (void)app_menu_item(&app, 0u, 4u, ED_CMD_EXIT, 0u, "E&xit");
+    (void)app_menu_item(&app, 0u, 1u, ED_CMD_OPEN, 0u, "&Open...");
+    (void)app_menu_item(&app, 0u, 2u, ED_CMD_SAVE, 0u, "&Save");
+    (void)app_menu_item(&app, 0u, 3u, ED_CMD_SAVE_AS, 0u, "Save &As...");
+    (void)app_menu_sep(&app, 0u, 4u);
+    (void)app_menu_item(&app, 0u, 5u, ED_CMD_EXIT, 0u, "E&xit");
 
     (void)app_menu_bar(&app, 1u, "&Edit");
     (void)app_menu_item(&app, 1u, 0u, ED_CMD_UNDO, MENU_F_DISABLE, "&Undo");
@@ -365,6 +404,10 @@ static int do_command(uint32_t cmd)
     case ED_CMD_SAVE_AS:
         if (app_file_dialog(&app, GUI_FDLG_SAVE) == 0)
             ed_save_as_pending = 1;
+        return 0;
+    case ED_CMD_OPEN:
+        if (app_file_dialog(&app, GUI_FDLG_OPEN) == 0)
+            ed_open_pending = 1;
         return 0;
     case ED_CMD_DELETE:
     {
@@ -416,8 +459,9 @@ int app_main(void)
                 return 0;
             break;
         case GUI_EV_FILEDLG:
-            /* The Save As answer: on OK, fetch the path, repoint Save at
-             * it and write the page there. Cancel changes nothing. */
+            /* File dialog answers. Save As: fetch the path, repoint Save
+             * at it and write there. Open: fetch the path and start the
+             * readback capture (GUI_EV_FILEREAD completes it). */
             if (ed_save_as_pending)
             {
                 ed_save_as_pending = 0;
@@ -435,6 +479,51 @@ int app_main(void)
                         ed_name[k] = '\0';
                         save_page();
                     }
+                }
+            }
+            else if (ed_open_pending)
+            {
+                ed_open_pending = 0;
+                if ((uint32_t)ev.w[2] == GUI_FDLG_OK)
+                {
+                    char path[128];
+                    if (app_file_name(&app, path, (uint32_t)sizeof(path)) > 0 &&
+                        app_file_read(&app, path) == 0)
+                    {
+                        uint32_t k = 0;
+                        while (path[k] != '\0' && k < (uint32_t)sizeof(ed_read_path) - 1u)
+                        {
+                            ed_read_path[k] = path[k];
+                            k++;
+                        }
+                        ed_read_path[k] = '\0';
+                        ed_read_pending = 1;
+                    }
+                }
+            }
+            break;
+        case GUI_EV_FILEREAD:
+            if (ed_read_pending)
+            {
+                ed_read_pending = 0;
+                if ((uint32_t)ev.w[2] == GUI_READ_OK)
+                {
+                    static uint8_t data[GUI_FRD_MAX];
+                    int n = app_file_read_get(&app, data, (uint32_t)sizeof(data));
+                    if (n >= 0)
+                        load_readback(data, (uint32_t)n);
+                }
+                else
+                {
+                    char msg[96];
+                    uint32_t k = 0, j;
+                    const char *pre = "Cannot open ";
+                    for (j = 0; pre[j] != '\0' && k < (uint32_t)sizeof(msg) - 1u; j++)
+                        msg[k++] = pre[j];
+                    for (j = 0; ed_read_path[j] != '\0' && k < (uint32_t)sizeof(msg) - 1u; j++)
+                        msg[k++] = ed_read_path[j];
+                    msg[k] = '\0';
+                    (void)app_message(&app, msg, 0);
                 }
             }
             break;

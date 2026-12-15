@@ -616,7 +616,7 @@ static inline void sh_cat_emit(const char *data, int len, int opt_b, int opt_n, 
 
 static inline int cmd_cat(int argc, char **argv)
 {
-    int opt_n = 0, opt_b = 0, opt_s = 0, opt_e = 0;
+    int opt_n = 0, opt_b = 0, opt_s = 0, opt_e = 0, opt_x = 0;
     int start = 1;
 
     while (start < argc && argv[start][0] == '-' && argv[start][1] != '\0' &&
@@ -626,6 +626,9 @@ static inline int cmd_cat(int argc, char **argv)
         {
             switch (argv[start][k])
             {
+            case 'x': /* readback hex mode (gui/readback.h): markers + hex */
+                opt_x = 1;
+                break;
             case 'n':
                 opt_n = 1;
                 break;
@@ -686,7 +689,10 @@ static inline int cmd_cat(int argc, char **argv)
         int idx = vfs_find(resolved);
         if (idx < 0 || vfs_nodes[idx].is_dir)
         {
-            sh_file_error("cat", argv[a], "No such file or directory");
+            if (opt_x)
+                sh_puts("<<MOONREAD>>\n<</MOONREAD 1>>\n"); /* gui readback: clean markers, no prose between */
+            else
+                sh_file_error("cat", argv[a], "No such file or directory");
             rc = 1;
             continue;
         }
@@ -695,7 +701,26 @@ static inline int cmd_cat(int argc, char **argv)
         int len = vfs_read_file(idx, buf, sizeof(buf));
         if (len < 0)
         {
+            if (opt_x)
+                sh_puts("<<MOONREAD>>\n<</MOONREAD 1>>\n");
             rc = 1;
+            continue;
+        }
+        if (opt_x)
+        {
+            /* Hex dump between markers for the display server's readback
+             * capture (userspace/gui/readback.h): 16 bytes per line. */
+            static const char hexd[] = "0123456789abcdef";
+            int i2;
+            sh_puts("<<MOONREAD>>\n");
+            for (i2 = 0; i2 < len; i2++)
+            {
+                sh_putc(hexd[((uint8_t)buf[i2] >> 4) & 0xF]);
+                sh_putc(hexd[(uint8_t)buf[i2] & 0xF]);
+                if ((i2 & 15) == 15 || i2 + 1 == len)
+                    sh_putc('\n');
+            }
+            sh_puts("<</MOONREAD 0>>\n");
             continue;
         }
         sh_cat_emit(buf, len, opt_b, opt_n, opt_s, opt_e, &lineno, &prev_blank);

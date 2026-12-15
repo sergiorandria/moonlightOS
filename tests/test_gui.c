@@ -7,6 +7,7 @@
 #include "../userspace/gui/surf.h"
 #include "../userspace/gui/chrome.h"
 #include "../userspace/gui/chrome_win.h"
+#include "../userspace/gui/readback.h"
 #include "../userspace/gui/cursor.h"
 #include "../userspace/gui/wm.h"
 #include "../userspace/gui/display.h"
@@ -213,6 +214,39 @@ int main(void) {
     cw_open_flags[1] = 0; /* fall back down the stack */
     CHECK(chrome_win_pick(cw_fake, 3, CHROME_WIN_ANY) == 0);
     cw_open_flags[0] = 0;
+
+    /* Readback parser: markers + hex decode over a synthetic grid. */
+    {
+        static char grid[8][80];
+        static uint8_t out[64];
+        uint32_t len = 99u, r;
+        for (r = 0; r < 8u; r++)
+            memset(grid[r], ' ', 80);
+        memcpy(grid[1], "<<MOONREAD>>", 12);
+        memcpy(grid[2], "48656c6c6f", 10); /* "Hello" */
+        memcpy(grid[3], "<</MOONREAD 0>>", 15);
+        CHECK(rb_scan(&grid[0][0], 8, 80, out, (uint32_t)sizeof(out), &len) == 1);
+        CHECK(len == 5u && memcmp(out, "Hello", 5) == 0);
+        /* error marker */
+        memcpy(grid[3], "<</MOONREAD 1>>", 15);
+        CHECK(rb_scan(&grid[0][0], 8, 80, out, (uint32_t)sizeof(out), &len) == 0);
+        /* no end marker yet: incomplete */
+        memset(grid[3], ' ', 80);
+        CHECK(rb_scan(&grid[0][0], 8, 80, out, (uint32_t)sizeof(out), &len) == -1);
+        /* uppercase hex + spaces between nibbles decode the same */
+        memcpy(grid[2], "48 65 6C 6C 6F", 14);
+        memcpy(grid[3], "xx <</MOONREAD 0>> yy", 21);
+        CHECK(rb_scan(&grid[0][0], 8, 80, out, (uint32_t)sizeof(out), &len) == 1);
+        CHECK(len == 5u && memcmp(out, "Hello", 5) == 0);
+        /* odd nibble: incomplete, never partial garbage */
+        memcpy(grid[2], "486", 3);
+        CHECK(rb_scan(&grid[0][0], 8, 80, out, (uint32_t)sizeof(out), &len) == -1);
+        /* no begin marker at all */
+        memset(grid[1], ' ', 80);
+        CHECK(rb_scan(&grid[0][0], 8, 80, out, (uint32_t)sizeof(out), &len) == -1);
+        CHECK(rb_hexval('0') == 0 && rb_hexval('9') == 9 && rb_hexval('a') == 10 &&
+              rb_hexval('F') == 15 && rb_hexval('g') == -1 && rb_hexval(' ') == -1);
+    }
     CHECK(CHROME_H == 24 && CHROME_BORDER == 3 && CHROME_TASKBAR_H == 30);
     CHECK(CHROME_WORK_H == 570);            /* taskbar band is never window space */
     CHECK(CHROME_BTN == 18 && CHROME_BTN_GAP == 2);
@@ -601,6 +635,9 @@ int main(void) {
           GUI_EV_FILEDLG == 0xE00Cu);
     CHECK(GUI_FDLG_OPEN == 1u && GUI_FDLG_SAVE == 2u &&
           GUI_FDLG_OK == 1u && GUI_FDLG_CANCEL == 2u);
+    CHECK(GUI_RPC_FILE_READ == 29u && GUI_RPC_FILE_READ_GET == 30u &&
+          GUI_EV_FILEREAD == 0xE00Du);
+    CHECK(GUI_READ_OK == 1u && GUI_READ_ERR == 2u && GUI_FRD_MAX == 1024u);
     CHECK(GUI_MBOX_OK == 1u && GUI_MBOX_CANCEL == 2u);
     /* Silent paint rides a tag bit, so masking it must give the tag back and
      * leave the id in word 0 untouched: an app batches calls by ASEND with

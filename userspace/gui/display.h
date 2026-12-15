@@ -111,6 +111,8 @@
 #define GUI_RPC_CLIP_GET 26u
 #define GUI_RPC_FILEDLG 27u
 #define GUI_RPC_FILEDLG_GET 28u
+#define GUI_RPC_FILE_READ 29u
+#define GUI_RPC_FILE_READ_GET 30u
 #define GUI_RPC_DRAIN 22u
 #define GUI_RPC_WM_MENU 23u
 #define GUI_RPC_WM_MSG 24u
@@ -174,6 +176,18 @@
 #define GUI_FDLG_SAVE 2u
 #define GUI_FDLG_OK 1u
 #define GUI_FDLG_CANCEL 2u
+
+/* File-contents readback (no read service exists; the shell owns the file
+ * table, so the display server types `cat -x <path>` at the prompt and
+ * captures the hex markers off its own console render stream — see
+ * gui/readback.h). GUI_RPC_FILE_READ carries the path in 16-byte chunks
+ * (GUI_CLIP_MORE shape); the commit starts the capture. The answer is
+ * GUI_EV_FILEREAD [tag, id, GUI_READ_OK/GUI_READ_ERR, byte count], and the
+ * bytes are fetched with GUI_RPC_FILE_READ_GET exactly like CLIP_GET. */
+#define GUI_EV_FILEREAD 0xE00Du
+#define GUI_READ_OK 1u
+#define GUI_READ_ERR 2u
+#define GUI_FRD_MAX 1024u /* capture cap (the shell table's own file cap) */
 
 /* The display server's text clipboard: one NUL-terminated string, set and
  * gotten in 16-byte wire chunks (CLIP_SET, GUI_CLIP_MORE in word 1 while
