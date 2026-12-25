@@ -23,11 +23,14 @@ jobs:
             --source-root /tmp/cheri-work --output-root /tmp/cheri-work/output
           # --skip-sdk: no sdk sysroot tree; the find-based check below is
           # authoritative. A bare `ls` here exits 2 and kills the job
-          # before that check ever runs.
-          find /tmp/cheri-work/output -name clang -type f -exec ls -lh {} \; || true
+          # before that check ever runs. NB no `-type f`: sdk/bin/clang
+          # is a SYMLINK to clang-17, which -type f silently skips
+          # (the 2026-12-25 run built LLVM fine, then found nothing).
+          find /tmp/cheri-work/output -name clang \( -type f -o -type l \) -exec ls -lh {} \; || true
       - name: Check CHERI clang (required)
         run: |
-          CHERI_CC=$(find /tmp/cheri-work -name clang -type f | head -n1)
+          CHERI_CC=/tmp/cheri-work/output/sdk/bin/clang
+          [ -x "$CHERI_CC" ] || CHERI_CC=$(find /tmp/cheri-work -name clang \( -type f -o -type l \) | head -n1)
           if [ -z "$CHERI_CC" ] || [ ! -x "$CHERI_CC" ]; then
             echo "::error::CHERI clang not found after cheribuild — toolchain required for v2 CI"
             exit 1
@@ -37,7 +40,8 @@ jobs:
           $CHERI_CC -march=rv64imacxcheri -E -dM - < /dev/null | head -n 20
       - name: Build kernel with CHERI toolchain (required)
         run: |
-          CHERI_CC=$(find /tmp/cheri-work -name clang -type f | head -n1)
+          CHERI_CC=/tmp/cheri-work/output/sdk/bin/clang
+          [ -x "$CHERI_CC" ] || CHERI_CC=$(find /tmp/cheri-work -name clang \( -type f -o -type l \) | head -n1)
           if [ -z "$CHERI_CC" ] || [ ! -x "$CHERI_CC" ]; then
             echo "::error::CHERI toolchain not found — failing job (was previously swallowed with exit 0)"
             exit 1
