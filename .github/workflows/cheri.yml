@@ -1,8 +1,14 @@
 name: cheri-toolchain
 on: [push, pull_request]
+# A newer push supersedes a multi-hour LLVM build; cancel the stale run
+# instead of letting two cheribuilds race to the 360-minute hard cap.
+concurrency:
+  group: cheri-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   cheri:
     runs-on: ubuntu-24.04 # pinned runner (R5.4), not floating latest
+    timeout-minutes: 330 # explicit: LLVM build is ~2h; fail fast vs the 360 cap
     steps:
       - uses: actions/checkout@v4
       - name: Install deps
@@ -10,14 +16,18 @@ jobs:
       - name: Build CHERI LLVM via cheribuild
         run: |
           git clone https://github.com/CTSRD-CHERI/cheribuild.git /tmp/cheribuild
-          python3 /tmp/cheribuild/cheribuild.py llvm --skip-sdk -d
-          # --skip-sdk: no output/sdk tree; the find-based check below is
+          # Explicit roots: by default cheribuild installs under
+          # ~/cheri/output, NOT inside the clone at /tmp/cheribuild — the
+          # old workflow searched the clone and could never find clang.
+          python3 /tmp/cheribuild/cheribuild.py llvm --skip-sdk -d \
+            --source-root /tmp/cheri-work --output-root /tmp/cheri-work/output
+          # --skip-sdk: no sdk sysroot tree; the find-based check below is
           # authoritative. A bare `ls` here exits 2 and kills the job
           # before that check ever runs.
-          find /tmp/cheribuild/output -name clang -type f -exec ls -lh {} \; || true
+          find /tmp/cheri-work/output -name clang -type f -exec ls -lh {} \; || true
       - name: Check CHERI clang (required)
         run: |
-          CHERI_CC=$(find /tmp/cheribuild -name clang -type f | head -n1)
+          CHERI_CC=$(find /tmp/cheri-work -name clang -type f | head -n1)
           if [ -z "$CHERI_CC" ] || [ ! -x "$CHERI_CC" ]; then
             echo "::error::CHERI clang not found after cheribuild — toolchain required for v2 CI"
             exit 1
@@ -27,7 +37,7 @@ jobs:
           $CHERI_CC -march=rv64imacxcheri -E -dM - < /dev/null | head -n 20
       - name: Build kernel with CHERI toolchain (required)
         run: |
-          CHERI_CC=$(find /tmp/cheribuild -name clang -type f | head -n1)
+          CHERI_CC=$(find /tmp/cheri-work -name clang -type f | head -n1)
           if [ -z "$CHERI_CC" ] || [ ! -x "$CHERI_CC" ]; then
             echo "::error::CHERI toolchain not found — failing job (was previously swallowed with exit 0)"
             exit 1
