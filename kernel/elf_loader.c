@@ -9,12 +9,22 @@
 #include "elf.h"
 #include "initrd.h"
 #include "kinternal.h"
+#include "supervise.h"
 
-/* elf_loader_spawn: load initrd index into thread tid's VSpace.
- * On success: PTEs synced, stack reset, sepc=entry, thread runnable.
- * On failure: prints the caller-supplied fail suffix, thread keeps its
- * stub entry. Returns 1 on success, 0 on failure. */
-int elf_loader_spawn(const char *name, unsigned index, unsigned tid, const char *fail)
+/* Respawn registry (supervise.h): boot spawns of eligible tids record
+ * their image here; elf_loader_respawn() re-runs the spawn within budget
+ * after a fatal fault or deliberate exit. */
+typedef struct
+{
+    const char *name;
+    const char *fail;
+    unsigned index;
+    v2_respawn_state_t state;
+} v2_respawn_entry_t;
+
+static v2_respawn_entry_t respawn_tab[NTHREADS];
+
+static int elf_spawn_impl(const char *name, unsigned index, unsigned tid, const char *fail)
 {
     /* Footgun guard: callers must name a real slot (all current callers
      * pass literals, and INVOKE SPAWN/FORK allocate internally, but a
@@ -43,4 +53,48 @@ int elf_loader_spawn(const char *name, unsigned index, unsigned tid, const char 
     kputs(fail);
     kputs("\n");
     return 0;
+}
+
+/* elf_loader_spawn: load initrd index into thread tid's VSpace.
+ * On success: PTEs synced, stack reset, sepc=entry, thread runnable.
+ * On failure: prints the caller-supplied fail suffix, thread keeps its
+ * stub entry. Returns 1 on success, 0 on failure. Supervised tids
+ * (supervise.h) are registered for respawn with a fresh budget. */
+int elf_loader_spawn(const char *name, unsigned index, unsigned tid, const char *fail)
+{
+    if (tid < (unsigned)NTHREADS && v2_respawn_register(&respawn_tab[tid].state, tid))
+    {
+        respawn_tab[tid].name = name;
+        respawn_tab[tid].fail = fail;
+        respawn_tab[tid].index = index;
+    }
+    return elf_spawn_impl(name, index, tid, fail);
+}
+
+/* Respawn a dead supervised service from its boot image. The caller must
+ * have reclaimed the slot first (fault path and park-exit path do).
+ * Consumes one budget unit per attempt, success or not, so a
+ * deterministically crashing image stops being retried. Returns 1 when
+ * the thread is runnable again. */
+int elf_loader_respawn(unsigned tid)
+{
+    v2_respawn_entry_t *e;
+    if (tid >= (unsigned)NTHREADS)
+        return 0;
+    e = &respawn_tab[tid];
+    if (!e->state.registered)
+        return 0;
+    if (!v2_respawn_consume(&e->state, tid))
+    {
+        kputs("[supervise] tid=");
+        kputdec((unsigned long)tid);
+        kputs(" respawn budget exhausted; stays dead\n");
+        return 0;
+    }
+    kputs("[supervise] tid=");
+    kputdec((unsigned long)tid);
+    kputs(" respawn: ");
+    kputs(e->name);
+    kputs("\n");
+    return elf_spawn_impl(e->name, e->index, tid, e->fail);
 }

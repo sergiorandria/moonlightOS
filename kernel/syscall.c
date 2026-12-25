@@ -442,6 +442,11 @@ void s_trap_handler(uint64_t cause, uctx_t *ctx)
          * so ~10 faults exhaust the pool. Reclaim it here (same teardown
          * QDESTROY uses) and leave the slot T_DEAD/reusable. */
         (void)v2_tid_reclaim((unsigned long)cur);
+        /* Supervision (supervise.h): a stateless boot service (mem_server,
+         * console, tty, net, gui) respawns fresh from its initrd image
+         * within budget instead of leaving the box permanently degraded.
+         * Key-holding services (vault, cryptblk) are never respawned. */
+        (void)elf_loader_respawn((unsigned)cur);
         int n = pick_next();
         if (n < 0)
             halt_no_runnable();

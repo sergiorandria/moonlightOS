@@ -256,6 +256,9 @@ run_test test_ctrl bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_ctrl tests/te
 run_test test_menu bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_menu tests/test_menu.c 2>&1 && /tmp/test_menu"
 run_test test_compositor bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_compositor tests/test_compositor.c 2>&1 && /tmp/test_compositor"
 run_test test_irq bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_irq tests/test_irq.c 2>&1 && /tmp/test_irq"
+# Supervision policy: stateless boot services respawn within budget;
+# vault/cryptblk (key material) and unregistered tids never do.
+run_test test_supervise bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_supervise tests/test_supervise.c 2>&1 && /tmp/test_supervise"
 run_test test_dev_leaves bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_dev_leaves tests/test_dev_leaves.c 2>&1 && /tmp/test_dev_leaves"
 # R1.4 validated DMA window + ring builder (kernel/dma_window.h pure model).
 run_test test_dma_window bash -c "gcc -Wall -Wextra -Werror -I kernel -o /tmp/test_dma_window tests/test_dma_window.c 2>&1 && /tmp/test_dma_window"
