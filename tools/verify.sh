@@ -1173,6 +1173,38 @@ else
     QEMU_STATUS="SKIP"
   fi
 fi
+# Negative-boot checks (only meaningful once the positive boot passed):
+# degraded/absent hardware must fail loudly or degrade honestly, never
+# print readiness markers for services that are not live.
+if [ "$QEMU_STATUS" = "PASS" ]; then
+  echo "[4b] negative boots (RAM floor, absent rng)"
+  # 24M: below the fixed-map floor (0x82000000); kernel must park with
+  # the RAMFLOOR FAIL marker instead of faulting obscurely in paging.
+  timeout 20 "$QEMU" -M virt -m 24M -nographic -bios default \
+    -kernel kernel/build/moonlight.elf > /tmp/v2_neg_ram.log 2>&1 || true
+  if grep -qa "RAMFLOOR: FAIL" /tmp/v2_neg_ram.log; then
+    echo "v2 negative: PASS (24M RAM floor parks loud)"
+  else
+    echo "v2 negative: FAIL (24M boot did not park with RAMFLOOR: FAIL)"
+    FAILED=$((FAILED + 1))
+  fi
+  # No virtio-rng: vault bind must fail closed (zero page) and park
+  # BEFORE its ready markers; the rest of the boot still comes up.
+  timeout 30 "$QEMU" -M virt -m 32M -nographic -bios default \
+    -kernel kernel/build/moonlight.elf \
+    -device virtio-net-device,netdev=n0 -netdev user,id=n0 \
+    -global virtio-mmio.force-legacy=off \
+    -drive file=$DISK,format=raw,if=none,id=hd0 \
+    -device virtio-blk-device,drive=hd0 -device bochs-display \
+    -device virtio-keyboard-device -device virtio-mouse-device \
+    > /tmp/v2_neg_rng.log 2>&1 || true
+  if grep -qa "Services:" /tmp/v2_neg_rng.log && ! grep -qa "RNG: up" /tmp/v2_neg_rng.log; then
+    echo "v2 negative: PASS (absent rng: boot up, vault parked without RNG: up)"
+  else
+    echo "v2 negative: FAIL (absent rng: Services present=$(grep -qac 'Services:' /tmp/v2_neg_rng.log), RNG-up present=$(grep -qac 'RNG: up' /tmp/v2_neg_rng.log))"
+    FAILED=$((FAILED + 1))
+  fi
+fi
 if [ "$FAILED" -ne 0 ]; then
   echo "FAILED=$FAILED"
   echo "=== verify done: FAIL ($FAILED failing check(s)) ==="
