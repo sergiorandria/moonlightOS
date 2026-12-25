@@ -53,7 +53,9 @@ Stage 5), `float` in kernel, dynamic loading (`dlopen`), page swapping.
 
 ```
 M-mode: OpenSBI (external, audited version pin) — PMP setup, SBI ecall gate
-S-mode: v2 kernel (verified) — traps via stvec, memory via satp, time via stime
+S-mode: v2 kernel (spec-first; model bounds bridged in CI, not a
+        refinement proof — see docs/ARCHITECTURE.md) — traps via stvec,
+        memory via satp, time via stime
 U-mode: userspace, purecap — PCC/CSP bounded per thread, DDC = nothing
 ```
 
