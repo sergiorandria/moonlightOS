@@ -20,6 +20,10 @@ void kputs(const char *s);
 void kputhex(uint64_t v);
 void kputdec(unsigned long v);
 
+/* Log ring (console.c): snapshot retained serial output oldest-first. */
+unsigned long klog_ring_snapshot(char *dst, unsigned long cap);
+unsigned long klog_ring_dropped_count(void);
+
 /* Boot-gated logging: silent once boot_log_enabled drops to 0 (after the
  * services spawn), so runtime chatter cannot flood the UART. */
 void klog(const char *s);

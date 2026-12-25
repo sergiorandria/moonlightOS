@@ -181,6 +181,13 @@ int moonlight_sysinfo(void *out, unsigned long len)
                           (long)out, (long)len);
 }
 
+int moonlight_klog(char *out, unsigned long cap)
+{
+    /* V2_INVOKE(KLOG, buf, cap): bytes copied, or negative kernel error. */
+    return (int)raw_ecall(MOONLIGHT_SYS_INVOKE, MOONLIGHT_INV_KLOG,
+                          (long)out, (long)cap);
+}
+
 #else /* host-sim: linkable no-ops for unit tests */
 #include <stdio.h>
 
@@ -237,6 +244,12 @@ int moonlight_sysinfo(void *out, unsigned long len)
     (void)out;
     (void)len;
     return -1; /* host-sim: there is no kernel to ask */
+}
+int moonlight_klog(char *out, unsigned long cap)
+{
+    (void)out;
+    (void)cap;
+    return -1; /* host-sim: there is no kernel log ring */
 }
 long moonlight_invoke(uint32_t op, long a1, long a2, long a3)
 {

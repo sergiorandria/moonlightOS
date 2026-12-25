@@ -56,6 +56,18 @@ static int sh_info_fetch(void)
            sh_info.version == ML_SYSINFO_VERSION;
 }
 
+/* dmesg hook: drain the kernel log ring (V2_INV_KLOG). The kernel
+ * requires cap to be a multiple of 8; round the caller's cap down. */
+int moonsh_dmesg(char *buf, unsigned len)
+{
+    unsigned cap = len & ~7u;
+    int n;
+    if (!buf || cap == 0)
+        return -1;
+    n = moonlight_klog(buf, cap);
+    return n > 0 ? n : -1;
+}
+
 /* Bounded appenders for the fixed-line hooks. Each copies at most cap-1
  * bytes, always NUL-terminates and returns the new length, so callers chain
  * them and hand the finished buffer to sh_puts(). Numbers reuse the engine's

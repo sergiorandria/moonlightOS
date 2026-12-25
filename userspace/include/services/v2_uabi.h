@@ -103,6 +103,9 @@
 #ifndef V2_INV_TIMEBASE
 #define V2_INV_TIMEBASE 22 /* (): rdtime Hz (DTB-derived in kernel) */
 #endif
+#ifndef V2_INV_KLOG
+#define V2_INV_KLOG 23 /* (buf, cap bytes mul of 8): kernel log ring drain */
+#endif
 
 /* ---- Per-thread frame window -------------------------------------------
  * vpn N maps VA BASE + N*4096 (kernel/ipc.h, kernel/vm.c). Kernel-validated:

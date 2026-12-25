@@ -73,6 +73,7 @@ typedef struct
 #define MOONLIGHT_INV_REVOKE 5
 #define MOONLIGHT_INV_PT_ALLOC 6
 #define MOONLIGHT_INV_SYSINFO 18 /* (a1=buf, a2=sizeof(ml_sysinfo_t)); V2_T_INIT only */
+#define MOONLIGHT_INV_KLOG 23    /* (a1=buf, a2=cap bytes mul of 8 <= 8192); V2_T_INIT only */
 /* (a1=initrd index): SPAWN that tags the child LINUX_PERSONALITY, so the
  * kernel translates its Linux syscall numbers (kernel/linux_abi.h). The
  * shell's `linux` builtin uses it to run a Linux program on demand. */
@@ -112,3 +113,9 @@ int moonlight_getc(void);
  * thread, the length does not match the ABI, or the buffer is outside the
  * caller's frame window. The host-sim build returns -1 (no kernel). */
 int moonlight_sysinfo(void *out, unsigned long len);
+
+/* Drain the kernel log ring (V2_INV_KLOG): copies up to cap bytes of
+ * retained serial output oldest-first; returns bytes copied or a
+ * negative kernel error. cap must be a multiple of 8, <= 8192.
+ * The host-sim build returns -1 (no kernel). */
+int moonlight_klog(char *out, unsigned long cap);

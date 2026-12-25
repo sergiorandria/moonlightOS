@@ -41,6 +41,7 @@ __attribute__((weak)) void moonsh_console_clear(void);
 __attribute__((weak)) int moonsh_console_mode(void);
 __attribute__((weak)) int moonsh_ps_line(char *buf, unsigned len, unsigned *cursor);
 __attribute__((weak)) int moonsh_mem_status(char *buf, unsigned len);
+__attribute__((weak)) int moonsh_dmesg(char *buf, unsigned len);
 __attribute__((weak)) int moonsh_ipc_status(char *buf, unsigned len);
 __attribute__((weak)) int moonsh_kill_tid(long tid, int op);
 __attribute__((weak)) int moonsh_nice_tid(long tid, int prio);
@@ -2411,12 +2412,25 @@ static inline int cmd_dmesg(int argc, char **argv)
     char pbuf[VFS_FILE_MAX];
     vfs_read_proc("version", pbuf, sizeof(pbuf));
     sh_puts(pbuf);
-    /* No kernel log ring exists yet: the boot log is emitted to the serial
-     * console before boot-complete. Say so instead of inventing timestamps
-     * (production-readiness S4/R4.2). Adding a ring + dmesg drain is tracked
-     * in docs/NEXT_PHASE_PLAN.md. */
-    sh_puts("dmesg: kernel log ring not available in this build\n");
-    sh_puts("dmesg: boot messages were written to the serial console\n");
+    /* Drain the kernel log ring (console.c, V2_INV_KLOG) via the platform
+     * hook; host-sim shells have no hook and keep the honest fallback. */
+    {
+        static char buf[4096] __attribute__((aligned(8))); /* KLOG range check needs 8B alignment */
+        int n = moonsh_dmesg ? moonsh_dmesg(buf, sizeof(buf)) : -1;
+        if (n > 0)
+        {
+            int i;
+            for (i = 0; i < n; i++) /* bound: hook returns <= sizeof(buf) */
+                sh_putc(buf[i]);
+            if (n == 0 || buf[n - 1] != '\n')
+                sh_putc('\n');
+        }
+        else
+        {
+            sh_puts("dmesg: kernel log ring unavailable in this build\n");
+            sh_puts("dmesg: boot messages were written to the serial console\n");
+        }
+    }
     return 0;
 }
 
