@@ -622,9 +622,9 @@ __attribute__((section(".utext"), noinline)) void test_cap_thread(void)
 }
 
 /* Private per-thread stacks (R1.1). ustack_a is the .ustack_anchor section
- * that kernel/linker.ld pins first at UBASE_STACK (tid 0's window base); the
- * kernel asserts that at boot. Every other array is page-aligned in .ustack
- * so each tid's window can be mapped on its own. */
+ * pinned first at UBASE_STACK (tid 0's base; asserted at boot). Every array
+ * carries a bottom guard page (registration starts one page up; tid 0's
+ * guard is the unmapped page below the region base). */
 static uint8_t ustack_a[8192] __attribute__((section(".ustack_anchor"), aligned(4096)));
 /* tid 1 is the shell: the deepest userspace stack in the image. Its applets
  * (pkg parsing, sort/uniq buffers, the demo scripts) are written to keep big
