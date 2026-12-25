@@ -123,6 +123,10 @@ else
   for f in "${INITRD_FILES[@]}"; do
     if ! cmp -s "$f" "$INITRD_SNAP/$(basename "$f")"; then
       echo "FAIL: initrd blob stale: $f was not generated from userspace/build/*.elf"
+      # Name the drifting slot(s): size changes mean source/slot drift,
+      # same-size few-byte diffs mean toolchain codegen drift (R5.4).
+      python3 tools/initrd_diff.py "$INITRD_SNAP/$(basename "$f")" "$f" 2>/dev/null || true
+      echo "  fix: tools/regen-initrd-ci.sh (regenerate with the CI toolchain)"
       initrd_stale=1
     fi
   done
