@@ -18,9 +18,9 @@
 
 /* Forward: extglob groups (defined below, used by ml_fn_match). */
 static int ml_ext_group(const char *pat, const char *s, int flags,
-                        int pathname, int period);
+                        int pathname, int period, int nest);
 static int ml_fn_match(const char *pat, const char *s, int flags,
-                       int pathname, int period);
+                       int pathname, int period, int depth);
 
 static int ml_fn_class(const char **pp, int c, int nocase) {
     const char *p = *pp;
@@ -57,9 +57,16 @@ static int ml_fn_class(const char **pp, int c, int nocase) {
     return negate ? !hit : hit;
 }
 
+/* Recursion bound: star/group nesting in a hostile pattern must not
+ * exhaust a 4-16K service stack. Past the cap the match fails closed
+ * (FNM_NOMATCH), never crashes. */
+#define ML_FN_DEPTH_MAX 32
+
 static int ml_fn_match(const char *pat, const char *s, int flags,
-                       int pathname, int period) {
-    int nocase = (flags & FNM_NOCASE) != 0;
+                       int pathname, int period, int depth) {
+    int nocase;
+    if (depth > ML_FN_DEPTH_MAX) return FNM_NOMATCH;
+    nocase = (flags & FNM_NOCASE) != 0;
     int noesc = (flags & FNM_NOESCAPE) != 0;
     const char *ps = s;
     int first = 1;
@@ -68,7 +75,7 @@ static int ml_fn_match(const char *pat, const char *s, int flags,
             (*pat == '?' || *pat == '*' || *pat == '+' || *pat == '@' ||
              *pat == '!') &&
             pat[1] == '(') {
-            int r = ml_ext_group(pat, s, flags, pathname, period);
+            int r = ml_ext_group(pat, s, flags, pathname, period, depth);
             if (r != -1) return r;
             /* Unbalanced: fall through and match literally. */
         }
@@ -94,12 +101,12 @@ static int ml_fn_match(const char *pat, const char *s, int flags,
             while (*s) {
                 if (pathname && *s == '/') break;
                 if (period && *s == '.' && s == ps && first) break;
-                if (ml_fn_match(pat, s, flags, pathname, 0) ==
+                if (ml_fn_match(pat, s, flags, pathname, 0, depth + 1) ==
                     FNM_MATCH)
                     return FNM_MATCH;
                 s++;
             }
-            return ml_fn_match(pat, s, flags, pathname, 0);
+            return ml_fn_match(pat, s, flags, pathname, 0, depth + 1);
         }
         if (*s == '\0') return FNM_NOMATCH;
         if (pathname && c == '/' && *s != '/') return FNM_NOMATCH;
@@ -147,7 +154,7 @@ int fnmatch(const char *pat, const char *s, int flags) {
         return FNM_NOMATCH;
     }
     r = ml_fn_match(pat, s, flags, (flags & FNM_PATHNAME) != 0,
-                    (flags & FNM_PERIOD) != 0);
+                    (flags & FNM_PERIOD) != 0, 0);
     if (r == FNM_MATCH) return r;
     if (flags & FNM_LEADING_DIR) {
         /* Match pat against each leading directory prefix of s. */
@@ -165,7 +172,7 @@ int fnmatch(const char *pat, const char *s, int flags) {
             pre[n] = '\0';
             if (ml_fn_match(pat, pre, flags & ~FNM_LEADING_DIR,
                             (flags & FNM_PATHNAME) != 0,
-                            (flags & FNM_PERIOD) != 0) == FNM_MATCH)
+                            (flags & FNM_PERIOD) != 0, 0) == FNM_MATCH)
                 return FNM_MATCH;
             p++;
         }
@@ -209,12 +216,12 @@ static const char *ml_ext_close(const char *open) {
 /* Try matching: alternative ALT (NUL-terminated copy) then REST
  * against S, with pathname/period/flags. */
 static int ml_ext_try(const char *alt, const char *rest, const char *s,
-                      int flags, int pathname, int period);
+                      int flags, int pathname, int period, int nest);
 
 /* Split the group body at top-level '|' and try each alternative. */
 static int ml_ext_alts(const char *body, const char *close,
                        const char *rest, const char *s, int flags,
-                       int pathname, int period, char op) {
+                       int pathname, int period, char op, int nest) {
     const char *start = body;
     const char *p = body;
     int depth = 0;
@@ -257,7 +264,7 @@ static int ml_ext_alts(const char *body, const char *close,
                 if (n >= sizeof(alt)) return FNM_NOMATCH;
                 memcpy(alt, start, n);
                 alt[n] = '\0';
-                if (ml_ext_try(alt, rest, s, flags, pathname, period) ==
+                if (ml_ext_try(alt, rest, s, flags, pathname, period, nest + 1) ==
                     FNM_MATCH)
                     return FNM_MATCH;
                 start = p + 1;
@@ -273,13 +280,13 @@ static int ml_ext_alts(const char *body, const char *close,
             if (n >= sizeof(alt)) return FNM_NOMATCH;
             memcpy(alt, start, n);
             alt[n] = '\0';
-            return ml_ext_try(alt, rest, s, flags, pathname, period);
+            return ml_ext_try(alt, rest, s, flags, pathname, period, nest + 1);
         }
     }
 }
 
 static int ml_ext_try(const char *alt, const char *rest, const char *s,
-                      int flags, int pathname, int period) {
+                      int flags, int pathname, int period, int nest) {
     /* Match ALT then REST by splitting s at every position. Bounded
      * (256) and correct: ALT is a plain sub-pattern here. */
     char combo[512];
@@ -287,14 +294,14 @@ static int ml_ext_try(const char *alt, const char *rest, const char *s,
         return FNM_NOMATCH;
     strcpy(combo, alt);
     strcat(combo, rest);
-    return ml_fn_match(combo, s, flags & ~FNM_EXTMATCH, pathname, period);
+    return ml_fn_match(combo, s, flags & ~FNM_EXTMATCH, pathname, period, nest);
 }
 
 /* Match an extglob group starting at PAT (op letter + '(' ... ')'),
  * then continue with the pattern after ')'. Returns FNM_MATCH /
  * FNM_NOMATCH, or -1 if PAT is not an extglob. */
 static int ml_ext_group(const char *pat, const char *s, int flags,
-                        int pathname, int period) {
+                        int pathname, int period, int nest) {
     char op = pat[0];
     const char *close, *rest;
     char body[256];
@@ -311,7 +318,7 @@ static int ml_ext_group(const char *pat, const char *s, int flags,
     body[n] = '\0';
     if (op == '@') {
         return ml_ext_alts(body, body + n, rest, s, flags, pathname,
-                           period, op);
+                           period, op, nest);
     }
     if (op == '!') {
         /* Match iff some split point defeats every alternative. */
@@ -346,7 +353,7 @@ static int ml_ext_group(const char *pat, const char *s, int flags,
                             alt[m] = '\0';
                             if (ml_fn_match(alt, head,
                                             flags & ~FNM_EXTMATCH,
-                                            pathname, 0) == FNM_MATCH)
+                                            pathname, 0, nest + 1) == FNM_MATCH)
                                 any_hit = 1;
                         }
                         start = p + 1;
@@ -362,7 +369,7 @@ static int ml_ext_group(const char *pat, const char *s, int flags,
                         alt[m] = '\0';
                         if (ml_fn_match(alt, head,
                                         flags & ~FNM_EXTMATCH, pathname,
-                                        0) == FNM_MATCH)
+                                        0, nest + 1) == FNM_MATCH)
                             any_hit = 1;
                     }
                     break;
@@ -373,7 +380,7 @@ static int ml_ext_group(const char *pat, const char *s, int flags,
                 if (rl + tl + 1 >= sizeof(tail)) continue;
                 strcpy(tail, s + cut);
                 if (ml_fn_match(rest, tail, flags & ~FNM_EXTMATCH,
-                                pathname, 0) == FNM_MATCH)
+                                pathname, 0, nest + 1) == FNM_MATCH)
                     return FNM_MATCH;
             }
         }
@@ -433,7 +440,7 @@ static int ml_ext_group(const char *pat, const char *s, int flags,
                                         if (ml_fn_match(
                                                 alt, tmp,
                                                 flags & ~FNM_EXTMATCH,
-                                                pathname, 0) ==
+                                                pathname, 0, nest + 1) ==
                                             FNM_MATCH) {
                                             if (L > best) best = L;
                                             break;
@@ -458,7 +465,7 @@ static int ml_ext_group(const char *pat, const char *s, int flags,
                                     if (ml_fn_match(
                                             alt, tmp,
                                             flags & ~FNM_EXTMATCH,
-                                            pathname, 0) == FNM_MATCH) {
+                                            pathname, 0, nest + 1) == FNM_MATCH) {
                                         if (L > best) best = L;
                                         break;
                                     }
@@ -482,7 +489,7 @@ static int ml_ext_group(const char *pat, const char *s, int flags,
                 if (rl + tl + 1 >= sizeof(tail)) continue;
                 strcpy(tail, s + cut);
                 if (ml_fn_match(rest, tail, flags & ~FNM_EXTMATCH,
-                                pathname, 0) == FNM_MATCH)
+                                pathname, 0, nest + 1) == FNM_MATCH)
                     return FNM_MATCH;
             }
             if (cut == 0) break;

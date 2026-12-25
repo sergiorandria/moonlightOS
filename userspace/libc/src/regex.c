@@ -76,7 +76,10 @@ typedef struct {
     ml_prog_t *prog;
     int err;
     int groups;
+    int depth; /* group nesting: bounded so a hostile pattern cannot
+                  * exhaust a small service stack via parse recursion */
 } ml_parser_t;
+#define ML_PARSE_DEPTH_MAX 32
 
 static ml_frag_t ml_frag(int start, ml_patch_t out) {
     ml_frag_t f;
@@ -210,8 +213,14 @@ static ml_frag_t ml_parse_atom(ml_parser_t *ps) {
         ps->groups++;
         grp = ps->groups;
         (void)grp;
+        if (ps->depth >= ML_PARSE_DEPTH_MAX) {
+            ps->err = REG_BADPAT;
+            return f;
+        }
+        ps->depth++;
         {
             ml_frag_t sub = ml_parse_alt(ps);
+            ps->depth--;
             if (*ps->pat != ')') {
                 ps->err = REG_EPAREN;
                 return f;
@@ -233,8 +242,14 @@ static ml_frag_t ml_parse_atom(ml_parser_t *ps) {
             if (n == '(') {
                 ps->pat += 2;
                 ps->groups++;
+                if (ps->depth >= ML_PARSE_DEPTH_MAX) {
+                    ps->err = REG_BADPAT;
+                    return f;
+                }
+                ps->depth++;
                 {
                     ml_frag_t sub = ml_parse_alt(ps);
+                    ps->depth--;
                     if (ps->pat[0] != '\\' || ps->pat[1] != ')') {
                         ps->err = REG_EPAREN;
                         return f;
@@ -246,8 +261,14 @@ static ml_frag_t ml_parse_atom(ml_parser_t *ps) {
             if (n == '|') {
                 ps->pat += 2;
                 /* Alternation inside BRE group: parse rest as alt. */
+                if (ps->depth >= ML_PARSE_DEPTH_MAX) {
+                    ps->err = REG_BADPAT;
+                    return f;
+                }
+                ps->depth++;
                 {
                     ml_frag_t sub = ml_parse_alt(ps);
+                    ps->depth--;
                     return sub;
                 }
             }
@@ -613,6 +634,7 @@ int regcomp(regex_t *re, const char *pat, int flags) {
     ps.prog = p;
     ps.err = 0;
     ps.groups = 0;
+    ps.depth = 0;
     if (*pat == '*' || *pat == '+' || *pat == '?' || *pat == '{') {
         free(p);
         return REG_BADRPT;
