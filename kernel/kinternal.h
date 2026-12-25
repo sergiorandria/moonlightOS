@@ -378,6 +378,7 @@ int dev_transport_index(const char *name);
 /* ---- ELF spawning (elf_loader.c) ---- */
 int elf_loader_spawn(const char *name, unsigned index, unsigned tid, const char *fail);
 int elf_loader_respawn(unsigned tid);
+void elf_loader_on_clean_exit(unsigned tid);
 
 /* ---- Boot orchestrator (kboot.c) ---- */
 void kboot(uint64_t hartid, const void *dtb);

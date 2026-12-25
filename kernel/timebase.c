@@ -93,19 +93,18 @@ static uint64_t fdt_scan_timebase(const uint8_t *base, unsigned long lo, unsigne
     return 0;
 }
 
-void v2_timebase_init_from_dtb(const void *dtb)
+static uint64_t fdt_timebase_hz(const void *dtb)
 {
     const uint8_t *base = (const uint8_t *)dtb;
     uint32_t total, off_struct, off_strings, size_strings, size_struct;
-    uint64_t hz;
 
     if (!base)
-        return;
+        return 0;
     if (fdt_be32(base) != V2_FDT_MAGIC)
-        return;
+        return 0;
     total = fdt_be32(base + 4);
     if (total < 56u || (unsigned long)total > V2_FDT_MAX_BYTES)
-        return;
+        return 0;
     off_struct = fdt_be32(base + 8);
     off_strings = fdt_be32(base + 12);
     size_strings = fdt_be32(base + 32);
@@ -114,11 +113,19 @@ void v2_timebase_init_from_dtb(const void *dtb)
         (unsigned long)size_struct > (unsigned long)total - off_struct ||
         (unsigned long)off_strings > (unsigned long)total ||
         (unsigned long)size_strings > (unsigned long)total - off_strings)
-        return;
-    hz = fdt_scan_timebase(base, off_struct, (unsigned long)off_struct + size_struct,
-                           off_strings, (unsigned long)off_strings + size_strings);
+        return 0;
+    return fdt_scan_timebase(base, off_struct, (unsigned long)off_struct + size_struct,
+                             off_strings, (unsigned long)off_strings + size_strings);
+}
+
+void v2_timebase_init_from_dtb(const void *dtb)
+{
+    uint64_t hz = fdt_timebase_hz(dtb);
     if (hz != 0)
         tick_hz = hz;
+    kputs("TIMEBASE: ");
+    kputdec((unsigned long)tick_hz);
+    kputs(" Hz\n");
 }
 
 uint64_t v2_tick_hz(void) { return tick_hz; }

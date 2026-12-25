@@ -8,11 +8,9 @@
 #include "caps.h"
 #include "kernel_monitor.h"
 #include "kinternal.h"
-#include "supervise.h"
 #include "platform.h"
 
-/* SIE fence mask SIE_MASK_STIE_SEIE comes from platform.h via kinternal.h
- * (RISC-V Privileged Spec Ch.4). Included directly for clarity. */
+/* SIE fence mask comes via platform.h/kinternal.h (priv spec Ch.4). */
 
 #include "ipc.h"
 #include "ipc_deadlock.h"
@@ -75,17 +73,8 @@ void sys_park(void)
         threads[cur].ipc_cap = 0;
         threads[cur].notify = 0;
         klog("[sched] exited ");
-        /* Supervision (supervise.h): a supervised service that exits on
-         * purpose comes back fresh within budget. The park-exit path
-         * normally leaves frames for the reusing SPAWN to reclaim; a
-         * respawn reuses the slot immediately, so reclaim here first.
-         * Plain PARK (a0=0, below) is unchanged: deliberate fail-closed
-         * wedges stay wedged. */
-        if (v2_respawn_eligible((unsigned)cur))
-        {
-            (void)v2_tid_reclaim((unsigned long)cur);
-            (void)elf_loader_respawn((unsigned)cur);
-        }
+        /* Supervised exit: respawn within budget (elf_loader.c). */
+        elf_loader_on_clean_exit((unsigned)cur);
     }
     else
     {

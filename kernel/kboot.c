@@ -45,12 +45,8 @@ static void qube_grant_qx(int tid)
 void kboot(uint64_t hartid, const void *dtb)
 {
     (void)hartid; /* _start parked every hart != 0; OpenSBI gives us hart 0. */
-    /* Parse the timebase before anything arms the timer or derives a
-     * deadline from rdtime (timebase.c; DTB readable pre-MMU, VA == PA). */
+    /* Timebase before the timer arms (timebase.c prints TIMEBASE). */
     v2_timebase_init_from_dtb(dtb);
-    kputs("TIMEBASE: ");
-    kputdec((unsigned long)v2_tick_hz());
-    kputs(" Hz\n");
     irq_init();
     if (v2_dev_leaves_mapped_count() <= 0)
         kputs("DEVLEAF: none live\n");

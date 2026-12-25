@@ -98,3 +98,16 @@ int elf_loader_respawn(unsigned tid)
     kputs("\n");
     return elf_spawn_impl(e->name, e->index, tid, e->fail);
 }
+
+/* Park-exit hook (syscall_ipc.c): a supervised service that exits on
+ * purpose (park a0=1) reclaims its slot and respawns within budget.
+ * The plain park-exit path normally leaves frames for a reusing SPAWN;
+ * a respawn reuses the slot immediately, hence the reclaim here.
+ * Ineligible tids are a no-op (their frames stay for SPAWN reuse). */
+void elf_loader_on_clean_exit(unsigned tid)
+{
+    if (!v2_respawn_eligible(tid))
+        return;
+    (void)v2_tid_reclaim((unsigned long)tid);
+    (void)elf_loader_respawn(tid);
+}
