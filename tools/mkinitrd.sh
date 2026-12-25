@@ -91,9 +91,23 @@ for elf in "${ELFS[@]}"; do
         SIZES+=("0")
     elif [ -f "$ELF_DIR/$elf" ]; then
         echo "  Adding $elf..."
-        SIZE=$(stat -c%s "$ELF_DIR/$elf")
+        # Pack a .comment-stripped copy: the section carries the producing
+        # toolchain's version string (e.g. "clang version 23.1.5" locally
+        # vs "Ubuntu clang version 23.1.8 (++2026...)" in CI, +72 bytes),
+        # which made the §1e2 freshness gate fail on every clean CI
+        # checkout regardless of source state (R5.4). .comment is
+        # non-allocating; program headers are unaffected.
+        STRIPPED=$(mktemp)
+        cp "$ELF_DIR/$elf" "$STRIPPED"
+        if command -v llvm-objcopy >/dev/null 2>&1; then
+            llvm-objcopy --remove-section=.comment "$STRIPPED"
+        elif command -v objcopy >/dev/null 2>&1; then
+            objcopy --remove-section=.comment "$STRIPPED"
+        fi
+        SIZE=$(stat -c%s "$STRIPPED")
         # Pad to 4096 bytes
-        cat "$ELF_DIR/$elf" >> "$TMP_INITRD"
+        cat "$STRIPPED" >> "$TMP_INITRD"
+        rm -f "$STRIPPED"
         PAD=$((4096 - (SIZE % 4096)))
         if [ $PAD -ne 4096 ]; then
             dd if=/dev/zero bs=$PAD count=1 >> "$TMP_INITRD" 2>/dev/null
