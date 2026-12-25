@@ -26,6 +26,17 @@ static long sbi_srst(long fid, long a0, long a1)
     return r_a0;
 }
 
+void v2_machine_reset(void)
+{
+    kputs("WDOG: no progress; issuing cold reset\n");
+    (void)sbi_srst((long)V2_SBI_SRST_FID_SYSTEM_RESET, (long)V2_SBI_RESET_TYPE_COLD_REBOOT,
+                   (long)V2_SBI_RESET_REASON_NONE);
+    /* Firmware refused: never return into a wedged scheduler. */
+    kputs("WDOG: SRST refused; parking hart\n");
+    for (;;)
+        asm volatile("wfi");
+}
+
 void sys_power(void)
 {
     uint64_t action = threads[cur].regs[10]; /* a0 */

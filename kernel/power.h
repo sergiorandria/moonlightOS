@@ -30,6 +30,12 @@
 #define V2_SBI_RESET_TYPE_COLD_REBOOT 1UL
 #define V2_SBI_RESET_REASON_NONE 0UL
 
+/* Kernel watchdog escape hatch (sched.c halt escalation): cold-reset the
+ * machine via SRST. Never returns on success; if firmware refuses the
+ * call, parks the hart forever rather than returning into a wedged
+ * scheduler. Kernel-internal only (power.c); no syscall reaches it. */
+void v2_machine_reset(void);
+
 /* Is `action` a lifecycle request the kernel will honour? Fail closed: any
  * value outside the catalog (including a sign-extended negative) is not. */
 static inline int v2_power_action_ok(uint64_t action)

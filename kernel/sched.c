@@ -10,6 +10,7 @@
 #include "kernel_monitor.h"
 #include "kinternal.h"
 #include "platform.h"
+#include "power.h" /* v2_machine_reset: halt watchdog escalation */
 #include "services.h" /* T_GUI: the tray-clock wake target */
 
 /* SIE fence masks (SIE_MASK_STIE / SIE_MASK_STIE_SEIE) come from platform.h
@@ -244,8 +245,20 @@ __attribute__((noreturn)) void halt_no_runnable(void)
      * via the trap path. The pattern is:
      *   - SIE_MASK_STIE_SEIE: full disable for atomic sections (IPC, IRQ wake)
      *   - SIE_MASK_STIE only: timer-only disable (halt context, keep external IRQs) */
-    sbi_set_timer(~0UL);
-    asm volatile("csrc sie, %0" ::"r"(SIE_MASK_STIE) : "memory"); /* clear STIE only, keep SEIE for IRQ wake */
+    if (idle)
+    {
+        sbi_set_timer(~0UL);
+        asm volatile("csrc sie, %0" ::"r"(SIE_MASK_STIE) : "memory"); /* clear STIE only, keep SEIE for IRQ wake */
+    }
+    else
+    {
+        /* Watchdog: genuine deadlock (no IRQ waiter can ever wake us).
+         * Arm a 5 s timer instead of parking forever: sched_tick's halt
+         * guard retries break/pick on each expiry and escalates to a
+         * cold reset after 3 strikes without progress (~15 s). STIE
+         * stays armed; SEIE was already kept above. */
+        sbi_set_timer(rdtime() + 5UL * v2_tick_hz());
+    }
     /* S4c live input (Task 4): traps clear sstatus.SIE on entry, so a halt
      * reached from any trap context parks with SIE=0 — post-park IRQs
      * (input) would pend forever with no trap and no wake. Re-enable SIE
@@ -318,9 +331,18 @@ void sched_tick(void)
      * zeroed sepc/sp). Schedule a woken thread or re-park. */
     if (cur_ctx == &halt_ctx)
     {
+        static unsigned halt_strikes = 0;
         int n = pick_next();
         if (n >= 0)
+        {
+            halt_strikes = 0;
             enter_thread(n);
+        }
+        /* Watchdog: each expiry re-enters halt (fresh deadlock-break
+         * attempt + dump + 5 s rearm). Three strikes with no progress
+         * means wedged for good: reset rather than park dark forever. */
+        if (++halt_strikes >= 3u)
+            v2_machine_reset();
         halt_no_runnable();
     }
     sbi_set_timer(rdtime() + v2_tick_delta());
