@@ -462,13 +462,22 @@ static long key_release(unsigned long slot, const uint8_t *vmk32)
         /* Cryptblk READ the words (ack is the proof): wipe the frame
          * before dropping the caps so no VMK bytes linger in a freed
          * frame. The wipe runs on the expiry path too: never wedge
-         * holding frame+grant. */
-        for (i = 0; i < 4UL; i++) /* bound: 4 (VMK words) */
-            (void)u_invoke(V2_INV_WRITE, (long)VAULT_SCRATCH_VPN, (long)&zero, 0);
-        u_invoke(V2_INV_UNMAP, (long)VAULT_SCRATCH_VPN, 0, 0);
-        (void)u_invoke(V2_INV_REVOKE, c0, 0, 0);
-        if (!acked)
-            u_park(); /* expiry: NO marker; the missing audit fails the gate */
+         * holding frame+grant. Wipe/revoke failures are NOT swallowed:
+         * they take the same park path as ack expiry below (no marker;
+         * this function stays u_puts-free per the Task-6 boundary). */
+        {
+            int hygiene_failed = 0;
+            for (i = 0; i < 4UL; i++) /* bound: 4 (VMK words) */
+            {
+                if (u_invoke(V2_INV_WRITE, (long)VAULT_SCRATCH_VPN, (long)&zero, 0) != 0)
+                    hygiene_failed = 1;
+            }
+            u_invoke(V2_INV_UNMAP, (long)VAULT_SCRATCH_VPN, 0, 0);
+            if (u_invoke(V2_INV_REVOKE, c0, 0, 0) != 0)
+                hygiene_failed = 1;
+            if (!acked || hygiene_failed)
+                u_park(); /* expiry or hygiene failure: NO marker; the missing audit fails the gate */
+        }
         return 0;
     }
 }

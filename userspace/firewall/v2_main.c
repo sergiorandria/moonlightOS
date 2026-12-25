@@ -151,7 +151,7 @@ void firewall_main(void)
                                         (unsigned long)FW_MAX_RULES);
                 u_invoke(V2_INV_UNMAP, (long)FW_SCRATCH_MAP_VPN, 0, 0);
                 /* Release our copy of the granted blob (owner-local). */
-                (void)u_invoke(V2_INV_PT_FREE, (long)slot, 0, 0);
+                if (u_invoke(V2_INV_PT_FREE, (long)slot, 0, 0) != 0) u_puts("FW: pt_free failed\n");
                 if (rc < 0) {
                     u_puts("FW: reload kept\n");
                     u_reply(snd, R_INVALID);
@@ -227,26 +227,26 @@ void firewall_main(void)
                          * returns to the pool once net PT_FREEs its granted
                          * side. Without this the slot stays occupied and the
                          * next packet's grant cannot land. */
-                        (void)u_invoke(V2_INV_PT_FREE, (long)slot, 0, 0);
+                        if (u_invoke(V2_INV_PT_FREE, (long)slot, 0, 0) != 0) u_puts("FW: pt_free failed\n");
                         continue;
                     }
                 }
                 /* Forwarding failed: fail closed, no allow marker. */
                 u_invoke(V2_INV_UNMAP, (long)FW_SCRATCH_MAP_VPN, 0, 0);
-                (void)u_invoke(V2_INV_PT_FREE, (long)slot, 0, 0);
+                if (u_invoke(V2_INV_PT_FREE, (long)slot, 0, 0) != 0) u_puts("FW: pt_free failed\n");
                 u_reply(snd, R_INVALID);
                 continue;
             }
             if (dec == FW_ASK) {
                 /* no prompter path from firewall; ASK rows document intent, resolve as deny */
                 u_invoke(V2_INV_UNMAP, (long)FW_SCRATCH_MAP_VPN, 0, 0);
-                (void)u_invoke(V2_INV_PT_FREE, (long)slot, 0, 0);
+                if (u_invoke(V2_INV_PT_FREE, (long)slot, 0, 0) != 0) u_puts("FW: pt_free failed\n");
                 u_reply(snd, R_INVALID);
                 u_puts("FW: deny\n");
                 continue;
             }
             u_invoke(V2_INV_UNMAP, (long)FW_SCRATCH_MAP_VPN, 0, 0);
-            (void)u_invoke(V2_INV_PT_FREE, (long)slot, 0, 0);
+            if (u_invoke(V2_INV_PT_FREE, (long)slot, 0, 0) != 0) u_puts("FW: pt_free failed\n");
             u_reply(snd, R_INVALID);
             u_puts("FW: deny\n");
         }
