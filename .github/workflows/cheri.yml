@@ -11,7 +11,10 @@ jobs:
         run: |
           git clone https://github.com/CTSRD-CHERI/cheribuild.git /tmp/cheribuild
           python3 /tmp/cheribuild/cheribuild.py llvm --skip-sdk -d
-          ls -lh /tmp/cheribuild/output/sdk/bin/clang || ls -lh /tmp/cheribuild/output/cheri/bin/clang
+          # --skip-sdk: no output/sdk tree; the find-based check below is
+          # authoritative. A bare `ls` here exits 2 and kills the job
+          # before that check ever runs.
+          find /tmp/cheribuild/output -name clang -type f -exec ls -lh {} \; || true
       - name: Check CHERI clang (required)
         run: |
           CHERI_CC=$(find /tmp/cheribuild -name clang -type f | head -n1)

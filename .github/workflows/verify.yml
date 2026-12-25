@@ -45,6 +45,10 @@ jobs:
     container:
       image: makarius/isabelle:Isabelle2025-2
       options: --user root
+      env:
+        # Image installs Isabelle at /home/isabelle/Isabelle/bin but its
+        # PATH omits it (verified: `isabelle: not found`, exit 127).
+        PATH: /home/isabelle/Isabelle/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     steps:
       - uses: actions/checkout@v4
       - run: isabelle build -D kernel/isabelle -v
