@@ -13,6 +13,7 @@
 
 #include "ipc.h"
 #include "kinternal.h"
+#include "supervise.h"
 #include "kernel_monitor.h"
 #include "sysinfo.h"
 
@@ -103,7 +104,8 @@ static void sysinfo_fill(void)
 
 int syscall_info_handles(uint64_t op)
 {
-    return op == V2_INV_SYSINFO || op == V2_INV_SELF || op == V2_INV_TIMEBASE || op == V2_INV_KLOG;
+    return op == V2_INV_SYSINFO || op == V2_INV_SELF || op == V2_INV_TIMEBASE || op == V2_INV_KLOG ||
+           op == V2_INV_RESPAWN;
 }
 
 /* Snapshot staging for V2_INV_KLOG (8 KiB BSS, never on the trap stack). */
@@ -130,6 +132,28 @@ long syscall_info_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
         if (a1 != 0 || a2 != 0)
             return V2_ERR_INVALID;
         return (long)v2_tick_hz();
+    }
+    /* RESPAWN: init-driven reclaim+respawn of a supervised service.
+     * Same budget/eligibility as the fault and park-exit hooks
+     * (elf_loader.c); exists so supervision is exercisable live
+     * (shell `respawn <tid>`) instead of only on a real fault. */
+    if (op == V2_INV_RESPAWN)
+    {
+        unsigned tid;
+        if (cur != V2_T_INIT)
+            return V2_ERR_INVALID;
+        tid = (unsigned)a1;
+        if (a1 < 0 || a1 >= (long)NTHREADS)
+            return V2_ERR_INVALID;
+        if (!v2_respawn_eligible(tid))
+        {
+            kputs("[supervise] tid=");
+            kputdec((unsigned long)tid);
+            kputs(" not supervised\n");
+            return V2_ERR_INVALID;
+        }
+        (void)v2_tid_reclaim((unsigned long)tid);
+        return elf_loader_respawn(tid) ? 0 : V2_ERR_OVERFLOW;
     }
     /* KLOG: drain the kernel log ring (console.c) into the caller's
      * frame-window buffer. tid1 only, like SYSINFO: boot/fault history

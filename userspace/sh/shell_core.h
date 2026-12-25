@@ -2434,6 +2434,31 @@ static inline int cmd_dmesg(int argc, char **argv)
     return 0;
 }
 
+/* respawn <tid>: reclaim + respawn a supervised stateless service
+ * (mem/console/tty/net/gui) via V2_INV_RESPAWN. Exercises the same
+ * budget path as the kernel fault hook; vault/cryptblk refuse. */
+static inline int cmd_respawn(int argc, char **argv)
+{
+    long tid = -1;
+    long rc;
+    if (argc < 2 || sh_parse_int(argv[1], &tid) != 0 || tid < 0)
+    {
+        sh_puts("usage: respawn <tid>\n");
+        return 1;
+    }
+    if (!moonsh_invoke)
+    {
+        sh_puts("respawn: no kernel invoke hook\n");
+        return 1;
+    }
+    rc = moonsh_invoke(24u /* V2_INV_RESPAWN */, tid, 0, 0);
+    if (rc == 0)
+        sh_puts("respawn: ok (see serial [supervise] line)\n");
+    else
+        sh_puts("respawn: refused (not supervised or budget exhausted)\n");
+    return rc == 0 ? 0 : 1;
+}
+
 static inline int cmd_poweroff(int argc, char **argv)
 {
     (void)argc;
@@ -2587,6 +2612,7 @@ static const builtin_cmd_t shell_builtins[] = {
     {"free", cmd_mem, SH_HELP_MEM, 0},
     {"ipc", cmd_ipc, "IPC subsystem table and status", 1},
     {"dmesg", cmd_dmesg, "display kernel boot messages", 1},
+    {"respawn", cmd_respawn, "<tid>  restart a supervised service", 1},
     {"poweroff", cmd_poweroff, "halt the machine (SBI SRST)", 1},
     {"reboot", cmd_reboot, "reset the machine (SBI SRST)", 1},
     {"exit", cmd_exit, SH_HELP_EXIT, 1},

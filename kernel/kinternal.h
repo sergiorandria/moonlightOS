@@ -147,6 +147,9 @@ void v2_timebase_init_from_dtb(const void *dtb);
 #define V2_INV_SELF 21        /* (): the caller's own tid. RECV accepts only EP == tid, so a
                               * dynamically spawned compartment cannot name its endpoint until
                               * it can ask who it is. Read-only, no policy. */
+#define V2_INV_RESPAWN 24     /* (a1=tid): reclaim + respawn a supervised
+                               * service within budget (init ops/test hook
+                               * for the fault path). V2_T_INIT only. */
 #define V2_INV_KLOG 23        /* (a1=buf, a2=cap bytes, mul of 8, <=8192):
                                * oldest-first copy of the kernel log ring;
                                * returns bytes copied. V2_T_INIT only. */

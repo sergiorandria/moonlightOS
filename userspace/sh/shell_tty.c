@@ -56,6 +56,14 @@ static int sh_info_fetch(void)
            sh_info.version == ML_SYSINFO_VERSION;
 }
 
+/* Generic INVOKE passthrough for shell builtins that the kernel gates
+ * to init (respawn). Implemented here so shell_core.h stays host-testable
+ * (weak hook is NULL in host-sim builds). */
+long moonsh_invoke(uint32_t op, long a1, long a2, long a3)
+{
+    return moonlight_invoke(op, a1, a2, a3);
+}
+
 /* dmesg hook: drain the kernel log ring (V2_INV_KLOG). The kernel
  * requires cap to be a multiple of 8; round the caller's cap down. */
 int moonsh_dmesg(char *buf, unsigned len)
