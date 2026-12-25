@@ -111,6 +111,7 @@ static void u_puts(const char *s);
 #define V2_INV_REVOKE 5
 #define V2_INV_PT_FREE 19
 #define V2_INV_PT_ALLOC 6
+#define V2_INV_TIMEBASE 22 /* (): rdtime Hz (DTB-derived in kernel) */
 /* V2_INV_DMA_SUBMIT (17) replaces the retired V2_INV_FRAME_PA (16): declared
  * with the R1.4 DMA-window constants below (no raw PA reaches this driver). */
 #define T_FWD 6
@@ -300,8 +301,8 @@ _Static_assert(sizeof(struct net_dma_desc) == 16u, "net_dma_desc must mirror v2_
 #define NET_TX_VA (NET_U_FRAME_BASE + ((unsigned long)NET_TX_VPN * 4096UL))
 #define NET_RX_VA (NET_U_FRAME_BASE + ((unsigned long)NET_RX_VPN * 4096UL))
 
-/* ~2s @10MHz timebase + iteration backstop (the time bound fires first). */
-#define NET_IRQ_TIMEOUT_TICKS 20000000UL
+/* ~2s (scaled from the DTB timebase, net_tick_hz) + iteration backstop. */
+#define NET_IRQ_TIMEOUT_TICKS (2UL * net_tick_hz())
 #define NET_POLL_BOUND 2000000
 /* The two boot probes that leave the guest's own subnet - DHCP and DNS -
  * run under a longer ceiling. DHCP is answered by slirp itself, but DNS is
@@ -621,6 +622,20 @@ static long u_recv(unsigned long ep, uint64_t *buf, unsigned long cap, unsigned 
 static long u_invoke(long op, long a1, long a2, long a3)
 {
     return u_ecall4(V2_INVOKE, op, a1, a2, a3);
+}
+
+/* rdtime Hz (DTB-derived), cached on first use; deadline budgets scale
+ * from it instead of assuming QEMU's 10 MHz. Falls back to 10 MHz if the
+ * kernel cannot answer (older kernel / transport hiccup). */
+static uint64_t net_tick_hz(void)
+{
+    static uint64_t hz;
+    if (hz == 0)
+    {
+        long r = u_invoke(V2_INV_TIMEBASE, 0, 0, 0);
+        hz = r > 0 ? (uint64_t)r : 10000000UL;
+    }
+    return hz;
 }
 
 static long u_yield(void)

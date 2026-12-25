@@ -91,7 +91,11 @@ _Static_assert(V2_NEP <= NTHREADS, "every endpoint needs an owning thread slot")
  * V2_FRAMES_MAX, max offset (V2_FRAMES_MAX-1)*4096 + V2_WORD_BYTES). */
 #define V2_WORD_BYTES 8 /* bound: bytes per WRITE/READ invoke (one word) */
 
-#define TICK_DELTA 1000000UL /* 100ms @ 10MHz timebase */
+/* Scheduler tick and rdtime frequency: DTB-derived in timebase.c
+ * (100 ms of rdtime counts; default 10 MHz when no DTB property). */
+uint64_t v2_tick_hz(void);
+uint64_t v2_tick_delta(void);
+void v2_timebase_init_from_dtb(const void *dtb);
 
 /* ---- User ABI: syscall numbers (a7) and INVOKE sub-ops (a0).
  * Single home (moved out of syscall.c, Sprint 1b); userspace mirrors
@@ -143,6 +147,10 @@ _Static_assert(V2_NEP <= NTHREADS, "every endpoint needs an owning thread slot")
 #define V2_INV_SELF 21        /* (): the caller's own tid. RECV accepts only EP == tid, so a
                               * dynamically spawned compartment cannot name its endpoint until
                               * it can ask who it is. Read-only, no policy. */
+#define V2_INV_TIMEBASE 22    /* (): the rdtime frequency in Hz (DTB-derived,
+                               * timebase.c). Any tid: services scale their
+                               * rdtime deadlines from it instead of assuming
+                               * QEMU's 10 MHz. a1/a2 must be 0. */
 
 /* R1.4 validated DMA submit (V2_INV_DMA_SUBMIT): the caller names each
  * device-visible buffer as a tuple in ITS OWN VSpace - no caller-supplied
@@ -369,9 +377,10 @@ int dev_transport_index(const char *name);
 
 /* ---- ELF spawning (elf_loader.c) ---- */
 int elf_loader_spawn(const char *name, unsigned index, unsigned tid, const char *fail);
+int elf_loader_respawn(unsigned tid);
 
 /* ---- Boot orchestrator (kboot.c) ---- */
-void kboot(void);
+void kboot(uint64_t hartid, const void *dtb);
 /* Cycle-counted syscall-path probes (kbench.c). Empty unless the image was
  * built with BENCH=1. */
 void kbench(void);

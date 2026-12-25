@@ -103,7 +103,7 @@ static void sysinfo_fill(void)
 
 int syscall_info_handles(uint64_t op)
 {
-    return op == V2_INV_SYSINFO || op == V2_INV_SELF;
+    return op == V2_INV_SYSINFO || op == V2_INV_SELF || op == V2_INV_TIMEBASE;
 }
 
 long syscall_info_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
@@ -118,6 +118,15 @@ long syscall_info_invoke(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3)
         if (a1 != 0 || a2 != 0)
             return V2_ERR_INVALID;
         return (long)cur;
+    }
+    /* TIMEBASE: rdtime Hz for deadline scaling. Not info-disclosive
+     * (the DTB is firmware-public), so unlike SYSINFO every tid may
+     * call it; services cache the answer instead of assuming 10 MHz. */
+    if (op == V2_INV_TIMEBASE)
+    {
+        if (a1 != 0 || a2 != 0)
+            return V2_ERR_INVALID;
+        return (long)v2_tick_hz();
     }
     if (op != V2_INV_SYSINFO)
         return V2_ERR_INVALID;

@@ -323,7 +323,7 @@ void sched_tick(void)
             enter_thread(n);
         halt_no_runnable();
     }
-    sbi_set_timer(rdtime() + TICK_DELTA);
+    sbi_set_timer(rdtime() + v2_tick_delta());
     /* tick++; */ /* Unused - debug only */
     /* Observability/health clocks ride the one periodic event the kernel
      * already has. All three are O(1) or O(V2_NEP) with no allocation or

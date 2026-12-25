@@ -30,7 +30,7 @@ endif
 
 LDFLAGS_K = --target=riscv64-unknown-elf -fuse-ld=lld -nostdlib -T linker.ld
 
-SRC_C = kboot.c user.c elf.c initrd.c initrd_data.c irq.c device.c dev_wire.c dma_window.c sched.c syscall.c elf_loader.c console.c power.c vm.c vm_frames.c syscall_ipc.c syscall_asend.c syscall_cap.c syscall_mem.c syscall_proc.c syscall_qube.c syscall_info.c ipc_monitor.c ipc_deadlock.c kernel_monitor.c linux_abi.c kbench.c
+SRC_C = kboot.c user.c elf.c initrd.c initrd_data.c irq.c device.c dev_wire.c dma_window.c sched.c syscall.c elf_loader.c console.c power.c vm.c vm_frames.c syscall_ipc.c syscall_asend.c syscall_cap.c syscall_mem.c syscall_proc.c syscall_qube.c syscall_info.c ipc_monitor.c ipc_deadlock.c kernel_monitor.c linux_abi.c kbench.c timebase.c
 SRC_S = start.S trap.S
 
 all: build/moonlight.elf

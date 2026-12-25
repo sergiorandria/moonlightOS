@@ -159,8 +159,18 @@
 #define BLK_T_IN 0u
 #define BLK_T_OUT 1u
 
-/* ~2s @10MHz timebase + iteration backstop (the time bound fires first). */
-#define BLK_IRQ_TIMEOUT_TICKS 20000000UL
+/* ~2s deadline scaled from the DTB timebase (cached) + iteration backstop. */
+static uint64_t blk_tick_hz(void)
+{
+    static uint64_t hz;
+    if (hz == 0)
+    {
+        long r = u_tick_hz();
+        hz = r > 0 ? (uint64_t)r : 10000000UL;
+    }
+    return hz;
+}
+#define BLK_IRQ_TIMEOUT_TICKS (2UL * blk_tick_hz())
 #define BLK_POLL_BOUND 2000000
 
 /* Demo geometry (documented above). */

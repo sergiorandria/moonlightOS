@@ -42,8 +42,15 @@ static void qube_grant_qx(int tid)
     }
 }
 
-void kboot(void)
+void kboot(uint64_t hartid, const void *dtb)
 {
+    (void)hartid; /* _start parked every hart != 0; OpenSBI gives us hart 0. */
+    /* Parse the timebase before anything arms the timer or derives a
+     * deadline from rdtime (timebase.c; DTB readable pre-MMU, VA == PA). */
+    v2_timebase_init_from_dtb(dtb);
+    kputs("TIMEBASE: ");
+    kputdec((unsigned long)v2_tick_hz());
+    kputs(" Hz\n");
     irq_init();
     if (v2_dev_leaves_mapped_count() <= 0)
         kputs("DEVLEAF: none live\n");
@@ -114,7 +121,7 @@ void kboot(void)
     asm volatile("csrw sscratch, %0" ::"r"(trap_stack_top) : "memory");
     /* Arm our timer BEFORE enabling: reprograms stimecmp, de-asserting any
      * stale firmware pending bit. */
-    sbi_set_timer(rdtime() + TICK_DELTA);
+    sbi_set_timer(rdtime() + v2_tick_delta());
     /* Phase-2 NIC PLIC setup lives in the discovery block above (priority
      * + enable for the found IRQ, threshold 0 on the claimed context). */
     asm volatile("csrs sie, %0" ::"r"((1UL << 5) | (1UL << 9)) : "memory"); /* STIE + SEIE */

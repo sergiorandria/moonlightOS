@@ -100,6 +100,9 @@
 #ifndef V2_INV_SELF
 #define V2_INV_SELF 21 /* (): the caller's own tid (also its RECV endpoint) */
 #endif
+#ifndef V2_INV_TIMEBASE
+#define V2_INV_TIMEBASE 22 /* (): rdtime Hz (DTB-derived in kernel) */
+#endif
 
 /* ---- Per-thread frame window -------------------------------------------
  * vpn N maps VA BASE + N*4096 (kernel/ipc.h, kernel/vm.c). Kernel-validated:
@@ -246,6 +249,14 @@ static inline long u_asend(unsigned long ep, const uint64_t *p, unsigned long n)
 static inline long u_self(void)
 {
     return u_invoke(V2_INV_SELF, 0, 0, 0);
+}
+
+/* rdtime frequency in Hz from the DTB (kernel/timebase.c). Callers with
+ * rdtime deadlines cache this once at bind and scale their budgets
+ * (2 s = 2 * u_tick_hz()) instead of hardcoding QEMU's 10 MHz. */
+static inline long u_tick_hz(void)
+{
+    return u_invoke(V2_INV_TIMEBASE, 0, 0, 0);
 }
 
 /* Zero-argument syscalls still pass a0-a2 = 0, exactly like the hand-written
