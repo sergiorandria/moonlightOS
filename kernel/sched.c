@@ -99,8 +99,7 @@ uint8_t *v2_hart_stack_top(unsigned long hart)
     return kstacks[hart] + V2_HART_STACK_SIZE;
 }
 
-/* Usable trap top = physical top - 24; preset hart_state* at usable+16
- * (above the usable stack, unreachable by handler frames; see trap.S). */
+/* Usable trap top = physical top - 24 (preset hart_state* at usable+16). */
 uint8_t *v2_hart_trap_top(unsigned long hart)
 {
     if (hart >= V2_SMP_MAX_HARTS)
@@ -121,8 +120,7 @@ __attribute__((noreturn)) void smp_secondary_entry(unsigned long hart)
     spinlock_acquire(&v2_bkl);
     v2_harts_online++;
     spinlock_release(&v2_bkl);
-    /* Step 2b: schedule here too (halt area first, timer wakeups). */
-    cur_ctx = &halt_ctx;
+    cur_ctx = &halt_ctx; /* halt area first (pre-first-enter traps) */
     asm volatile("csrs sstatus, %0" ::"r"(1UL << 1) : "memory"); /* SIE */
     for (;;)
     {
@@ -137,7 +135,7 @@ __attribute__((noreturn)) void smp_secondary_entry(unsigned long hart)
     }
 }
 
-/* Hart0 side: HSM-start secondaries, bounded-wait (1 s), report. */
+/* Hart0: HSM-start secondaries, bounded-wait (1 s), report. */
 void smp_start_secondaries(void)
 {
     unsigned long nh = v2_hart_count();
@@ -156,8 +154,7 @@ void smp_start_secondaries(void)
         (void)sbi_hart_start(h, (unsigned long)_start_hart, 0);
     t0 = rdtime();
     want = nh;
-    /* Busy-poll, NOT wfi (sret returns to the wfi itself; body never runs). */
-    while (v2_harts_online < want && rdtime() - t0 < v2_tick_hz())
+    while (v2_harts_online < want && rdtime() - t0 < v2_tick_hz()) /* busy-poll, not wfi */
         asm volatile("" ::: "memory");
     kputs("SMP: ");
     kputdec(v2_harts_online);
@@ -165,8 +162,7 @@ void smp_start_secondaries(void)
     if (v2_harts_online < want)
         kputs("SMP: warn short online count\n");
 }
-/* K9: page-aligned and preceded by a linker-reserved guard page
- * (linker.ld _trap_guard); pagetable_init leaves the guard unmapped. */
+/* K9 guard page below (linker.ld _trap_guard), left unmapped. */
 uint8_t trap_stack[4096] __attribute__((section(".trap_stack"), aligned(4096)));
 
 uint64_t u_sp[NTHREADS]; /* stashed pre-MMU: S must not read U pages */
@@ -381,7 +377,7 @@ __attribute__((noreturn)) void halt_no_runnable(void)
     cur_ctx = &halt_ctx;
     {
         unsigned long htop = (unsigned long)v2_hart_trap_top(v2_this_hart()->hart);
-        *(hart_state_t **)(htop + 16u) = v2_this_hart(); /* trap-entry preset slot */
+        *(hart_state_t **)(htop + 16u) = v2_this_hart(); /* trap-entry preset */
         asm volatile("csrw sscratch, %0" ::"r"(htop) : "memory");
     }
     /* Release BKL before parking: the waking IRQ handler must acquire
