@@ -41,6 +41,7 @@ static int elf_spawn_impl(const char *name, unsigned index, unsigned tid, const 
         v2_pte_sync(tid);
         threads[tid].regs[2] = u_sp[tid];
         threads[tid].sepc = entry;
+        threads[tid].running_hart = -1; /* not running until enter_thread */
         threads[tid].state = T_RUNNABLE;
         kputs("[spawn] ");
         kputs(name);

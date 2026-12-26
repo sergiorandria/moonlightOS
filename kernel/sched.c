@@ -77,16 +77,12 @@ uintptr_t trap_stack_top;
  * could never resume. So halt points cur_ctx here (cur itself stays a
  * valid tid: fault paths index threads[cur]). Zero-init BSS, written
  * only by trap entry from halt. */
-uctx_t halt_ctx;
+uctx_t halt_ctxs[V2_SMP_MAX_HARTS]; /* per-hart halt save areas */
 
 uint8_t kstack[16384] __attribute__((aligned(16)));
 uint8_t *kstack_top = kstack + sizeof(kstack);
 
-/* SMP step 1 (see start.S _start_hart): per-hart kernel stacks for
- * secondary harts (hart 0 keeps kstack above). Secondaries run only
- * the online handshake under the BKL in step 1 — no scheduling, no
- * user entry — but they boot on a real stack with a real trap vector
- * so an unexpected interrupt lands somewhere sane, not in BSS. */
+/* Per-hart kernel/trap stacks for secondary harts (hart 0: kstack above). */
 #define V2_HART_STACK_SIZE 8192u
 #define V2_HART_TRAP_SIZE 4096u
 uint8_t kstacks[V2_SMP_MAX_HARTS][V2_HART_STACK_SIZE] __attribute__((aligned(16)));
@@ -103,10 +99,8 @@ uint8_t *v2_hart_stack_top(unsigned long hart)
     return kstacks[hart] + V2_HART_STACK_SIZE;
 }
 
-/* Usable trap-stack top: 24 bytes below the physical top. The preset
- * hart_state* lives at top+... usable_top+16 (above the usable stack,
- * where no handler frame can reach); entry reserves the top 24 bytes
- * as its save area. See trap.S. */
+/* Usable trap top = physical top - 24; preset hart_state* at usable+16
+ * (above the usable stack, unreachable by handler frames; see trap.S). */
 uint8_t *v2_hart_trap_top(unsigned long hart)
 {
     if (hart >= V2_SMP_MAX_HARTS)
@@ -116,9 +110,7 @@ uint8_t *v2_hart_trap_top(unsigned long hart)
 
 extern void _start_hart(void);
 
-/* SMP step 1 secondary entry (start.S _start_hart, a0 = hartid):
- * publish online under the BKL, then park. No scheduling on this
- * hart yet (step 2: per-hart cur_ctx + trap-path locking). */
+/* Secondary entry (start.S _start_hart): publish online, then schedule. */
 __attribute__((noreturn)) void smp_secondary_entry(unsigned long hart)
 {
     hart_states[hart].hart = hart;
@@ -129,8 +121,21 @@ __attribute__((noreturn)) void smp_secondary_entry(unsigned long hart)
     spinlock_acquire(&v2_bkl);
     v2_harts_online++;
     spinlock_release(&v2_bkl);
+    /* Step 2b: schedule here too. cur_ctx starts at this hart's halt
+     * area (safe pre-first-enter traps); timer-only wakeups for now. */
+    cur_ctx = &halt_ctx;
+    asm volatile("csrs sstatus, %0" ::"r"(1UL << 1) : "memory"); /* SIE */
     for (;;)
+    {
+        int n;
+        spinlock_acquire(&v2_bkl);
+        n = pick_next();
+        if (n >= 0)
+            enter_thread(n); /* releases BKL inside, noreturn */
+        spinlock_release(&v2_bkl);
+        sbi_set_timer(rdtime() + v2_tick_delta());
         asm volatile("wfi");
+    }
 }
 
 /* Hart0 side: start secondaries via SBI HSM, bounded-wait for their
@@ -160,7 +165,7 @@ void smp_start_secondaries(void)
         asm volatile("" ::: "memory");
     kputs("SMP: ");
     kputdec(v2_harts_online);
-    kputs(" harts online (BKL step 1: hart0 schedules)\n");
+    kputs(" harts online (BKL step 2b: all harts schedule)\n");
     if (v2_harts_online < want)
         kputs("SMP: warn short online count\n");
 }
@@ -175,7 +180,9 @@ int pick_next(void)
     unsigned char runnable[NTHREADS];
     int i;
     for (i = 0; i < NTHREADS; i++) /* bound: NTHREADS */
-        runnable[i] = threads[i].state == T_RUNNABLE;
+        runnable[i] = threads[i].state == T_RUNNABLE &&
+                      (threads[i].running_hart < 0 ||
+                       threads[i].running_hart == (int)v2_this_hart()->hart);
     i = v2_sched_pick(runnable, NTHREADS, cur);
     if (i >= 0)
         return i;
@@ -193,21 +200,24 @@ __attribute__((noreturn)) void enter_thread(int id)
 #if KERNEL_MONITOR_ENABLED
     uint64_t start = kernel_monitor_op_start(KERNEL_SUBSYS_SCHED);
 #endif
+    threads[cur].running_hart = -1; /* switch away: release previous thread */
     cur = id;
     cur_ctx = &threads[id];
+    threads[id].running_hart = (int)v2_this_hart()->hart;
     sched_ticks[id]++;
     sched_switches_total++;
     /* Same-thread preemption/yield keeps its translations; flush only on
      * an actual address-space switch. Mapping changes fence at their sites. */
     asm volatile("csrr %0, satp" : "=r"(active_satp));
     if (active_satp != target_satp)
-    {
         asm volatile("csrw satp, %0" ::"r"(target_satp) : "memory");
-        asm volatile("sfence.vma" ::: "memory");
-    }
+    /* Unconditional fence: no shootdown IPI in step 2b; local flush
+     * on every entry covers cross-hart unmaps since last run here. */
+    asm volatile("sfence.vma" ::: "memory");
 #if KERNEL_MONITOR_ENABLED
     kernel_monitor_op_end(KERNEL_SUBSYS_SCHED, start, 1);
 #endif
+    spinlock_release(&v2_bkl); /* U-mode runs unlocked; trap entry re-acquires */
     u_enter(&threads[id], (unsigned long)v2_hart_trap_top(v2_this_hart()->hart),
             (unsigned long)v2_this_hart());
     __builtin_unreachable();
@@ -369,8 +379,11 @@ __attribute__((noreturn)) void halt_no_runnable(void)
      * (stval=U addr, epc=trap-entry sd) — the burst-typing fault loop.
      * SIE is therefore the LAST thing enabled. */
     cur_ctx = &halt_ctx;
-    *(hart_state_t **)(trap_stack_top + 16u) = v2_this_hart(); /* trap-entry preset slot */
-    asm volatile("csrw sscratch, %0" ::"r"(trap_stack_top) : "memory");
+    {
+        unsigned long htop = (unsigned long)v2_hart_trap_top(v2_this_hart()->hart);
+        *(hart_state_t **)(htop + 16u) = v2_this_hart(); /* trap-entry preset slot */
+        asm volatile("csrw sscratch, %0" ::"r"(htop) : "memory");
+    }
     asm volatile("csrs sstatus, %0" ::"r"(1UL << 1) : "memory"); /* SIE */
     for (;;)
         asm volatile("wfi");

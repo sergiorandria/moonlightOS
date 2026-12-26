@@ -54,6 +54,10 @@ typedef struct
     /* Linux ABI: the program break the loader installed (0 = none). Read and
      * written only by the personality translator. */
     unsigned long brk;
+    /* SMP: hart currently running this thread, -1 when not running.
+     * Set in enter_thread, cleared at trap entry (both under BKL);
+     * pick_next skips threads owned by another hart. */
+    int running_hart;
 } uctx_t;
 /* trap.S hardcodes sepc at offset 256 (regs[0..31] at i*8, x0 slot unused).
  * Asserted here (not just kernel.h) because this is the live struct every
@@ -270,7 +274,12 @@ extern int cur;
 extern uctx_t *cur_ctx; /* read by trap.S */
 #endif
 extern uintptr_t trap_stack_top; /* read by trap.S */
+#if defined(__riscv)
+extern uctx_t halt_ctxs[V2_SMP_MAX_HARTS];
+#define halt_ctx (halt_ctxs[v2_this_hart()->hart])
+#else
 extern uctx_t halt_ctx;
+#endif
 extern uint8_t kstack[16384];
 extern uint8_t *kstack_top; /* read by start.S */
 extern uint8_t trap_stack[4096];

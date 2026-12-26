@@ -8,6 +8,9 @@
 #include "ipc.h"
 #include "kinternal.h"
 #include "linux_abi.h" /* logger personality: translation hook + its policy */
+#include "spinlock.h"  /* BKL acquire at handler entry (sched.c owns it) */
+
+extern spinlock_t v2_bkl;
 
 /* ---- User copy (both directions, V2_DESIGN Sec.4): validate-then-copy.
  * S runs with SUM=0; the window is opened only for the bounded copy loop
@@ -197,6 +200,7 @@ int qube_gate(unsigned long src, unsigned long dst)
 #define TRAP_DEBUG 0
 void s_trap_handler(uint64_t cause, uctx_t *ctx)
 {
+    spinlock_acquire(&v2_bkl); /* BKL: released in restore asm or enter_thread */
     int is_int = (cause >> 63) & 1;
     uint64_t code = cause & ~(1UL << 63);
     (void)ctx;

@@ -53,7 +53,11 @@ s_trap_entry:
     csrr a0, scause
     mv a1, t0
     call s_trap_handler             /* (cause, ctx); returns or switches */
-    /* Non-switch return: restore from cur_ctx (via preset slot). */
+    /* Non-switch return: release BKL, then restore from cur_ctx. */
+    la t1, v2_bkl
+    fence iorw, iorw
+    sw zero, 0(t1)
+    fence iorw, ow
     ld t0, 16(sp)
     ld t0, 8(t0)
     ld t1, 256(t0)
