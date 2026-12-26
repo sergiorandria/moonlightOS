@@ -313,6 +313,9 @@ run_test test_u_log bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_u_log tests/
 run_test test_linux_abi bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_linux_abi tests/test_linux_abi.c 2>&1 && /tmp/test_linux_abi"
 run_test test_elf bash -c "gcc -O2 $SHIPINC -o /tmp/test_elf tests/test_elf.c 2>&1 && /tmp/test_elf"
 run_test test_frames bash -c "gcc -O2 $SHIPINC -o /tmp/test_frames tests/test_frames.c 2>&1 && /tmp/test_frames"
+# Model<->impl bridge: frames.h first-fit vs vm_frames.c live allocator
+# (identical allocation identity required; caught frame_free(0) drift).
+run_test test_frame_bridge bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_frame_bridge tests/test_frame_bridge.c 2>&1 && /tmp/test_frame_bridge"
 # R1.6/K7: SPAWN slot reuse must reclaim cap-only frames (host-compiles the
 # real kernel/syscall_proc.c with stubbed siblings).
 run_test test_spawn_reuse bash -c "gcc -O2 $SHIPINC -o /tmp/test_spawn_reuse tests/test_spawn_reuse.c 2>&1 && /tmp/test_spawn_reuse"

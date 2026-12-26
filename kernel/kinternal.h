@@ -337,8 +337,6 @@ void frame_free(int f);
  * frame returns to the pool; frame_alloc_slot calls it on the frame it just
  * took, so "handed out" and "returned" are both covered. */
 void frame_zero(int f);
-/* Where frame_alloc's search starts (read-only; vm_frames.c owns it). */
-int frame_cursor(void);
 void v2_pte_install(unsigned long t, unsigned long vpn, unsigned long frame, unsigned long rights);
 void v2_pte_clear(unsigned long t, unsigned long vpn);
 void v2_sfence_all(void);

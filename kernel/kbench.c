@@ -78,29 +78,18 @@ static unsigned long bench_ring(void)
     return (unsigned long)((bench_cycles() - c0) / BENCH_ITERS);
 }
 
-/* The two frame searches, side by side, over the SAME live pool. Both are
- * read-only (they stop at the first free frame without taking it) so the
- * probe can repeat them without perturbing occupancy; handing the frame out
- * adds the bitmap store and cursor update that the real path pays on top. */
-static unsigned long bench_frame_search(int from_one)
+/* First-fit scan cost over the live pool (read-only: stops at the first
+ * free frame without taking it, so the probe repeats without perturbing
+ * occupancy). This is the only allocation policy (vm_frames.c). */
+static unsigned long bench_frame_search(void)
 {
     unsigned long total = 0;
     for (int r = 0; r < BENCH_ITERS; r++) /* bound: BENCH_ITERS */
     {
         uint64_t c0 = bench_cycles();
         int found = -1;
-        if (from_one)
-        {
-            /* Pre-cursor policy: every allocation rescans from frame 1. */
-            for (int i = 1; i < V2_FRAME_TOTAL; i++) /* bound: V2_FRAME_TOTAL */
-                if (frame_bitmap[i]) { found = i; break; }
-        }
-        else
-        {
-            /* Cursor policy: start where the last search landed. */
-            for (int i = frame_cursor(); i < V2_FRAME_TOTAL; i++) /* bound: V2_FRAME_TOTAL */
-                if (frame_bitmap[i]) { found = i; break; }
-        }
+        for (int i = 1; i < V2_FRAME_TOTAL; i++) /* bound: V2_FRAME_TOTAL */
+            if (frame_bitmap[i]) { found = i; break; }
         total += (unsigned long)(bench_cycles() - c0);
         bench_sink += (unsigned long)found;
     }
@@ -207,10 +196,8 @@ void kbench(void)
 
     kputs("BENCH: ring_roundtrip=");
     kputdec(bench_ring());
-    kputs(" frame_search_from1=");
-    kputdec(bench_frame_search(1));
-    kputs(" frame_search_cursor=");
-    kputdec(bench_frame_search(0));
+    kputs(" frame_search=");
+    kputdec(bench_frame_search());
     kputs(" frame_alloc=");
     kputdec(bench_frames());
     kputs("\n");

@@ -6,6 +6,16 @@
  * caps.h is the authority half. This file only answers "which frames are
  * handed out, and to whom".
  *
+ * Relationship to the live allocator (kernel/vm_frames.c): same
+ * first-fit policy from frame 1 over the same initial state, with
+ * inverted bitmap polarity (model used=1 handed-out; vm bitmap=1
+ * free). tests/test_frame_bridge.c drives both through identical
+ * alloc/free histories and requires exact allocation identity and
+ * equal observable state — the model and the kernel allocator must
+ * not drift apart (it caught frame_free(0) freeing the reserved
+ * frame in the impl). Owner tracking lives only here/caps; the vm
+ * bitmap counts allocation state, not ownership.
+ *
  * Why owners are tracked: revoke drops caps and mappings but never returns
  * a frame to the pool. Without an owner, destroying a qube (QDESTROY) or
  * failing an ELF load leaks every frame the dead thread allocated, and a
