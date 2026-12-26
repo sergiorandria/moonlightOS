@@ -34,7 +34,7 @@ static unsigned long net_tcp_tx_len[NET_TCP_MAX];
 
 /* Bounded retransmit cap (design Sec 2, RFC 793 section 3.7): expiries 1-4
  * resend the parked frame verbatim, the 5th RST-aborts. The spacing lives
- * with the caller (v2_main passes NET_IRQ_TIMEOUT_TICKS, ~2s @10MHz); the
+ * with the caller (v2_main passes NET_IRQ_TIMEOUT_TICKS, ~2s DTB-scaled); the
  * poll below only counts expiries against this cap. */
 #define NET_TCP_RETRY_MAX 5u
 

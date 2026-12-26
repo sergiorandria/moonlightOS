@@ -246,7 +246,7 @@ static void u_puts(const char *s);
  * and 2060 (payload), past the metadata region. The window keeps ONE
  * outstanding chain per (transport, queue), so RX posts one chain and re-posts
  * it after every completion, while TX serializes (one server thread).
- * Completion is observed in the used ring with an rdtime deadline (~2s @10MHz)
+ * Completion is observed in the used ring with an rdtime deadline (~2s, DTB-scaled)
  * + V2_YIELD between polls, never a spin; then a single V2_WAIT consumes the
  * kernel IRQ notify bit. Any failure before the link parks via "NET: no link";
  * a completion timeout parks via "NET: irq timeout". All loops bounded; DMA
@@ -311,7 +311,7 @@ _Static_assert(sizeof(struct net_dma_desc) == 16u, "net_dma_desc must mirror v2_
  * answer is still on its way; a timed-out probe is a hard verify failure,
  * not a retry. Both probes return the moment a usable answer lands, so the
  * longer limit costs nothing on the common path. */
-#define NET_BOOT_PROBE_TICKS 60000000UL /* ~6s @10MHz */
+#define NET_BOOT_PROBE_TICKS (6UL * net_tick_hz()) /* ~6s, DTB-scaled */
 /* A client-driven active open crosses the same host path DNS does: slirp
  * opens a real host socket, and on a distant route the first SYN can be lost
  * and retransmitted a second later, so the handshake can outlive the in-guest
@@ -319,7 +319,7 @@ _Static_assert(sizeof(struct net_dma_desc) == 16u, "net_dma_desc must mirror v2_
  * returns the moment its SYN-ACK lands, so the longer limit costs nothing on
  * the common path and turns a slow-but-working connect into a success instead
  * of a retry. */
-#define NET_CONNECT_TICKS 60000000UL /* ~6s @10MHz */
+#define NET_CONNECT_TICKS (6UL * net_tick_hz()) /* ~6s, DTB-scaled */
 
 /* Used ring, written by the DEVICE at NET_USED_OFF inside our ring frame
  * (the kernel writes desc[16] @0 and avail @256; kernel/dma_window.h owns the
@@ -1403,6 +1403,8 @@ static void net_boot_tcp(struct net_wire *w, uint8_t *tmp, unsigned long tcap, u
         net_sock_close(bs);
         return;
     }
+    if (net_sock_tcp(bs))
+        net_sock_tcp(bs)->timewait_ticks = NET_TCP_TIME_WAIT_SEC * net_tick_hz();
     if (net_tx_frame(w, tmp, flen) != 0)
     {
         net_sock_close(bs);
@@ -1509,6 +1511,8 @@ static int net_tcp_connect_once(struct net_wire *w, int sid, uint8_t *tmp, unsig
         return -1;
     if (net_sock_tcp_syn(sid, dmac, dst_ip, dport, (uint32_t)u_rdtime(), tmp, &flen) != 0)
         return -2;
+    if (net_sock_tcp(sid))
+        net_sock_tcp(sid)->timewait_ticks = NET_TCP_TIME_WAIT_SEC * net_tick_hz();
     if (net_tx_frame(w, tmp, flen) != 0)
         return -2;
     t0 = u_rdtime();
@@ -1744,6 +1748,8 @@ void net_main(void)
      * over .text would replace live code with attacker-supplied bytes. The
      * linker provides _v2_end, so a grown image fails closed here instead of
      * silently corrupting the mapping. */
+    /* Scale the model's 10 MHz-domain ages to this timebase (60 s). */
+    net_arp_set_timeout_ticks(NET_ARP_TIMEOUT_SEC * net_tick_hz());
     if ((unsigned long)_v2_end > NET_TX_VA)
     {
         u_puts("NET: image overflow\n");

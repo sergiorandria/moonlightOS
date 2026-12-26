@@ -35,9 +35,13 @@
 #define NET_TCP_CLOSE_WAIT 4 /* passive close: peer FIN seen+ACKed, our FIN pending */
 #define NET_TCP_LAST_ACK 5   /* passive close: our FIN sent, peer ACK pending */
 #define NET_TCP_TIME_WAIT 6  /* linger (RFC 793 section 3.5): both closes park here for 2MSL */
-/* 2MSL linger, rdtime ticks (~60s at the 10MHz timebase shared with
- * NET_IRQ_TIMEOUT_TICKS). Entry stamps now + this; RST skips it. */
+/* 2MSL linger in the caller's rdtime tick domain: 60 s at 10 MHz.
+ * The model is timebase-agnostic (host tests drive it with synthetic
+ * ticks); production overrides per-connection via timewait_ticks
+ * (60 * hz, set by the net service at SYN). Entry stamps now + this
+ * (or the override); RST skips it. */
 #define NET_TCP_TIME_WAIT_TICKS 600000000UL
+#define NET_TCP_TIME_WAIT_SEC 60UL
 
 static inline int tcp_hdr_ok(const uint8_t *f, unsigned long len)
 {
@@ -126,6 +130,7 @@ struct net_tcp_conn
     uint16_t rport;
     uint32_t rip;
     uint64_t retry_deadline; /* rdtime ticks; 0 = unarmed (TX pass arms it) */
+    uint64_t timewait_ticks; /* TIME_WAIT linger in caller's ticks (0 = model default) */
     unsigned retry_count;    /* bounded retransmits used (cap owned by retry loop) */
 };
 
@@ -369,7 +374,7 @@ static inline int net_tcp_input_at(struct net_tcp_conn *c, const uint8_t *f, uns
         if (((flags & (unsigned)TCP_ACK) && ack == c->snd_nxt) || (flags & (unsigned)TCP_FIN))
         {
             c->state = NET_TCP_TIME_WAIT;
-            c->retry_deadline = now + NET_TCP_TIME_WAIT_TICKS;
+            c->retry_deadline = now + (c->timewait_ticks ? c->timewait_ticks : NET_TCP_TIME_WAIT_TICKS);
             c->retry_count = 0u;
         }
         return 0;
@@ -420,7 +425,7 @@ static inline int net_tcp_input_at(struct net_tcp_conn *c, const uint8_t *f, uns
             if ((flags & (unsigned)TCP_ACK) && ack == c->snd_nxt)
             {
                 c->state = NET_TCP_TIME_WAIT;
-                c->retry_deadline = now + NET_TCP_TIME_WAIT_TICKS;
+                c->retry_deadline = now + (c->timewait_ticks ? c->timewait_ticks : NET_TCP_TIME_WAIT_TICKS);
                 c->retry_count = 0u;
             }
             return 1;
@@ -428,7 +433,7 @@ static inline int net_tcp_input_at(struct net_tcp_conn *c, const uint8_t *f, uns
         if ((flags & (unsigned)TCP_ACK) && ack == c->snd_nxt)
         {
             c->state = NET_TCP_TIME_WAIT;
-            c->retry_deadline = now + NET_TCP_TIME_WAIT_TICKS;
+            c->retry_deadline = now + (c->timewait_ticks ? c->timewait_ticks : NET_TCP_TIME_WAIT_TICKS);
             c->retry_count = 0u;
         }
         return 0;

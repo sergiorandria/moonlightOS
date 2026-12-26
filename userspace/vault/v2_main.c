@@ -119,12 +119,12 @@
  * key-frame GRANT always has an empty dst (grant needs an empty dst). */
 #define CRYPT_KEY_SLOT 20L
 
-/* Ack-wait bound (Task 4 ratification): ~2s @10MHz timebase + an iteration
+/* Ack-wait bound (Task 4 ratification): ~2s (DTB timebase, scaled) + an iteration
  * backstop (the time bound fires first while traffic flows). Each loop
  * pass blocks in RECV until some message arrives, then re-checks the
  * deadline: the bound fires on any wakeup after expiry, never while the
  * ack is still plausibly in flight. */
-#define VAULT_ACK_TIMEOUT_TICKS (2UL * vault_tick_hz())
+#define VAULT_ACK_TIMEOUT_TICKS (2UL * u_tick_hz_cached())
 #define VAULT_ACK_POLL_BOUND 2000000
 
 /* ---- Task-3 RNG bind + mixer + RANDOM service ----
@@ -203,17 +203,7 @@
 
 /* Poll bound + ~2s deadline scaled from the DTB timebase (cached). */
 #define RNG_POLL_BOUND 2000000
-static uint64_t vault_tick_hz(void)
-{
-    static uint64_t hz;
-    if (hz == 0)
-    {
-        long r = u_tick_hz();
-        hz = r > 0 ? (uint64_t)r : 10000000UL;
-    }
-    return hz;
-}
-#define RNG_TIMEOUT_TICKS (2UL * vault_tick_hz())
+#define RNG_TIMEOUT_TICKS (2UL * u_tick_hz_cached())
 
 /* Forward declarations: the RNG block above precedes the ecall helpers
  * (kept in net-driver order below); prototypes pin the linkage. */

@@ -55,7 +55,7 @@
 #define BR_S_DATA 13
 #define BR_S_EMPTY 14
 #define BR_CT_MAX 1200                 /* proxy chunks at 1000 plaintext bytes */
-#define BR_RECV_TICKS 40000000UL       /* ~4s @10MHz: covers host fetch + delayed ACK */
+#define BR_RECV_TICKS (4UL * u_tick_hz_cached()) /* ~4s, DTB-scaled: host fetch + delayed ACK */
 #define BR_RECV_TRIES 6                /* consecutive 4s waits before giving up */
 #define BR_TUNNEL_USER_VA 0x80800000UL /* v2_user.ld BASE */
 #define BR_TUNNEL_VPN_SLOTS 64         /* kernel/caps.h V2_VPN_SLOTS */

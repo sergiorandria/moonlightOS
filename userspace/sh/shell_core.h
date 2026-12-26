@@ -37,6 +37,10 @@ __attribute__((weak)) void moonsh_system_reset(int do_reset);
  * host-sim builds have no kernel, so `linux` reports that instead of linking
  * a symbol that cannot exist there. */
 __attribute__((weak)) long moonsh_invoke(uint32_t op, long a1, long a2, long a3);
+/* INVOKE sub-ops the shell issues by number (mirror kernel/kinternal.h;
+ * shell_core.h stays includable without kernel headers). */
+#define SH_INV_TIMEBASE 22u /* rdtime Hz */
+#define SH_INV_RESPAWN 24u  /* reclaim + respawn supervised tid */
 __attribute__((weak)) void moonsh_console_clear(void);
 __attribute__((weak)) int moonsh_console_mode(void);
 __attribute__((weak)) int moonsh_ps_line(char *buf, unsigned len, unsigned *cursor);
@@ -2451,7 +2455,7 @@ static inline int cmd_respawn(int argc, char **argv)
         sh_puts("respawn: no kernel invoke hook\n");
         return 1;
     }
-    rc = moonsh_invoke(24u /* V2_INV_RESPAWN */, tid, 0, 0);
+    rc = moonsh_invoke(SH_INV_RESPAWN, tid, 0, 0);
     if (rc == 0)
         sh_puts("respawn: ok (see serial [supervise] line)\n");
     else

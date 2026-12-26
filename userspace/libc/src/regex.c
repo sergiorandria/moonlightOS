@@ -203,7 +203,6 @@ static ml_frag_t ml_parse_atom(ml_parser_t *ps) {
         if (ml_parse_class(ps, &ins) != 0) return f;
         ins.x = -1;
     } else if (c == '(') {
-        int grp;
         if (!ps->ere && ps->pat[1] != '\\') {
             /* BRE literal paren. */
             goto literal;
@@ -211,8 +210,6 @@ static ml_frag_t ml_parse_atom(ml_parser_t *ps) {
         if (!ps->ere) ps->pat++; /* skip backslash of \( */
         ps->pat++;
         ps->groups++;
-        grp = ps->groups;
-        (void)grp;
         if (ps->depth >= ML_PARSE_DEPTH_MAX) {
             ps->err = REG_BADPAT;
             return f;

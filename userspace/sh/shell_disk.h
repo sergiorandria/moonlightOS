@@ -189,7 +189,7 @@ static inline int cmd_mount(int argc, char **argv)
     return sh_disk_mount(1) == 0 ? 0 : 1;
 }
 
-/* Current timebase tick (10 MHz on QEMU virt), for a bounded boot retry. */
+/* Current rdtime tick (DTB timebase on target), for a bounded boot retry. */
 static inline uint64_t sh_disk_now(void)
 {
 #ifdef __riscv
@@ -202,10 +202,28 @@ static inline uint64_t sh_disk_now(void)
 }
 
 /* How long the boot path waits for cryptblk to finish its seed/format/
- * unlock demo: ~3 s at the 10 MHz timebase. The probe above can complete
- * while cryptblk is still inside its handoff, which answers with a bare
- * ack; retrying past that window is what makes the restore reliable. */
-#define SH_DISK_READY_TICKS 30000000UL
+ * unlock demo: ~3 s at the DTB timebase (10 MHz fallback). The probe
+ * above can complete while cryptblk is still inside its handoff, which
+ * answers with a bare ack; retrying past that window is what makes the
+ * restore reliable. */
+static inline uint64_t sh_disk_ready_budget(void)
+{
+    static uint64_t budget;
+    if (budget == 0)
+    {
+        uint64_t hz = 10000000UL;
+#if defined(__riscv)
+        if (moonsh_invoke)
+        {
+            long r = moonsh_invoke(SH_INV_TIMEBASE, 0, 0, 0);
+            if (r > 0)
+                hz = (uint64_t)r;
+        }
+#endif
+        budget = 3UL * hz;
+    }
+    return budget;
+}
 
 /* Boot restore: bring back the saved filesystem when there is one, else
  * install the stock RAM VFS so the shell is usable either way. Called once
@@ -226,7 +244,7 @@ static inline void sh_disk_automount(void)
         if (r == 1)
             break; /* a real, blank volume: nothing to restore */
 #if defined(__riscv)
-        if (sh_disk_now() - t0 < SH_DISK_READY_TICKS) {
+        if (sh_disk_now() - t0 < sh_disk_ready_budget()) {
             moonlight_yield();
             continue; /* cryptblk not serving the volume yet */
         }

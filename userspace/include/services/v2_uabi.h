@@ -262,6 +262,21 @@ static inline long u_tick_hz(void)
     return u_invoke(V2_INV_TIMEBASE, 0, 0, 0);
 }
 
+/* Cached rdtime Hz (one INVOKE per compartment; per-TU static as every
+ * compartment is a single TU or links the header once). Falls back to
+ * QEMU virt's 10 MHz when the kernel cannot answer (host-sim). Deadline
+ * budgets are written as seconds * u_tick_hz_cached(). */
+static inline uint64_t u_tick_hz_cached(void)
+{
+    static uint64_t hz;
+    if (hz == 0)
+    {
+        long r = u_tick_hz();
+        hz = r > 0 ? (uint64_t)r : 10000000UL;
+    }
+    return hz;
+}
+
 /* Zero-argument syscalls still pass a0-a2 = 0, exactly like the hand-written
  * stubs they replace: the trap entry samples all four argument registers and
  * an unused register must not carry whatever the caller happened to leave. */

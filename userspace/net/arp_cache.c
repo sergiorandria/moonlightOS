@@ -50,6 +50,9 @@ struct arp_entry
 
 static struct arp_entry s_tab[NET_ARP_MAX];
 static uint64_t s_now;
+static uint64_t s_timeout_ticks; /* 0 = NET_ARP_TIMEOUT_TICKS (model default) */
+
+void net_arp_set_timeout_ticks(uint64_t ticks) { s_timeout_ticks = ticks; }
 static int s_need;
 static uint32_t s_rip;
 static uint8_t s_rmac[6];
@@ -263,7 +266,8 @@ void net_arp_tick(uint64_t now_ticks)
     for (i = 0; i < NET_ARP_MAX; i++)
     {
         if (s_tab[i].valid && now_ticks >= s_tab[i].last &&
-            now_ticks - s_tab[i].last > NET_ARP_TIMEOUT_TICKS)
+            now_ticks - s_tab[i].last >
+                (s_timeout_ticks ? s_timeout_ticks : NET_ARP_TIMEOUT_TICKS))
             s_tab[i].valid = 0;
     }
 }

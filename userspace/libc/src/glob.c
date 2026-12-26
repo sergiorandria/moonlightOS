@@ -393,9 +393,7 @@ static int ml_ext_group(const char *pat, const char *s, int flags,
         char head[512], tail[512];
         if (slen >= sizeof(head)) return FNM_NOMATCH;
         for (cut = slen; cut >= lo; cut--) {
-            const char *start = body;
-            const char *p = body;
-            int depth = 0, ok = 1;
+            int ok = 1;
             if (cut == 0 && op == '?') {
                 /* Zero reps: alternatives match empty? Only empty
                  * alternatives can; approximate via empty-alt. */
