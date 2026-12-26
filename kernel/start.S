@@ -51,7 +51,7 @@ _start_hart:
     la t0, trap_stacks
     slli t1, s0, 12          /* hart * 4096 */
     add t0, t0, t1
-    li t2, 4096
+    li t2, 4072              /* usable top = physical top - 24 (preset above) */
     add t0, t0, t2
     csrw sscratch, t0
     la t0, s_trap_entry

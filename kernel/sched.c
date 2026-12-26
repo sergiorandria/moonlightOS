@@ -103,11 +103,15 @@ uint8_t *v2_hart_stack_top(unsigned long hart)
     return kstacks[hart] + V2_HART_STACK_SIZE;
 }
 
+/* Usable trap-stack top: 24 bytes below the physical top. The preset
+ * hart_state* lives at top+... usable_top+16 (above the usable stack,
+ * where no handler frame can reach); entry reserves the top 24 bytes
+ * as its save area. See trap.S. */
 uint8_t *v2_hart_trap_top(unsigned long hart)
 {
     if (hart >= V2_SMP_MAX_HARTS)
-        return trap_stack + sizeof(trap_stack);
-    return trap_stacks[hart] + V2_HART_TRAP_SIZE;
+        return trap_stack + sizeof(trap_stack) - 24u;
+    return trap_stacks[hart] + V2_HART_TRAP_SIZE - 24u;
 }
 
 extern void _start_hart(void);
@@ -365,7 +369,7 @@ __attribute__((noreturn)) void halt_no_runnable(void)
      * (stval=U addr, epc=trap-entry sd) — the burst-typing fault loop.
      * SIE is therefore the LAST thing enabled. */
     cur_ctx = &halt_ctx;
-    *(hart_state_t **)(trap_stack_top - 8u) = v2_this_hart(); /* trap-entry preset slot */
+    *(hart_state_t **)(trap_stack_top + 16u) = v2_this_hart(); /* trap-entry preset slot */
     asm volatile("csrw sscratch, %0" ::"r"(trap_stack_top) : "memory");
     asm volatile("csrs sstatus, %0" ::"r"(1UL << 1) : "memory"); /* SIE */
     for (;;)

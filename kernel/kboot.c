@@ -113,8 +113,8 @@ void kboot(uint64_t hartid, const void *dtb)
      * always safe (handler prints and halts). */
     cur = 0;
     cur_ctx = &threads[0];
-    trap_stack_top = (uintptr_t)(trap_stack + sizeof(trap_stack));
-    *(hart_state_t **)(trap_stack_top - 8u) = &hart_states[0]; /* trap-entry preset */
+    trap_stack_top = (uintptr_t)(trap_stack + sizeof(trap_stack) - 24u);
+    *(hart_state_t **)(trap_stack_top + 16u) = &hart_states[0]; /* trap-entry preset */
     asm volatile("csrw sscratch, %0" ::"r"(trap_stack_top) : "memory");
     /* Arm timer BEFORE enabling: de-asserts stale firmware pending bit. */
     sbi_set_timer(rdtime() + v2_tick_delta());
