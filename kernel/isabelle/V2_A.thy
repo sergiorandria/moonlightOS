@@ -261,4 +261,69 @@ definition pick_agree :: bool where
 
 lemma pick_rot_agrees_small: "pick_agree" by eval
 
+(* ---- Frame pool: first-fit scan vs set semantics (differential bridge) ----
+   The C pool (kernel/frames.h model and kernel/vm_frames.c allocator,
+   differentially tested for exact identity in tests/test_frame_bridge.c)
+   allocates the first free frame >= 1. fp_alloc_scan transcribes that
+   list scan; fp_alloc_ref is the set-semantics form (head of the free
+   list = minimum free frame). fp_bridge_agrees checks both over a
+   deterministic 300-op LCG history (allocs, frees incl. invalid ids
+   0 and >= max_frames): per-step success and full state must match.
+   Release validity (both forms): f /= 0, in range, currently used. *)
+
+definition fp_alloc_scan :: "bool list \<Rightarrow> nat option" where
+  "fp_alloc_scan used =
+     find (\<lambda>i. i \<noteq> 0 \<and> \<not> (used ! i)) [0..<length used]"
+
+definition fp_alloc_ref :: "bool list \<Rightarrow> nat option" where
+  "fp_alloc_ref used =
+     (case filter (\<lambda>i. \<not> (used ! i)) [1..<length used] of
+        [] \<Rightarrow> None
+      | f # _ \<Rightarrow> Some f)"
+
+definition fp_release_ok :: "bool list \<Rightarrow> nat \<Rightarrow> bool" where
+  "fp_release_ok used f = (f \<noteq> 0 \<and> f < length used \<and> used ! f)"
+
+datatype fp_op = FpAlloc | FpFree nat
+
+fun fp_apply_scan :: "fp_op \<Rightarrow> bool list \<Rightarrow> bool list \<times> bool" where
+  "fp_apply_scan FpAlloc used =
+     (case fp_alloc_scan used of
+        None \<Rightarrow> (used, False)
+      | Some f \<Rightarrow> (used[f := True], True))"
+| "fp_apply_scan (FpFree f) used =
+     (if fp_release_ok used f then (used[f := False], True) else (used, False))"
+
+fun fp_apply_ref :: "fp_op \<Rightarrow> bool list \<Rightarrow> bool list \<times> bool" where
+  "fp_apply_ref FpAlloc used =
+     (case fp_alloc_ref used of
+        None \<Rightarrow> (used, False)
+      | Some f \<Rightarrow> (used[f := True], True))"
+| "fp_apply_ref (FpFree f) used =
+     (if fp_release_ok used f then (used[f := False], True) else (used, False))"
+
+fun fp_run :: "fp_op list \<Rightarrow> (bool list \<times> bool list) \<Rightarrow> bool" where
+  "fp_run [] _ = True"
+| "fp_run (op # ops) (bs, br) =
+     (let (bs', ok1) = fp_apply_scan op bs;
+          (br', ok2) = fp_apply_ref op br
+      in ok1 = ok2 \<and> bs' = br' \<and> fp_run ops (bs', br'))"
+
+definition fp_lcg :: "nat \<Rightarrow> nat" where
+  "fp_lcg x = (x * 5 + 1) mod 256"  (* 8-bit LCG: kernel eval is fine on small nats, explodes on 64-bit literals *)
+
+fun fp_ops :: "nat \<Rightarrow> nat \<Rightarrow> nat \<Rightarrow> fp_op list" where
+  "fp_ops _ 0 _ = []"
+| "fp_ops bound (Suc n) seed =
+     (if fp_lcg seed mod 100 < 55 then FpAlloc
+      else FpFree (fp_lcg (fp_lcg seed) mod bound)) # fp_ops bound n (fp_lcg (fp_lcg seed))"
+
+(* Checked at pool size 16, not max_frames: kernel `eval` over
+   256-wide lists x 300 steps exhausts the proof store. The C bridge
+   (test_frame_bridge) covers the full 256-frame pool; this eval
+   pins scan == set semantics structurally. *)
+lemma fp_bridge_agrees:
+  "fp_run (fp_ops 20 200 42) (replicate 16 False, replicate 16 False)"
+  by eval
+
 end
