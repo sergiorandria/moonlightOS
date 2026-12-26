@@ -196,10 +196,13 @@ static inline int v2_q_wait(v2_ep_t *ep, unsigned long tid)
     return V2_OK;
 }
 
-/* Take the oldest waiter. 0 ok + *tid, V2_ERR_OVERFLOW(=empty) if none. */
+/* Take the oldest waiter. 0 ok + *tid, V2_ERR_OVERFLOW(=empty) if none.
+ * Null arguments are INVALID (distinct from empty, like v2_q_send). */
 static inline int v2_q_take_waiter(v2_ep_t *ep, unsigned long *tid)
 {
-    if (!ep || !tid || ep->recv_len <= 0)
+    if (!ep || !tid)
+        return V2_ERR_INVALID;
+    if (ep->recv_len <= 0)
         return V2_ERR_OVERFLOW;
     *tid = ep->recvq[ep->recv_head];
     ep->recv_head = (ep->recv_head + 1) % V2_IPC_Q;
@@ -211,7 +214,9 @@ static inline int v2_q_take_waiter(v2_ep_t *ep, unsigned long *tid)
 static inline int v2_q_take_send(v2_ep_t *ep, v2_slot_t *out)
 {
     int i;
-    if (!ep || !out || ep->send_len <= 0)
+    if (!ep || !out)
+        return V2_ERR_INVALID;
+    if (ep->send_len <= 0)
         return V2_ERR_OVERFLOW;
     for (i = 0; i < (int)ep->sendq[ep->send_head].len; i++) /* bound: V2_MSG_MAX */
         out->words[i] = ep->sendq[ep->send_head].words[i];
