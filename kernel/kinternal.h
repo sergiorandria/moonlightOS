@@ -259,7 +259,9 @@ typedef struct
     int cur;
     uctx_t *cur_ctx;
     unsigned long hart;
+    unsigned long tlb_seen; /* last v2_tlb_gen this hart flushed (offset 24) */
 } hart_state_t;
+extern unsigned long v2_tlb_gen; /* mapping-generation counter (vm.c) */
 extern hart_state_t hart_states[V2_SMP_MAX_HARTS];
 static inline hart_state_t *v2_this_hart(void)
 {

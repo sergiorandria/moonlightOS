@@ -78,6 +78,12 @@ _Static_assert(NTHREADS <= V2_CAP_THREADS, "NTHREADS must fit the caps model + p
 uint64_t root_pt_t[V2_CAP_THREADS][512] __attribute__((aligned(4096)));
 uint64_t l1_t[V2_CAP_THREADS][512] __attribute__((aligned(4096)));
 uint64_t l0_u_t[V2_CAP_THREADS][512] __attribute__((aligned(4096)));
+
+/* Mapping generation for lazy TLB shootdown (SMP step 3b): bumped on
+ * every PTE install/clear; each hart flushes its local TLB on the
+ * next trap-restore/enter after the generation moves (bounded by one
+ * 100ms tick). No IPI in this step - correctness over latency. */
+unsigned long v2_tlb_gen;
 uint64_t l0_stack[V2_CAP_THREADS][512] __attribute__((aligned(4096)));
 uint64_t l1_m[512] __attribute__((aligned(4096)));
 uint64_t l0_k[512] __attribute__((aligned(4096)));
@@ -296,6 +302,7 @@ void v2_pte_install(unsigned long t, unsigned long vpn,
             ((rights & V2_RIGHT_R) ? PTE_R : 0) |
             (((rights & V2_RIGHT_X) && !(rights & V2_RIGHT_W)) ? PTE_X : 0);
     l0_u_t[t][vpn] = pte_leaf(V2_FRAME_PHYS_BASE + frame * 4096UL, flags);
+    v2_tlb_gen++; /* stale entries on other harts are now too old */
 }
 
 /* bound: t < V2_CAP_THREADS && vpn < V2_VPN_SLOTS (see v2_pte_install) */
@@ -304,6 +311,7 @@ void v2_pte_clear(unsigned long t, unsigned long vpn)
     if (t >= (unsigned long)V2_CAP_THREADS || vpn >= (unsigned long)V2_VPN_SLOTS)
         return;
     l0_u_t[t][vpn] = 0;
+    v2_tlb_gen++;
 }
 
 void v2_sfence_all(void)

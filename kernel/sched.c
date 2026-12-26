@@ -207,9 +207,13 @@ __attribute__((noreturn)) void enter_thread(int id)
     asm volatile("csrr %0, satp" : "=r"(active_satp));
     if (active_satp != target_satp)
         asm volatile("csrw satp, %0" ::"r"(target_satp) : "memory");
-    /* Unconditional fence: no shootdown IPI in step 2b; local flush
-     * on every entry covers cross-hart unmaps since last run here. */
-    asm volatile("sfence.vma" ::: "memory");
+    /* Lazy shootdown (step 3b): flush only if the mapping generation
+     * moved since this hart last flushed (trap-entry asm checks too). */
+    if (active_satp != target_satp || v2_this_hart()->tlb_seen != v2_tlb_gen)
+    {
+        v2_this_hart()->tlb_seen = v2_tlb_gen;
+        asm volatile("sfence.vma" ::: "memory");
+    }
 #if KERNEL_MONITOR_ENABLED
     kernel_monitor_op_end(KERNEL_SUBSYS_SCHED, start, 1);
 #endif

@@ -50,6 +50,13 @@ s_trap_entry:
     sd t1, 256(t0)
     addi sp, sp, 24
     ld tp, 16(sp)                   /* kernel tp = hart_state (preset slot) */
+    la t1, v2_tlb_gen                /* lazy shootdown: flush if gen moved */
+    ld t1, 0(t1)
+    ld t2, 24(tp)
+    beq t1, t2, 669f
+    sfence.vma
+    sd t1, 24(tp)
+669:
     csrr a0, scause
     mv a1, t0
     call s_trap_handler             /* (cause, ctx); returns or switches */
