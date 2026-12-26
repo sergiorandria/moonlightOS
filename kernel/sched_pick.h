@@ -10,17 +10,17 @@
 #ifndef V2_SCHED_PICK_H
 #define V2_SCHED_PICK_H
 
-/* First runnable index strictly after cur, wrapping (cur itself is
+/* First runnable index strictly after cur_tid, wrapping (cur_tid itself is
  * eligible after a full rotation, matching Min-of-candidates fallback).
  * -1 when none runnable or arguments invalid (fail closed). */
-static inline int v2_sched_pick(const unsigned char *runnable, int n, int cur)
+static inline int v2_sched_pick(const unsigned char *runnable, int n, int cur_tid)
 {
     int offset;
-    if (!runnable || n <= 0 || cur < 0 || cur >= n)
+    if (!runnable || n <= 0 || cur_tid < 0 || cur_tid >= n)
         return -1;
     for (offset = 1; offset <= n; offset++) /* bound: n */
     {
-        int i = (cur + offset) % n;
+        int i = (cur_tid + offset) % n;
         if (runnable[i])
             return i;
     }

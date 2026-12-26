@@ -464,7 +464,7 @@ static void lin_unmap_page(unsigned long tid, unsigned long vpn)
 static int64_t lin_brk(int tid, uint64_t req)
 {
     uctx_t *t = &threads[tid];
-    unsigned long cur = t->brk;
+    unsigned long cur_brk = t->brk;
     /* The heap may not grow into the reserved stack region: that is the one
      * part of the window brk must never hand out, or a malloc would silently
      * steal the stack it is running on. */
@@ -472,9 +472,9 @@ static int64_t lin_brk(int tid, uint64_t req)
     unsigned long target, first, last, p, done;
 
     if (req == 0)
-        return (int64_t)cur; /* query */
-    target = lin_abi_brk(cur, (unsigned long)req, hi);
-    if (target == cur)
+        return (int64_t)cur_brk; /* query */
+    target = lin_abi_brk(cur_brk, (unsigned long)req, hi);
+    if (target == cur_brk)
     {
         /* Linux reports a refused grow by returning the old break, so the
          * program cannot tell WHY (and musl answers it by falling back to
@@ -482,36 +482,36 @@ static int64_t lin_brk(int tid, uint64_t req)
          * then surfaces as a bare malloc()==NULL). Say it once, in the log,
          * the way the unimplemented-syscall line does. */
         static int reported;
-        if (!reported && req > cur)
+        if (!reported && req > cur_brk)
         {
             reported = 1;
             kputs("LINUX: brk refused req=");
             kputhex(req);
             kputs(" cur=");
-            kputhex(cur);
+            kputhex(cur_brk);
             kputs(" window_hi=");
             kputhex(hi);
             kputs("\n");
         }
-        return (int64_t)cur; /* unchanged, or refused beyond the window */
+        return (int64_t)cur_brk; /* unchanged, or refused beyond the window */
     }
-    if (target < cur)
+    if (target < cur_brk)
     {
         t->brk = target; /* shrink: mappings stay (like Linux) */
         return (int64_t)target;
     }
-    if (cur < V2_U_END)
-        return (int64_t)cur; /* no writable segment: nothing to grow from */
+    if (cur_brk < V2_U_END)
+        return (int64_t)cur_brk; /* no writable segment: nothing to grow from */
 
     /* WINDOW indices, not absolute page numbers. v2_map/v2_vm_find and the
      * fault handler all speak (va - V2_U_END) >> 12; handing them 0x80803
      * records a mapping whose PTE installer (vpn >= V2_VPN_SLOTS) refuses
      * silently, so brk returns success and the first heap store faults into
      * the offender-reclaim path. The bounds differ by exactly that shift. */
-    first = (unsigned long)((cur - (unsigned long)V2_U_END + 4095UL) >> 12);
+    first = (unsigned long)((cur_brk - (unsigned long)V2_U_END + 4095UL) >> 12);
     last = (unsigned long)((target - (unsigned long)V2_U_END + 4095UL) >> 12);
     if (last > (unsigned long)V2_VPN_SLOTS)
-        return (int64_t)cur; /* defensive: clamped by lin_abi_brk already */
+        return (int64_t)cur_brk; /* defensive: clamped by lin_abi_brk already */
     /* The break region must be virgin: a page already mapped (code, data,
      * stack, a server's frame) is never stolen for the heap. */
     for (p = first; p < last; p++) /* bound: V2_VPN_SLOTS */
@@ -526,7 +526,7 @@ static int64_t lin_brk(int tid, uint64_t req)
                 kputdec(p);
                 kputs(" already mapped (image or stack)\n");
             }
-            return (int64_t)cur;
+            return (int64_t)cur_brk;
         }
     }
     for (done = first; done < last; done++) /* bound: V2_VPN_SLOTS */
@@ -545,7 +545,7 @@ static int64_t lin_brk(int tid, uint64_t req)
     {
         for (p = first; p < done; p++) /* bound: V2_VPN_SLOTS */
             lin_unmap_page((unsigned long)tid, p);
-        return (int64_t)cur;
+        return (int64_t)cur_brk;
     }
     v2_pte_sync((unsigned long)tid);
     t->brk = target;
