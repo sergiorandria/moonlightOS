@@ -694,4 +694,37 @@ lemma d_demo_elf:
       (True, [(5, False), (6, True), (7, True)])"
   by eval
 
+(* ---- Differential bridge scenarios for kernel/caps.h (mint/grant) ----
+   The C side (tests/test_caps_bridge.c) checks v2_mint/v2_grant against
+   a reference transcribed from d_mint/d_grant/has_cap/cap_ok over 20k
+   randomized ops in the {R,W} domain. These eval lemmas pin the model
+   side of the same behaviors on concrete states: attenuation succeeds
+   and clears root, escalation (rights outside source/domain) and
+   occupied-destination mints refuse, grant clears root. *)
+
+lemma d_demo_grant_clears_root:
+  "let (s1, g) = d_grant 0 0 1 0 init_dstate
+   in (g, cobj (the_cap s1 1 0), crights (the_cap s1 1 0), croot (the_cap s1 1 0)) =
+      (True, 0, {crd, cwr}, False)"
+  by eval
+
+lemma d_demo_mint_attenuates:
+  "let (s1, _) = d_grant 0 0 1 0 init_dstate;
+       (s2, m) = d_mint 1 0 {crd} 1 s1
+   in (m, cobj (the_cap s2 1 1), crights (the_cap s2 1 1), croot (the_cap s2 1 1)) =
+      (True, 0, {crd}, False)"
+  by eval
+
+lemma d_demo_mint_escalation_refused:
+  "let (s1, _) = d_grant 0 0 1 0 init_dstate;
+       (_, m) = d_mint 1 0 {cex} 1 s1
+   in m = False"
+  by eval
+
+lemma d_demo_mint_occupied_refused:
+  "let (s1, _) = d_grant 0 0 1 0 init_dstate;
+       (_, m) = d_mint 1 0 {crd} 0 s1
+   in m = False"
+  by eval
+
 end
