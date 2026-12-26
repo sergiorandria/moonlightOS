@@ -12,6 +12,7 @@
 #include "platform.h"
 #include "power.h" /* v2_machine_reset: halt watchdog escalation */
 #include "sched_pick.h" /* pure pick model (Isabelle V2_A bridge) */
+#include "spinlock.h"   /* v2_bkl: SMP step-1 big kernel lock */
 #include "services.h" /* T_GUI: the tray-clock wake target */
 
 /* SIE fence masks (SIE_MASK_STIE / SIE_MASK_STIE_SEIE) come from platform.h
@@ -74,6 +75,80 @@ uctx_t halt_ctx;
 
 uint8_t kstack[16384] __attribute__((aligned(16)));
 uint8_t *kstack_top = kstack + sizeof(kstack);
+
+/* SMP step 1 (see start.S _start_hart): per-hart kernel stacks for
+ * secondary harts (hart 0 keeps kstack above). Secondaries run only
+ * the online handshake under the BKL in step 1 — no scheduling, no
+ * user entry — but they boot on a real stack with a real trap vector
+ * so an unexpected interrupt lands somewhere sane, not in BSS. */
+#define V2_SMP_MAX_HARTS 8u
+#define V2_HART_STACK_SIZE 8192u
+#define V2_HART_TRAP_SIZE 4096u
+uint8_t kstacks[V2_SMP_MAX_HARTS][V2_HART_STACK_SIZE] __attribute__((aligned(16)));
+uint8_t trap_stacks[V2_SMP_MAX_HARTS][V2_HART_TRAP_SIZE] __attribute__((aligned(4096)));
+spinlock_t v2_bkl;
+volatile unsigned long v2_harts_online;
+
+uint8_t *v2_hart_stack_top(unsigned long hart)
+{
+    if (hart == 0)
+        return kstack_top;
+    if (hart >= V2_SMP_MAX_HARTS)
+        return kstack_top; /* unreachable: _start_hart parks OOB harts */
+    return kstacks[hart] + V2_HART_STACK_SIZE;
+}
+
+uint8_t *v2_hart_trap_top(unsigned long hart)
+{
+    if (hart >= V2_SMP_MAX_HARTS)
+        return trap_stack + sizeof(trap_stack);
+    return trap_stacks[hart] + V2_HART_TRAP_SIZE;
+}
+
+extern void _start_hart(void);
+
+/* SMP step 1 secondary entry (start.S _start_hart, a0 = hartid):
+ * publish online under the BKL, then park. No scheduling on this
+ * hart yet (step 2: per-hart cur_ctx + trap-path locking). */
+__attribute__((noreturn)) void smp_secondary_entry(unsigned long hart)
+{
+    (void)hart;
+    spinlock_acquire(&v2_bkl);
+    v2_harts_online++;
+    spinlock_release(&v2_bkl);
+    for (;;)
+        asm volatile("wfi");
+}
+
+/* Hart0 side: start secondaries via SBI HSM, bounded-wait for their
+ * online publications, report. Failures degrade to hart0-only with a
+ * loud marker (never a hang past the 1 s deadline). */
+void smp_start_secondaries(void)
+{
+    unsigned long nh = v2_hart_count();
+    unsigned long h, want;
+    uint64_t t0;
+    if (nh > V2_SMP_MAX_HARTS)
+        nh = V2_SMP_MAX_HARTS;
+    spinlock_init(&v2_bkl);
+    v2_harts_online = 1;
+    if (nh <= 1u)
+    {
+        kputs("SMP: 1 hart (single-hart)\n");
+        return;
+    }
+    for (h = 1; h < nh; h++)
+        (void)sbi_hart_start(h, (unsigned long)_start_hart, 0);
+    t0 = rdtime();
+    want = nh;
+    while (v2_harts_online < want && rdtime() - t0 < v2_tick_hz())
+        asm volatile("wfi");
+    kputs("SMP: ");
+    kputdec(v2_harts_online);
+    kputs(" harts online (BKL step 1: hart0 schedules)\n");
+    if (v2_harts_online < want)
+        kputs("SMP: warn short online count\n");
+}
 /* K9: page-aligned and preceded by a linker-reserved guard page
  * (linker.ld _trap_guard); pagetable_init leaves the guard unmapped. */
 uint8_t trap_stack[4096] __attribute__((section(".trap_stack"), aligned(4096)));

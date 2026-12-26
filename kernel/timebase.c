@@ -344,6 +344,9 @@ void v2_timebase_init_from_dtb(const void *dtb)
 
 uint64_t v2_tick_hz(void) { return tick_hz; }
 
+/* Hart count from the DTB /cpus scan (0 = unknown: single-hart assumed). */
+unsigned long v2_hart_count(void) { return scan_harts; }
+
 /* Scheduler tick: 100 ms of rdtime counts, whatever the timebase. */
 uint64_t v2_tick_delta(void)
 {

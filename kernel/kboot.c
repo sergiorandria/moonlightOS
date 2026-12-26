@@ -193,6 +193,7 @@ void kboot(uint64_t hartid, const void *dtb)
      * and the real frame occupancy instead of an empty boot state. */
     kbench();
 
+    smp_start_secondaries(); /* SMP step 1: online handshake, hart0 schedules */
     /* Boot complete - enter scheduler at thread 2 (mem_server) */
     kputs("v2: entering U-mode\n");
     enter_thread(2);

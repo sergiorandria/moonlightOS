@@ -44,6 +44,7 @@ CHERI_ARGS="-M virt"
 # 0x81E00000, window segment 0x81E01000) ends at 0x82000000, the top of 32M.
 # Override with MEM=64M etc. for experiments.
 MEM=${MEM:-32M}
+SMP=${SMP:-1} # harts to emulate (SMP step 1: online handshake only)
 
 # Display handling: use a window if DISPLAY/WAYLAND_DISPLAY is set,
 # otherwise fall back to VNC so you can still SEE the framebuffer over
@@ -190,7 +191,7 @@ fi
 if [[ "$*" == *"--gdb"* ]]; then
   echo "GDB on :1234 - connect with: riscv64-unknown-elf-gdb $ELF -ex 'target remote :1234'"
   # shellcheck disable=SC2086
-  exec $QEMU $CHERI_ARGS -m "$MEM" $BIOS_ARGS -kernel "$ELF" $NET_ARGS $RNG_ARGS $VIRTIO_MODERN $VGA_ARGS $KBD_ARGS $MOUSE_ARGS $DISK_ARGS -S -s -serial mon:stdio $LOG_ARGS $REBOOT_ARGS
+  exec $QEMU $CHERI_ARGS -m "$MEM" -smp "$SMP" $BIOS_ARGS -kernel "$ELF" $NET_ARGS $RNG_ARGS $VIRTIO_MODERN $VGA_ARGS $KBD_ARGS $MOUSE_ARGS $DISK_ARGS -S -s -serial mon:stdio $LOG_ARGS $REBOOT_ARGS
 fi
 
 # Two lines, then the guest's own log. The terminal is a dmesg-like stream
@@ -208,4 +209,4 @@ else
   echo "diskless; --nographic/--vnc switch display; --trace-int adds QEMU trap logging"
 fi
 # shellcheck disable=SC2086
-exec $QEMU $CHERI_ARGS -m "$MEM" $BIOS_ARGS -kernel "$ELF" $NET_ARGS $RNG_ARGS $VIRTIO_MODERN $DISP $VGA_ARGS $KBD_ARGS $MOUSE_ARGS $DISK_ARGS -serial mon:stdio $LOG_ARGS $REBOOT_ARGS
+exec $QEMU $CHERI_ARGS -m "$MEM" -smp "$SMP" $BIOS_ARGS -kernel "$ELF" $NET_ARGS $RNG_ARGS $VIRTIO_MODERN $DISP $VGA_ARGS $KBD_ARGS $MOUSE_ARGS $DISK_ARGS -serial mon:stdio $LOG_ARGS $REBOOT_ARGS

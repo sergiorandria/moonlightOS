@@ -27,3 +27,35 @@ _start:
 .Lpark:
     wfi
     j .Lpark
+
+    /* SMP step 1 secondary entry (SBI HSM hart_start target).
+     * a0 = hartid, a1 = opaque (unused). Hart >= V2_SMP_MAX_HARTS (8)
+     * parks immediately. Runs on its own sched.c stack/trap stack,
+     * interrupts dark, then smp_secondary_entry (BKL handshake). */
+    .global _start_hart
+    .type _start_hart, @function
+_start_hart:
+    li t1, 8
+    bgeu a0, t1, .Lpark
+    mv s0, a0
+    .option push
+    .option norelax
+    la gp, __global_pointer$
+    .option pop
+    la t0, kstacks
+    slli t1, s0, 13          /* hart * 8192 */
+    add sp, t0, t1
+    li t2, 8192
+    add sp, sp, t2
+    la t0, trap_stacks
+    slli t1, s0, 12          /* hart * 4096 */
+    add t0, t0, t1
+    li t2, 4096
+    add t0, t0, t2
+    csrw sscratch, t0
+    la t0, s_trap_entry
+    csrw stvec, t0
+    csrw sie, zero           /* stay dark until step 2 schedules here */
+    mv a0, s0
+    call smp_secondary_entry
+    j .Lpark                 /* unreachable: entry is noreturn */

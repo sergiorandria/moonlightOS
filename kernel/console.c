@@ -61,6 +61,13 @@ unsigned long klog_ring_snapshot(char *dst, unsigned long cap)
 
 unsigned long klog_ring_dropped_count(void) { return klog_ring_dropped; }
 
+/* SBI HSM hart_start (EID 0x48534D "HSM", FID 0): start hart at
+ * start_addr with opaque in a1. Returns SBI error code (0 = started). */
+long sbi_hart_start(unsigned long hart, unsigned long start_addr, unsigned long opaque)
+{
+    return sbi_ecall(0x48534DL, 0, (long)hart, (long)start_addr, (long)opaque);
+}
+
 void sbi_set_timer(uint64_t stime)
 {
     sbi_ecall(SBI_SET_TIMER, 0, (long)stime, (long)(stime >> 32), 0);

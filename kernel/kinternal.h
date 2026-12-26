@@ -251,6 +251,12 @@ extern uctx_t halt_ctx;
 extern uint8_t kstack[16384];
 extern uint8_t *kstack_top; /* read by start.S */
 extern uint8_t trap_stack[4096];
+/* SMP step 1 (sched.c): per-hart stacks + BKL + online counter. */
+uint8_t *v2_hart_stack_top(unsigned long hart);
+uint8_t *v2_hart_trap_top(unsigned long hart);
+extern volatile unsigned long v2_harts_online;
+unsigned long v2_hart_count(void); /* DTB /cpus count (timebase.c) */
+void smp_start_secondaries(void);  /* sched.c: HSM-start secondaries */
 extern uint64_t u_sp[NTHREADS];
 /* device.c */
 extern uint32_t net_virtio_irq;
