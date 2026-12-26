@@ -36,6 +36,7 @@ _start:
     .global _start_hart
     .type _start_hart, @function
 _start_hart:
+    csrw sie, zero           /* mask first: no trap to firmware vector */
     li t1, 8
     bgeu a0, t1, .Lpark
     mv s0, a0
