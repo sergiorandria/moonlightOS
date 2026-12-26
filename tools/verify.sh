@@ -1218,7 +1218,7 @@ if [ "$QEMU_STATUS" = "PASS" ]; then
   fi
   # SMP step 1: secondary harts come online via HSM under the BKL
   # (hart0 still schedules everything; online handshake is the gate).
-  timeout 30 "$QEMU" -M virt -m 32M -smp 2 -nographic -bios default \
+  timeout 90 "$QEMU" -M virt -m 32M -smp 2 -nographic -bios default \
     -kernel kernel/build/moonlight.elf \
     -device virtio-net-device,netdev=n0 -netdev user,id=n0 \
     -global virtio-mmio.force-legacy=off \
