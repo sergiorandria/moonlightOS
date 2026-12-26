@@ -22,7 +22,11 @@
 uctx_t threads[NTHREADS];
 uint8_t qube_of[NTHREADS];   /* qube label per thread (qube.h) */
 unsigned long qube_next = 2; /* next fresh label; 0/1 taken at boot */
-int cur = 0;
+#if defined(__riscv)
+hart_state_t hart_states[V2_SMP_MAX_HARTS]; /* tp-relative per-hart state */
+#else
+int cur;
+#endif
 unsigned long tick __attribute__((unused)) = 0; /* Timer ticks (debug only) */
 
 /* Scheduler statistics for fairness monitoring (exported: kinternal.h). */
@@ -61,7 +65,9 @@ static void deadlock_wake(int tid, int status)
 
 static const ipc_deadlock_ops_t deadlock_ops = {deadlock_drop_send, deadlock_wake};
 
+#ifndef __riscv
 uctx_t *cur_ctx; /* read by trap.S */
+#endif
 uintptr_t trap_stack_top;
 
 /* S4c live input (Task 4): post-halt IRQ traps must not save over a live
@@ -81,7 +87,6 @@ uint8_t *kstack_top = kstack + sizeof(kstack);
  * the online handshake under the BKL in step 1 — no scheduling, no
  * user entry — but they boot on a real stack with a real trap vector
  * so an unexpected interrupt lands somewhere sane, not in BSS. */
-#define V2_SMP_MAX_HARTS 8u
 #define V2_HART_STACK_SIZE 8192u
 #define V2_HART_TRAP_SIZE 4096u
 uint8_t kstacks[V2_SMP_MAX_HARTS][V2_HART_STACK_SIZE] __attribute__((aligned(16)));
@@ -112,7 +117,11 @@ extern void _start_hart(void);
  * hart yet (step 2: per-hart cur_ctx + trap-path locking). */
 __attribute__((noreturn)) void smp_secondary_entry(unsigned long hart)
 {
-    (void)hart;
+    hart_states[hart].hart = hart;
+    {
+        hart_state_t *h = &hart_states[hart];
+        __asm__ volatile("mv tp, %0" ::"r"(h) : "memory");
+    }
     spinlock_acquire(&v2_bkl);
     v2_harts_online++;
     spinlock_release(&v2_bkl);
@@ -141,8 +150,10 @@ void smp_start_secondaries(void)
         (void)sbi_hart_start(h, (unsigned long)_start_hart, 0);
     t0 = rdtime();
     want = nh;
+    /* Busy-poll, NOT wfi: with SIE on, a waking trap returns via sret
+     * to the wfi instruction itself, so the loop body would never run. */
     while (v2_harts_online < want && rdtime() - t0 < v2_tick_hz())
-        asm volatile("wfi");
+        asm volatile("" ::: "memory");
     kputs("SMP: ");
     kputdec(v2_harts_online);
     kputs(" harts online (BKL step 1: hart0 schedules)\n");
@@ -193,7 +204,8 @@ __attribute__((noreturn)) void enter_thread(int id)
 #if KERNEL_MONITOR_ENABLED
     kernel_monitor_op_end(KERNEL_SUBSYS_SCHED, start, 1);
 #endif
-    u_enter(&threads[id]);
+    u_enter(&threads[id], (unsigned long)v2_hart_trap_top(v2_this_hart()->hart),
+            (unsigned long)v2_this_hart());
     __builtin_unreachable();
 }
 
@@ -353,6 +365,7 @@ __attribute__((noreturn)) void halt_no_runnable(void)
      * (stval=U addr, epc=trap-entry sd) — the burst-typing fault loop.
      * SIE is therefore the LAST thing enabled. */
     cur_ctx = &halt_ctx;
+    *(hart_state_t **)(trap_stack_top - 8u) = v2_this_hart(); /* trap-entry preset slot */
     asm volatile("csrw sscratch, %0" ::"r"(trap_stack_top) : "memory");
     asm volatile("csrs sstatus, %0" ::"r"(1UL << 1) : "memory"); /* SIE */
     for (;;)

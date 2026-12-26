@@ -20,6 +20,7 @@ _start:
     addi t0, t0, 8
     bltu t0, t1, .Lbss_clear
 .Lbss_done:
+    la tp, hart_states         /* tp = &hart_states[0] (SMP step 2a) */
     la t0, s_trap_entry
     csrw stvec, t0
     mv s0, a1                  /* dtb, reserved */

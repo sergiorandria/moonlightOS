@@ -114,9 +114,9 @@ void kboot(uint64_t hartid, const void *dtb)
     cur = 0;
     cur_ctx = &threads[0];
     trap_stack_top = (uintptr_t)(trap_stack + sizeof(trap_stack));
+    *(hart_state_t **)(trap_stack_top - 8u) = &hart_states[0]; /* trap-entry preset */
     asm volatile("csrw sscratch, %0" ::"r"(trap_stack_top) : "memory");
-    /* Arm our timer BEFORE enabling: reprograms stimecmp, de-asserting any
-     * stale firmware pending bit. */
+    /* Arm timer BEFORE enabling: de-asserts stale firmware pending bit. */
     sbi_set_timer(rdtime() + v2_tick_delta());
     /* Phase-2 NIC PLIC setup lives in the discovery block above (priority
      * + enable for the found IRQ, threshold 0 on the claimed context). */

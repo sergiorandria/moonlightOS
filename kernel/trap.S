@@ -8,10 +8,10 @@
     .type s_trap_entry, @function
 s_trap_entry:
     csrrw sp, sscratch, sp
-    addi sp, sp, -16
+    addi sp, sp, -24
     sd t0, 0(sp)                    /* stash user t0 */
-    la t0, cur_ctx
-    ld t0, 0(t0)                    /* t0 = ctx */
+    ld t0, 16(sp)                   /* hart_state* preset at trap_top-8 */
+    ld t0, 8(t0)                    /* t0 = cur_ctx (hart_state+8) */
     sd ra, 8(t0)
     sd gp, 24(t0)
     /* x2 (sp) saved from sscratch below */
@@ -48,13 +48,13 @@ s_trap_entry:
     sd t1, 40(t0)                   /* user t0 -> x5 slot */
     csrr t1, sepc
     sd t1, 256(t0)
-    addi sp, sp, 16
+    addi sp, sp, 24
     csrr a0, scause
     mv a1, t0
     call s_trap_handler             /* (cause, ctx); returns or switches */
-    /* Non-switch return: restore from cur_ctx. */
-    la t0, cur_ctx
-    ld t0, 0(t0)
+    /* Non-switch return: restore from cur_ctx (via preset slot). */
+    ld t0, -8(sp)
+    ld t0, 8(t0)
     ld t1, 256(t0)
     csrw sepc, t1
     ld t1, 16(t0)
@@ -92,8 +92,8 @@ s_trap_entry:
     csrrw sp, sscratch, sp
     sret
 
-    /* u_enter(ctx): enter/switch to a U thread, noreturn.
-     * a0 = ctx. Works from kboot (sp=kstack) and from handler (sp=trap). */
+    /* u_enter(ctx, trap_top, hart_state): enter/switch to a U thread,
+     * noreturn. Works from kboot (sp=kstack) and handler (sp=trap). */
     .global u_enter
     .type u_enter, @function
 u_enter:
@@ -103,9 +103,8 @@ u_enter:
     csrs sstatus, t0                /* SPIE=1 */
     li t0, (1 << 8)
     csrc sstatus, t0                /* SPP=0 (U-mode) */
-    la t1, trap_stack_top
-    ld t1, 0(t1)
-    csrw sscratch, t1
+    sd a2, -8(a1)                   /* preset hart_state* at trap_top-8 */
+    csrw sscratch, a1
     ld t1, 16(a0)
     mv sp, t1                       /* new user sp */
     ld ra, 8(a0)

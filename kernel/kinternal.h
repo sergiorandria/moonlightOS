@@ -237,7 +237,6 @@ typedef struct
 extern uctx_t threads[NTHREADS];
 extern uint8_t qube_of[NTHREADS];
 extern unsigned long qube_next;
-extern int cur;
 extern unsigned long tick;
 extern unsigned long sched_ticks[NTHREADS];     /* per-thread run ticks */
 extern unsigned long sched_switches_total;      /* total context switches */
@@ -245,7 +244,31 @@ extern unsigned long sched_switches_voluntary;  /* Yield-induced switches */
 extern unsigned long sched_switches_preemptive; /* Timer-induced switches */
 extern v2_ep_t eps[V2_NEP];
 extern v2_caps_t caps;
-extern uctx_t *cur_ctx;          /* read by trap.S */
+#if defined(__riscv)
+/* Per-hart kernel state (SMP step 2a): tp points at this hart's entry
+ * whenever kernel code runs; `cur`/`cur_ctx` spell its fields so all
+ * existing kernel code keeps working unchanged. Host builds (no
+ * __riscv) keep the plain globals further below. */
+#define V2_SMP_MAX_HARTS 8u
+typedef struct
+{
+    int cur;
+    uctx_t *cur_ctx;
+    unsigned long hart;
+} hart_state_t;
+extern hart_state_t hart_states[V2_SMP_MAX_HARTS];
+static inline hart_state_t *v2_this_hart(void)
+{
+    hart_state_t *h;
+    __asm__ volatile("mv %0, tp" : "=r"(h));
+    return h;
+}
+#define cur (v2_this_hart()->cur)
+#define cur_ctx (v2_this_hart()->cur_ctx)
+#else
+extern int cur;
+extern uctx_t *cur_ctx; /* read by trap.S */
+#endif
 extern uintptr_t trap_stack_top; /* read by trap.S */
 extern uctx_t halt_ctx;
 extern uint8_t kstack[16384];
@@ -355,7 +378,8 @@ void frame_teardown_owned(unsigned long owner, unsigned long frame);
 int pick_next(void);
 __attribute__((noreturn)) void enter_thread(int id);
 __attribute__((noreturn)) void halt_no_runnable(void);
-__attribute__((noreturn)) void u_enter(uctx_t *ctx); /* trap.S */
+__attribute__((noreturn)) void u_enter(uctx_t *ctx, unsigned long trap_top,
+                                       unsigned long hart_state); /* trap.S */
 
 /* ---- Syscalls (syscall.c) ---- */
 void u_copy_in(uint64_t *kd, uintptr_t us, unsigned long len);
