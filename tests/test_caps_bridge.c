@@ -1,11 +1,15 @@
-/* test_caps_bridge.c - differential bridge for MINT/GRANT.
+/* test_caps_bridge.c - differential bridge for caps ops.
  *
- * kernel/caps.h v2_mint/v2_grant vs a reference transcribed from the
- * Isabelle V2_D definitions (d_mint/d_grant/has_cap/cap_ok), restricted
- * to the model's rights domain {R,W}: C extensions (X for ELF code caps,
- * QX gate bit, junk bits) all fail in both by the domain/subset rules,
- * which the random rights masks exercise. Source caps in this test
- * carry only R/W rights, matching the model's cap_ok domain.
+ * kernel/caps.h v2_mint/v2_grant/v2_map/v2_unmap/v2_revoke vs a
+ * reference transcribed from the Isabelle V2_D definitions
+ * (d_mint/d_grant/d_map/d_unmap/d_revoke/has_cap/cap_ok), restricted
+ * to the model's rights domain {R,W}: C extensions (X for ELF code
+ * caps, QX gate bit, junk bits) all fail in both by the
+ * domain/subset rules, which the random rights masks exercise.
+ * MAP/UNMAP/REVOKE run over vpns < 128 (model vm is an unbounded
+ * function; C caps distinct mappings at V2_VPN_SLOTS entries -
+ * asserted separately below as a documented C extension). Source
+ * caps in this test carry only R/W rights (model cap_ok domain).
  */
 #include <stdio.h>
 #include <string.h>
@@ -85,6 +89,53 @@ static int ref_grant(unsigned long from, unsigned long slot, int to, unsigned lo
     return 0;
 }
 
+/* VM shadow: present[t][vpn] for vpn < 128 (test domain). */
+static unsigned char vm_present[2][128];
+static unsigned long vm_frame[2][128];
+static unsigned long vm_rights[2][128];
+
+static int ref_map(int t, unsigned long slot, unsigned long vpn)
+{
+    shadow_t *c;
+    if (!ref_has(t, slot))
+        return -1;
+    if (vpn >= 128u || vm_present[t][vpn])
+        return -1;
+    c = &shadow[t][slot];
+    vm_present[t][vpn] = 1;
+    vm_frame[t][vpn] = c->obj;
+    vm_rights[t][vpn] = c->rights;
+    return 0;
+}
+
+static int ref_unmap(int t, unsigned long vpn)
+{
+    if (t < 0 || t > 1 || vpn >= 128u || !vm_present[t][vpn])
+        return -1;
+    vm_present[t][vpn] = 0;
+    return 0;
+}
+
+static int ref_revoke(int t, unsigned long slot)
+{
+    unsigned long f;
+    int u;
+    unsigned long s, v;
+    if (!ref_has(t, slot))
+        return -1;
+    f = shadow[t][slot].obj;
+    for (u = 0; u < 2; u++)
+    {
+        for (s = 0; s < 8u; s++)
+            if (shadow[u][s].valid && shadow[u][s].obj == f && !shadow[u][s].root)
+                shadow[u][s].valid = 0;
+        for (v = 0; v < 128u; v++)
+            if (vm_present[u][v] && vm_frame[u][v] == f)
+                vm_present[u][v] = 0;
+    }
+    return 0;
+}
+
 static void check_slot(int t, unsigned long s, const char *why)
 {
     v2_capslot_t *real = &caps.caps[t][s];
@@ -108,9 +159,41 @@ static void check_all(const char *why)
 {
     int t;
     unsigned long s;
+    static unsigned char real_present[2][128];
+    static unsigned long real_frame[2][128];
+    static unsigned long real_rights[2][128];
     for (t = 0; t < 2; t++)
         for (s = 0; s < 8u; s++)
             check_slot(t, s, why);
+    memset(real_present, 0, sizeof(real_present));
+    for (t = 0; t < 2; t++)
+    {
+        int i;
+        for (i = 0; i < V2_VPN_SLOTS; i++)
+        {
+            if (caps.vm[t][i].valid && caps.vm[t][i].vpn < 128u)
+            {
+                real_present[t][caps.vm[t][i].vpn] = 1;
+                real_frame[t][caps.vm[t][i].vpn] = caps.vm[t][i].frame;
+                real_rights[t][caps.vm[t][i].vpn] = caps.vm[t][i].rights;
+            }
+        }
+    }
+    for (t = 0; t < 2; t++)
+    {
+        unsigned long v;
+        for (v = 0; v < 128u; v++)
+        {
+            if (real_present[t][v] != vm_present[t][v] ||
+                (vm_present[t][v] && (real_frame[t][v] != vm_frame[t][v] ||
+                                      (real_rights[t][v] & 0x3UL) != vm_rights[t][v])))
+            {
+                printf("FAIL: vm divergence %s t=%d vpn=%lu\n", why, t, v);
+                failures++;
+                return;
+            }
+        }
+    }
 }
 
 static unsigned long lcg_state = 0x2545f4914f6cdd1dUL;
@@ -148,7 +231,49 @@ int main(void)
     for (iter = 0; iter < 20000 && failures == 0; iter++)
     {
         unsigned long r = lcg();
-        if ((r % 100u) < 50u)
+        if ((r % 100u) >= 55u && (r % 100u) < 80u)
+        {
+            int tt = (int)(lcg() % 2u);
+            unsigned long slot = lcg() % 5u;
+            unsigned long vpn = lcg() % 8u;
+            int want = ref_map(tt, slot, vpn);
+            int got = v2_map(&caps, (unsigned long)tt, slot, vpn);
+            if ((want == 0) != (got == V2_OK))
+            {
+                printf("FAIL: map iter=%d t=%d slot=%lu vpn=%lu ref=%d real=%d\n", iter, tt, slot,
+                       vpn, want, got);
+                failures++;
+                break;
+            }
+        }
+        else if ((r % 100u) >= 80u && (r % 100u) < 90u)
+        {
+            int tt = (int)(lcg() % 3u);
+            unsigned long vpn = lcg() % 10u;
+            int want = ref_unmap(tt, vpn);
+            int got = v2_unmap(&caps, (unsigned long)tt, vpn);
+            if ((want == 0) != (got == V2_OK))
+            {
+                printf("FAIL: unmap iter=%d t=%d vpn=%lu ref=%d real=%d\n", iter, tt, vpn, want, got);
+                failures++;
+                break;
+            }
+        }
+        else if ((r % 100u) >= 90u)
+        {
+            int tt = (int)(lcg() % 2u);
+            unsigned long slot = lcg() % 5u;
+            int want = ref_revoke(tt, slot);
+            int got = v2_revoke(&caps, (unsigned long)tt, slot);
+            if ((want == 0) != (got == V2_OK))
+            {
+                printf("FAIL: revoke iter=%d t=%d slot=%lu ref=%d real=%d\n", iter, tt, slot, want,
+                       got);
+                failures++;
+                break;
+            }
+        }
+        else if ((r % 100u) < 50u)
         {
             int tt = (int)(lcg() % 2u);
             unsigned long src = lcg() % 5u;         /* incl. empty/OOB-ish */
@@ -182,6 +307,27 @@ int main(void)
         }
         if ((iter & 63) == 0)
             check_all("random");
+    }
+    /* C-only extension: mapping-table capacity (V2_VPN_SLOTS). The
+     * model vm is an unbounded function; C refuses the 65th distinct
+     * vpn with OVERFLOW. Asserted here as documented C behavior. */
+    {
+        unsigned long v;
+        int filled = 0;
+        for (v = 0; v < 128u; v++)
+        {
+            (void)v2_unmap(&caps, 0, v);
+            vm_present[0][v] = 0;
+        }
+        for (v = 0; v < (unsigned long)V2_VPN_SLOTS; v++)
+            if (v2_map(&caps, 0, 0, v) == V2_OK)
+                filled++;
+        CHECK(filled == V2_VPN_SLOTS, "capacity fills exactly");
+        CHECK(v2_map(&caps, 0, 0, (unsigned long)V2_VPN_SLOTS) == V2_ERR_OVERFLOW,
+              "65th distinct vpn overflows (C capacity extension)");
+        CHECK(v2_map(&caps, 0, 0, 0) == V2_ERR_INVALID, "remap existing vpn invalid");
+        for (v = 0; v < (unsigned long)V2_VPN_SLOTS; v++)
+            (void)v2_unmap(&caps, 0, v);
     }
     check_all("final");
 

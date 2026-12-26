@@ -727,4 +727,13 @@ lemma d_demo_mint_occupied_refused:
    in m = False"
   by eval
 
+lemma d_demo_map_unmap:
+  "let (s1, _) = d_grant 0 0 1 0 init_dstate;
+       (s2, m) = d_map 1 0 9 s1;
+       (s3, m2) = d_map 1 0 9 s2;
+       (s4, u) = d_unmap 1 9 s3;
+       (_, u2) = d_unmap 1 9 s4
+   in (m, m2, u, u2, vm s4 1 9) = (True, False, True, False, None)"
+  by eval
+
 end
