@@ -1218,14 +1218,23 @@ if [ "$QEMU_STATUS" = "PASS" ]; then
   fi
   # SMP step 1: secondary harts come online via HSM under the BKL
   # (hart0 still schedules everything; online handshake is the gate).
-  timeout 90 "$QEMU" -M virt -m 32M -smp 2 -nographic -bios default \
+  # Poll for the markers (multi-hart OpenSBI init time varies wildly
+  # under runner load; a fixed timeout flaked at 90s once).
+  "$QEMU" -M virt -m 32M -smp 2 -nographic -bios default \
     -kernel kernel/build/moonlight.elf \
     -device virtio-net-device,netdev=n0 -netdev user,id=n0 \
     -global virtio-mmio.force-legacy=off \
     -drive file=$DISK,format=raw,if=none,id=hd0 \
     -device virtio-blk-device,drive=hd0 -device bochs-display \
     -device virtio-keyboard-device -device virtio-mouse-device \
-    > /tmp/v2_smp2.log 2>&1 || true
+    > /tmp/v2_smp2.log 2>&1 &
+  SMPPID=$!
+  for _ in $(seq 1 120); do
+    grep -qa "SMP: 2 harts online" /tmp/v2_smp2.log && grep -qa "Services:" /tmp/v2_smp2.log && break
+    sleep 1
+  done
+  kill $SMPPID 2>/dev/null || true
+  wait $SMPPID 2>/dev/null || true
   if grep -qa "SMP: 2 harts online" /tmp/v2_smp2.log && grep -qa "Services:" /tmp/v2_smp2.log; then
     echo "v2 smp: PASS (2 harts online, services up)"
   else
