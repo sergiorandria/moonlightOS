@@ -266,15 +266,23 @@ static inline volatile uint32_t *irq_plic_reg(uintptr_t addr)
 #endif
 
 #if defined(__riscv)
-/* Write one enable word to BOTH hart-0 PLIC contexts (M + S), mirroring
- * irq_plic_enable. The value is the R1.3 shadow, so hardware and the
- * host-observable model share one source and cannot diverge. */
+/* Write one enable word to hart-0 M context and EVERY hart's S context
+ * (SMP step 3a), mirroring irq_plic_enable. The value is the R1.3
+ * shadow, so hardware and the host-observable model share one source
+ * and cannot diverge. Programming offline harts' contexts is harmless
+ * MMIO (they pick the enables up when they come online). */
 static void irq_plic_store_enable(uint32_t word, uint32_t val)
 {
+    unsigned long h;
     volatile uint32_t *en_m = irq_plic_reg((uintptr_t)PLIC_ENABLE_M + (uintptr_t)word * 4u);
-    volatile uint32_t *en_s = irq_plic_reg((uintptr_t)PLIC_ENABLE_S + (uintptr_t)word * 4u);
     *en_m = val;
-    *en_s = val;
+    for (h = 0; h < (unsigned long)V2_SMP_MAX_HARTS; h++) /* bound: hart contexts */
+    {
+        volatile uint32_t *en_s = irq_plic_reg((uintptr_t)PLIC_ENABLE_S +
+                                               (uintptr_t)h * 2u * (uintptr_t)PLIC_CTX_ENABLE_STRIDE +
+                                               (uintptr_t)word * 4u);
+        *en_s = val;
+    }
 }
 #endif
 
@@ -298,18 +306,22 @@ void irq_plic_enable(uint32_t irq)
     {
         volatile uint32_t *prio;
         volatile uint32_t *th_m;
-        volatile uint32_t *th_s;
-        /* Boot-only: called from device_init before SIE is enabled (single
-         * hart). irq_plic_disable writes the same word from the QDESTROY trap
-         * path (SIE already clear on trap entry); SMP configuration would
-         * need a lock around the shadow RMW. */
+        /* Boot path (device_init, hart0) and QDESTROY trap path: the
+         * shadow RMW is serialized by the BKL on trap paths. */
         prio = irq_plic_reg((uintptr_t)PLIC_BASE + (uintptr_t)4u * (uintptr_t)irq);
         th_m = irq_plic_reg((uintptr_t)PLIC_THRESH_M);
-        th_s = irq_plic_reg((uintptr_t)PLIC_THRESH_S);
         *prio = 1;
         irq_plic_store_enable(w, irq_enable_shadow[w]);
         *th_m = 0;
-        *th_s = 0;
+        {
+            unsigned long h;
+            for (h = 0; h < (unsigned long)V2_SMP_MAX_HARTS; h++) /* bound: hart contexts */
+            {
+                volatile uint32_t *th = irq_plic_reg((uintptr_t)PLIC_THRESH_S +
+                                                     (uintptr_t)h * 2u * (uintptr_t)PLIC_CTX_THRESH_STRIDE);
+                *th = 0;
+            }
+        }
         asm volatile("fence iorw,iorw" ::: "memory"); /* order MMIO before SIE on */
     }
 #endif
@@ -357,14 +369,15 @@ static int irq_wake_wait(uint8_t tid)
  * irq_lookup, never from hardcoded thread indices. No device logic here
  * (kernel.h irq.c contract).
  *
- * Single-hart assumption: route writes happen at boot (device_init, SIE off)
- * and in the QDESTROY teardown path (irq_release_tid, also SIE clear on trap
- * entry); trap reads are race-free while sstatus.SIE is clear.
- * SMP needs atomics/locks around threads[].notify/state. */
+ * SMP: claims are per-hart S-contexts (step 3a); route/notify state
+ * is serialized by the BKL (handler entry acquires it). M-context
+ * claim is hart0-only (only hart0's M context is programmed). */
 void irq_trap(void)
 {
-    uint32_t s = *irq_plic_reg((uintptr_t)PLIC_CLAIM_S);
-    uint32_t m = *irq_plic_reg((uintptr_t)PLIC_CLAIM_M);
+    unsigned long hart = v2_this_hart()->hart;
+    uint32_t s = *irq_plic_reg((uintptr_t)PLIC_CLAIM_S +
+                               (uintptr_t)hart * 2u * (uintptr_t)PLIC_CTX_THRESH_STRIDE);
+    uint32_t m = hart == 0 ? *irq_plic_reg((uintptr_t)PLIC_CLAIM_M) : 0u;
     uint32_t claims[2];
     int served_any = 0;
     uint8_t woken_tid = (uint8_t)NTHREADS; /* sentinel: not a valid tid */
@@ -407,7 +420,8 @@ void irq_trap(void)
     if ((s != 0 || m != 0) && !served_any)
         kputs("IRQ: unexpected\n");
     if (s != 0)
-        *irq_plic_reg((uintptr_t)PLIC_CLAIM_S) = s;
+        *irq_plic_reg((uintptr_t)PLIC_CLAIM_S +
+                      (uintptr_t)hart * 2u * (uintptr_t)PLIC_CTX_THRESH_STRIDE) = s;
     if (m != 0)
         *irq_plic_reg((uintptr_t)PLIC_CLAIM_M) = m;
     /* Halt-context return guard: if this trap was taken from

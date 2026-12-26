@@ -35,6 +35,10 @@
 #define PLIC_THRESH_S 0x0c201000UL
 #define PLIC_CLAIM_M 0x0c200004UL
 #define PLIC_CLAIM_S 0x0c201004UL
+/* Per-hart context strides (context = 2*hart + (M?0:1)): S-context of
+ * hart h is ENABLE_S + h*2*STRIDE_E, THRESH_S + h*2*STRIDE_T. */
+#define PLIC_CTX_ENABLE_STRIDE 0x80UL
+#define PLIC_CTX_THRESH_STRIDE 0x1000UL
 /* PLIC source-ID bound (matches userspace/drivers/plic.c PLIC_MAX_IRQ):
  * valid sources are 1..PLIC_MAX_IRQ-1; 0 is reserved/spurious. */
 #define PLIC_MAX_IRQ 64u
