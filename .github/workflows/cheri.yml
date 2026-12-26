@@ -1,5 +1,9 @@
 name: cheri-toolchain
-on: [push, pull_request]
+on:
+  push:
+    paths-ignore: ['docs/**', '*.md', '.claude/**'] # docs-only: no 77-min LLVM rebuild
+  pull_request:
+    paths-ignore: ['docs/**', '*.md', '.claude/**']
 # A newer push supersedes a multi-hour LLVM build; cancel the stale run
 # instead of letting two cheribuilds race to the 360-minute hard cap.
 concurrency:
