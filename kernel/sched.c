@@ -121,8 +121,7 @@ __attribute__((noreturn)) void smp_secondary_entry(unsigned long hart)
     spinlock_acquire(&v2_bkl);
     v2_harts_online++;
     spinlock_release(&v2_bkl);
-    /* Step 2b: schedule here too. cur_ctx starts at this hart's halt
-     * area (safe pre-first-enter traps); timer-only wakeups for now. */
+    /* Step 2b: schedule here too (halt area first, timer wakeups). */
     cur_ctx = &halt_ctx;
     asm volatile("csrs sstatus, %0" ::"r"(1UL << 1) : "memory"); /* SIE */
     for (;;)
@@ -138,9 +137,7 @@ __attribute__((noreturn)) void smp_secondary_entry(unsigned long hart)
     }
 }
 
-/* Hart0 side: start secondaries via SBI HSM, bounded-wait for their
- * online publications, report. Failures degrade to hart0-only with a
- * loud marker (never a hang past the 1 s deadline). */
+/* Hart0 side: HSM-start secondaries, bounded-wait (1 s), report. */
 void smp_start_secondaries(void)
 {
     unsigned long nh = v2_hart_count();
@@ -159,8 +156,7 @@ void smp_start_secondaries(void)
         (void)sbi_hart_start(h, (unsigned long)_start_hart, 0);
     t0 = rdtime();
     want = nh;
-    /* Busy-poll, NOT wfi: with SIE on, a waking trap returns via sret
-     * to the wfi instruction itself, so the loop body would never run. */
+    /* Busy-poll, NOT wfi (sret returns to the wfi itself; body never runs). */
     while (v2_harts_online < want && rdtime() - t0 < v2_tick_hz())
         asm volatile("" ::: "memory");
     kputs("SMP: ");
@@ -384,6 +380,9 @@ __attribute__((noreturn)) void halt_no_runnable(void)
         *(hart_state_t **)(htop + 16u) = v2_this_hart(); /* trap-entry preset slot */
         asm volatile("csrw sscratch, %0" ::"r"(htop) : "memory");
     }
+    /* Release BKL before parking: the waking IRQ handler must acquire
+     * it at entry; holding it here would deadlock all input wakeups. */
+    spinlock_release(&v2_bkl);
     asm volatile("csrs sstatus, %0" ::"r"(1UL << 1) : "memory"); /* SIE */
     for (;;)
         asm volatile("wfi");
