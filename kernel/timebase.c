@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "dev.h" /* UART_MMIO_PHYS expected value */
 #include "kinternal.h"
 
 #define V2_TIMEBASE_DEFAULT_HZ 10000000UL
@@ -39,12 +40,17 @@ static int name_eq(const uint8_t *s, unsigned long maxlen, const char *want)
 }
 
 /* Walk the whole structure block collecting: timebase-frequency (first
- * wins), root #address-cells/#size-cells, and the top of the first
- * /memory reg entry. Every offset is checked against the block end
+ * wins), root #address-cells/#size-cells, the top of the first /memory
+ * reg entry, and the reg bases of the plic/uart/virtio_mmio nodes plus
+ * the /cpus hart count. Every offset is checked against the block end
  * before use; the offset strictly increases each iteration, so the
  * walk terminates. Results land in scan_* (0 = not found). */
 static uint64_t scan_hz;
 static uint64_t scan_mem_top;
+static uint64_t scan_plic_base;
+static uint64_t scan_uart_base;
+static uint64_t scan_virtio_base; /* minimum virtio-mmio reg base seen */
+static unsigned long scan_harts;
 
 static uint64_t fdt_cells(const uint8_t *p, unsigned long cells)
 {
@@ -55,15 +61,66 @@ static uint64_t fdt_cells(const uint8_t *p, unsigned long cells)
     return v;
 }
 
+/* Node kinds by name prefix (unit-address suffix optional). */
+enum
+{
+    FP_OTHER = 0,
+    FP_MEMORY,
+    FP_PLIC,
+    FP_UART,
+    FP_VIRTIO,
+    FP_CPUS
+};
+
+static int fp_node_kind(const uint8_t *nm, unsigned long nlen)
+{
+    /* prefix match at @ or end-of-name */
+    struct {
+        const char *s;
+        int kind;
+    } tab[6] = {{"memory", FP_MEMORY}, {"plic", FP_PLIC}, {"uart", FP_UART},
+                {"serial", FP_UART}, {"virtio_mmio", FP_VIRTIO}, {"cpus", FP_CPUS}};
+    unsigned long i;
+    /* QEMU virt names the PLIC node interrupt-controller@c000000 (the
+     * per-cpu intc child is plain "interrupt-controller" without @). */
+    if (nlen > 20UL && nm[20] == '@' && name_eq(nm, 20u, "interrupt-controller"))
+        return FP_PLIC;
+    for (i = 0; i < 6u; i++) /* bound: table size */
+    {
+        const char *w = tab[i].s;
+        unsigned long j = 0;
+        int ok = 1;
+        while (w[j] != '\0')
+        {
+            if (j >= nlen || nm[j] != (uint8_t)w[j])
+            {
+                ok = 0;
+                break;
+            }
+            j++;
+        }
+        if (ok && (nlen == j || (nlen > j && nm[j] == '@')))
+            return tab[i].kind;
+    }
+    return FP_OTHER;
+}
+
 static void fdt_scan_dtb(const uint8_t *base, unsigned long lo, unsigned long hi,
                          unsigned long strings_lo, unsigned long strings_hi)
 {
     unsigned long o = lo;
     unsigned long addr_cells = 2, size_cells = 2; /* QEMU virt defaults */
     int depth = 0;
-    int in_memory = 0;
+    int kinds[16];
+    unsigned long i;
+    for (i = 0; i < 16u; i++)
+        kinds[i] = FP_OTHER;
     scan_hz = 0;
     scan_mem_top = 0;
+    scan_plic_base = 0;
+    scan_uart_base = 0;
+    scan_virtio_base = 0;
+    scan_harts = 0;
     while (o + 4 <= hi) /* bound: structure block size */
     {
         uint32_t tok = fdt_be32(base + o);
@@ -76,6 +133,7 @@ static void fdt_scan_dtb(const uint8_t *base, unsigned long lo, unsigned long hi
         {
             unsigned long start = o;
             unsigned long nlen = 0;
+            int kind;
             while (o < hi && base[o] != 0 && nlen < 64UL)
             {
                 o++;
@@ -83,20 +141,22 @@ static void fdt_scan_dtb(const uint8_t *base, unsigned long lo, unsigned long hi
             }
             if (o >= hi)
                 return;
-            /* "memory" or "memory@<unitaddr>" opens the memory node. */
-            in_memory = nlen >= 6UL && base[start] == 'm' && base[start + 1] == 'e' &&
-                        base[start + 2] == 'm' && base[start + 3] == 'o' &&
-                        base[start + 4] == 'r' && base[start + 5] == 'y' &&
-                        (nlen == 6UL || base[start + 6] == '@');
-            o = (o + 1UL + 3UL) & ~3UL;
+            kind = fp_node_kind(base + start, nlen);
+            /* cpu@N child of /cpus counts one hart (not cpu-map). */
+            if (depth >= 1 && kinds[depth - 1] == FP_CPUS && nlen >= 4UL &&
+                base[start] == 'c' && base[start + 1] == 'p' && base[start + 2] == 'u' &&
+                base[start + 3] == '@')
+                scan_harts++;
+            if (depth < 16)
+                kinds[depth] = kind;
             depth++;
+            o = (o + 1UL + 3UL) & ~3UL;
             continue;
         }
         if (tok == 2u) /* FDT_END_NODE */
         {
             if (depth > 0)
                 depth--;
-            in_memory = 0;
             continue;
         }
         if (tok == 3u) /* FDT_PROP: len, nameoff, value */
@@ -105,6 +165,7 @@ static void fdt_scan_dtb(const uint8_t *base, unsigned long lo, unsigned long hi
             unsigned long v;
             const uint8_t *nm;
             unsigned long nmmax;
+            int kind = FP_OTHER;
             if (o + 8 > hi)
                 return;
             len = fdt_be32(base + o);
@@ -120,6 +181,8 @@ static void fdt_scan_dtb(const uint8_t *base, unsigned long lo, unsigned long hi
                 nm = base + strings_lo + nameoff;
                 nmmax = strings_hi - strings_lo - nameoff;
             }
+            if (depth >= 1 && depth <= 16)
+                kind = kinds[depth - 1];
             if (nm && len == 4u && scan_hz == 0 &&
                 name_eq(nm, nmmax, "timebase-frequency"))
             {
@@ -137,12 +200,28 @@ static void fdt_scan_dtb(const uint8_t *base, unsigned long lo, unsigned long hi
                 if (c >= 1u && c <= 4u)
                     size_cells = c;
             }
-            else if (nm && in_memory && scan_mem_top == 0 && name_eq(nm, nmmax, "reg") &&
+            else if (nm && name_eq(nm, nmmax, "reg") &&
                      (unsigned long)len >= (addr_cells + size_cells) * 4UL)
             {
                 uint64_t addr = fdt_cells(base + v, addr_cells);
-                uint64_t sz = fdt_cells(base + v + addr_cells * 4UL, size_cells);
-                scan_mem_top = (addr > (~0ULL - sz)) ? ~0ULL : addr + sz;
+                if (kind == FP_MEMORY && scan_mem_top == 0)
+                {
+                    uint64_t sz = fdt_cells(base + v + addr_cells * 4UL, size_cells);
+                    scan_mem_top = (addr > (~0ULL - sz)) ? ~0ULL : addr + sz;
+                }
+                else if (kind == FP_PLIC && scan_plic_base == 0)
+                {
+                    scan_plic_base = addr;
+                }
+                else if (kind == FP_UART && scan_uart_base == 0)
+                {
+                    scan_uart_base = addr;
+                }
+                else if (kind == FP_VIRTIO &&
+                         (scan_virtio_base == 0 || addr < scan_virtio_base))
+                {
+                    scan_virtio_base = addr;
+                }
             }
             o = (v + (unsigned long)len + 3UL) & ~3UL;
             continue;
@@ -209,6 +288,57 @@ void v2_timebase_init_from_dtb(const void *dtb)
         kputs("RAMFLOOR: ok top=");
         kputhex(scan_mem_top);
         kputs("\n");
+    }
+    /* Platform validation: the kernel pokes PLIC/UART/virtio at the
+     * hardcoded QEMU-virt addresses (platform.h/dev.h). If the DTB
+     * disagrees, those pokes would hit wrong hardware silently on a
+     * real board — park loud instead. A *found* mismatch is fatal;
+     * a missing node is a warning (QEMU-virt assumption stands). */
+    {
+        const struct {
+            const char *name;
+            uint64_t found;
+            uint64_t want;
+        } checks[3] = {{"plic", scan_plic_base, (uint64_t)PLIC_BASE},
+                       {"uart", scan_uart_base, (uint64_t)UART_MMIO_PHYS},
+                       {"virtio_mmio", scan_virtio_base, (uint64_t)VIRTIO0_BASE}};
+        unsigned long i;
+        int partial = 0;
+        for (i = 0; i < 3u; i++) /* bound: checks table */
+        {
+            if (checks[i].found != 0 && checks[i].found != checks[i].want)
+            {
+                kputs("PLATFORM: BAD ");
+                kputs(checks[i].name);
+                kputs(" dtb=");
+                kputhex(checks[i].found);
+                kputs(" expected=");
+                kputhex(checks[i].want);
+                kputs("\nPLATFORM: parking (unsupported platform)\n");
+                for (;;)
+                    asm volatile("wfi");
+            }
+            if (checks[i].found == 0)
+                partial = 1;
+        }
+        if (partial)
+        {
+            kputs("PLATFORM: partial plic=");
+            kputhex(scan_plic_base);
+            kputs(" uart=");
+            kputhex(scan_uart_base);
+            kputs(" virtio=");
+            kputhex(scan_virtio_base);
+            kputs(" (assuming QEMU virt)\n");
+        }
+        else
+            kputs("PLATFORM: ok\n");
+        if (scan_harts > 1u)
+        {
+            kputs("PLATFORM: warn harts=");
+            kputdec(scan_harts);
+            kputs(" (1 used, rest parked by _start)\n");
+        }
     }
 }
 
