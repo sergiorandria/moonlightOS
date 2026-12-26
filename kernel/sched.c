@@ -11,6 +11,7 @@
 #include "kinternal.h"
 #include "platform.h"
 #include "power.h" /* v2_machine_reset: halt watchdog escalation */
+#include "sched_pick.h" /* pure pick model (Isabelle V2_A bridge) */
 #include "services.h" /* T_GUI: the tray-clock wake target */
 
 /* SIE fence masks (SIE_MASK_STIE / SIE_MASK_STIE_SEIE) come from platform.h
@@ -81,12 +82,13 @@ uint64_t u_sp[NTHREADS]; /* stashed pre-MMU: S must not read U pages */
 
 int pick_next(void)
 {
-    for (int offset = 1; offset <= NTHREADS; offset++)
-    { /* bound: NTHREADS */
-        int i = (cur + offset) % NTHREADS;
-        if (threads[i].state == T_RUNNABLE)
-            return i;
-    }
+    unsigned char runnable[NTHREADS];
+    int i;
+    for (i = 0; i < NTHREADS; i++) /* bound: NTHREADS */
+        runnable[i] = threads[i].state == T_RUNNABLE;
+    i = v2_sched_pick(runnable, NTHREADS, cur);
+    if (i >= 0)
+        return i;
 #if KERNEL_MONITOR_ENABLED
     /* No runnable threads - potential deadlock or idle state */
     kernel_monitor_op_failure(KERNEL_SUBSYS_SCHED, KERNEL_ERROR_OTHER);

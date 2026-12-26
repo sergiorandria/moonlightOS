@@ -223,4 +223,42 @@ lemma demo_round_robin:
                sched_step (sched_step (sched_step s0))] = [0, 1, 2, 0]"
   by eval
 
+(* ---- Differential bridge to kernel/sched_pick.h (C offset loop) ----
+   pick_rot is the C loop transcribed: scan indices (cur+1), (cur+2), ...
+   modulo n for the first Runnable. pick_agree checks it against the
+   set-based sched_pick/sched_cands definitions above on every thread
+   list of length <= 4 (all Runnable/Blocked/Inactive combinations and
+   every cur). The C side (tests/test_sched_pick.c) checks the same
+   offset loop against the set semantics exhaustively for n <= 5. *)
+
+definition pick_rot :: "tstate list \<Rightarrow> nat \<Rightarrow> nat option" where
+  "pick_rot ts c =
+     (let n = length ts;
+          idxs = map (\<lambda>k. (c + k + 1) mod n) [0..<n]
+      in case find (\<lambda>i. ts ! i = Runnable) idxs of
+           None \<Rightarrow> None
+         | Some i \<Rightarrow> Some i)"
+
+fun all_lists :: "nat \<Rightarrow> tstate list list" where
+  "all_lists 0 = [[]]"
+| "all_lists (Suc n) =
+     concat (map (\<lambda>t. map (Cons t) (all_lists n)) [Runnable, Blocked, Inactive])"
+
+fun allb :: "('a \<Rightarrow> bool) \<Rightarrow> 'a list \<Rightarrow> bool" where
+  "allb _ [] = True"
+| "allb P (x # xs) = (P x \<and> allb P xs)"
+
+definition pick_agree_ts :: "tstate list \<Rightarrow> bool" where
+  "pick_agree_ts ts =
+     allb (\<lambda>c.
+         case pick_rot ts c of
+           None \<Rightarrow> sched_cands (|threads = ts, cur = c|) = {}
+         | Some i \<Rightarrow> i = sched_pick (|threads = ts, cur = c|))
+       [0..<length ts]"
+
+definition pick_agree :: bool where
+  "pick_agree = allb pick_agree_ts (concat (map all_lists [0, 1, 2, 3, 4]))"
+
+lemma pick_rot_agrees_small: "pick_agree" by eval
+
 end
