@@ -266,6 +266,9 @@ run_test test_supervise bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_supervis
 # Differential bridge: sched_pick.h offset loop vs set semantics
 # (Isabelle V2_A pick_rot_agrees covers the same equivalence by eval).
 run_test test_sched_pick bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_sched_pick tests/test_sched_pick.c 2>&1 && /tmp/test_sched_pick"
+# Differential bridge: caps.h mint/grant vs V2_D d_mint/d_grant reference
+# ({R,W} domain; X/QX/junk rights fail in both). Eval scenarios in V2_D.
+run_test test_caps_bridge bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_caps_bridge tests/test_caps_bridge.c 2>&1 && /tmp/test_caps_bridge"
 run_test test_dev_leaves bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_dev_leaves tests/test_dev_leaves.c 2>&1 && /tmp/test_dev_leaves"
 # R1.4 validated DMA window + ring builder (kernel/dma_window.h pure model).
 run_test test_dma_window bash -c "gcc -Wall -Wextra -Werror -I kernel -o /tmp/test_dma_window tests/test_dma_window.c 2>&1 && /tmp/test_dma_window"
