@@ -89,6 +89,23 @@ int moonlight_sysinfo(void *out, unsigned long len)
     return -1;
 }
 
+/* Same for the dmesg/respawn hooks shell_tty.c now defines. */
+int moonlight_klog(char *out, unsigned long cap)
+{
+    (void)out;
+    (void)cap;
+    return -1;
+}
+
+long moonlight_invoke(unsigned op, long a1, long a2, long a3)
+{
+    (void)op;
+    (void)a1;
+    (void)a2;
+    (void)a3;
+    return -1;
+}
+
 /* shell_platform_write is defined (static) by shell_tty.c itself. */
 
 int moonlight_putc(char c)
