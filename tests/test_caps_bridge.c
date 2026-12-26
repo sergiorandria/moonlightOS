@@ -8,8 +8,10 @@
  * domain/subset rules, which the random rights masks exercise.
  * MAP/UNMAP/REVOKE run over vpns < 128 (model vm is an unbounded
  * function; C caps distinct mappings at V2_VPN_SLOTS entries -
- * asserted separately below as a documented C extension). Source
- * caps in this test carry only R/W rights (model cap_ok domain).
+ * asserted separately below as a documented C extension).
+ * WRITE/READ vs d_write/d_read (cap right AND mapping right;
+ * one fdata word per frame). Source caps in this test carry
+ * only R/W rights (model cap_ok domain).
  */
 #include <stdio.h>
 #include <string.h>
@@ -136,6 +138,53 @@ static int ref_revoke(int t, unsigned long slot)
     return 0;
 }
 
+/* Data shadow: one word per frame, mirrors dstate fdata. */
+static uint64_t shadow_fdata[V2_FRAMES_MAX];
+
+static int ref_find_cap(int t, unsigned long f, unsigned long bit)
+{
+    unsigned long s;
+    if (t < 0 || t > 1)
+        return 0;
+    for (s = 0; s < 8u; s++)
+    {
+        if (shadow[t][s].valid && (shadow[t][s].rights & bit) && shadow[t][s].obj == f &&
+            shadow[t][s].obj < (unsigned long)V2_FRAMES_MAX &&
+            (shadow[t][s].rights & ~0x3UL) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static int ref_write(int t, unsigned long vpn, uint64_t val)
+{
+    unsigned long f;
+    if (t < 0 || t > 1 || vpn >= 128u || !vm_present[t][vpn])
+        return -1;
+    if (!(vm_rights[t][vpn] & 0x2UL)) /* W */
+        return -1;
+    f = vm_frame[t][vpn];
+    if (f >= (unsigned long)V2_FRAMES_MAX || !ref_find_cap(t, f, 0x2UL))
+        return -1;
+    shadow_fdata[f] = val;
+    return 0;
+}
+
+static int ref_read(int t, unsigned long vpn, uint64_t *out)
+{
+    unsigned long f;
+    *out = 0;
+    if (t < 0 || t > 1 || vpn >= 128u || !vm_present[t][vpn])
+        return -1;
+    if (!(vm_rights[t][vpn] & 0x1UL)) /* R */
+        return -1;
+    f = vm_frame[t][vpn];
+    if (f >= (unsigned long)V2_FRAMES_MAX || !ref_find_cap(t, f, 0x1UL))
+        return -1;
+    *out = shadow_fdata[f];
+    return 0;
+}
+
 static void check_slot(int t, unsigned long s, const char *why)
 {
     v2_capslot_t *real = &caps.caps[t][s];
@@ -159,6 +208,7 @@ static void check_all(const char *why)
 {
     int t;
     unsigned long s;
+    int i;
     static unsigned char real_present[2][128];
     static unsigned long real_frame[2][128];
     static unsigned long real_rights[2][128];
@@ -168,7 +218,6 @@ static void check_all(const char *why)
     memset(real_present, 0, sizeof(real_present));
     for (t = 0; t < 2; t++)
     {
-        int i;
         for (i = 0; i < V2_VPN_SLOTS; i++)
         {
             if (caps.vm[t][i].valid && caps.vm[t][i].vpn < 128u)
@@ -192,6 +241,15 @@ static void check_all(const char *why)
                 failures++;
                 return;
             }
+        }
+    }
+    for (i = 0; i < V2_FRAMES_MAX; i++)
+    {
+        if (caps.fdata[i] != shadow_fdata[i])
+        {
+            printf("FAIL: fdata divergence %s frame=%d\n", why, i);
+            failures++;
+            return;
         }
     }
 }
@@ -269,6 +327,35 @@ int main(void)
             {
                 printf("FAIL: revoke iter=%d t=%d slot=%lu ref=%d real=%d\n", iter, tt, slot, want,
                        got);
+                failures++;
+                break;
+            }
+        }
+        else if ((r % 100u) >= 55u && (r % 100u) < 65u)
+        {
+            int tt = (int)(lcg() % 2u);
+            unsigned long vpn = lcg() % 8u;
+            uint64_t val = lcg();
+            int want = ref_write(tt, vpn, val);
+            int got = v2_write(&caps, (unsigned long)tt, vpn, val);
+            if ((want == 0) != (got == V2_OK))
+            {
+                printf("FAIL: write iter=%d t=%d vpn=%lu ref=%d real=%d\n", iter, tt, vpn, want, got);
+                failures++;
+                break;
+            }
+        }
+        else if ((r % 100u) >= 65u && (r % 100u) < 75u)
+        {
+            int tt = (int)(lcg() % 2u);
+            unsigned long vpn = lcg() % 8u;
+            uint64_t want_out = 0, got_out = 0xdeadbeefUL;
+            int want = ref_read(tt, vpn, &want_out);
+            int got = v2_read(&caps, (unsigned long)tt, vpn, &got_out);
+            if ((want == 0) != (got == V2_OK) || got_out != want_out)
+            {
+                printf("FAIL: read iter=%d t=%d vpn=%lu ref=%d/%lu real=%d/%lu\n", iter, tt, vpn,
+                       want, (unsigned long)want_out, got, (unsigned long)got_out);
                 failures++;
                 break;
             }

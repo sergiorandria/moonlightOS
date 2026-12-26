@@ -736,4 +736,10 @@ lemma d_demo_map_unmap:
    in (m, m2, u, u2, vm s4 1 9) = (True, False, True, False, None)"
   by eval
 
+(* No eval scenario for d_write/d_read: their cap-existential guards
+   ("exists s. has_cap ...") are not decidable by eval over nat, and
+   simp normal forms explode on the init_dstate functions. The data
+   path is bridged C-side instead: tests/test_caps_bridge.c checks
+   v2_write/v2_read against a transcription of these definitions. *)
+
 end
