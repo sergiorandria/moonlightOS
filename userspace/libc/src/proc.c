@@ -146,7 +146,6 @@ int execvp(const char *file, char *const argv[]) {
 int execvpe(const char *file, char *const argv[], char *const envp[]) {
     const char *old_path;
     char *path_copy = 0;
-    int r;
     if (!file || !argv) {
         errno = file ? EINVAL : ENOENT;
         return -1;

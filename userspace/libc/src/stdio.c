@@ -862,9 +862,9 @@ int dprintf(int fd, const char *fmt, ...) {
 
 /* ---- print to fds ---- */
 
-static FILE __ml_stdin = {0, 0, 0};
-static FILE __ml_stdout = {1, 0, 0};
-static FILE __ml_stderr = {2, 0, 0};
+static FILE __ml_stdin = {.fd = 0};
+static FILE __ml_stdout = {.fd = 1};
+static FILE __ml_stderr = {.fd = 2};
 FILE *__stdin_ptr = &__ml_stdin;
 FILE *__stdout_ptr = &__ml_stdout;
 FILE *__stderr_ptr = &__ml_stderr;

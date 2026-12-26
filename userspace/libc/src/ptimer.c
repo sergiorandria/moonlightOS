@@ -59,7 +59,8 @@ static void ml_tm_fire(ml_timer_t *t) {
         void (*fn)(union sigval) = t->ev.sigev_notify_function;
         pthread_attr_init(&a);
         pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
-        if (pthread_create(&th, &a, (void *(*)(void *))fn,
+        /* Deliberate bit-preserving adaptation (see aio.c). */
+        if (pthread_create(&th, &a, (void *(*)(void *))(uintptr_t)fn,
                            v.sival_ptr) != 0)
             fn(v); /* birth failed: run inline, still delivers */
         pthread_attr_destroy(&a);

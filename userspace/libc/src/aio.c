@@ -28,8 +28,10 @@ static void ml_aio_fire(struct aiocb *cb) {
         pthread_attr_t a;
         pthread_attr_init(&a);
         pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+        /* Deliberate: the sigval callback is adapted to a thread start
+         * routine by bit-preserving cast through uintptr_t. */
         if (pthread_create(&t, &a,
-                           (void *(*)(void *))cb->aio_sigevent.sigev_notify_function,
+                           (void *(*)(void *))(uintptr_t)cb->aio_sigevent.sigev_notify_function,
                            cb->aio_sigevent.sigev_value.sival_ptr) != 0) {
             /* Thread birth failed: run inline (still delivers). */
             cb->aio_sigevent.sigev_notify_function(

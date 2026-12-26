@@ -15,6 +15,9 @@ static void ml_uc_trampoline(void) {
     register unsigned long s0v __asm__("s0");
     register unsigned long s1v __asm__("s1");
     register unsigned long s2v __asm__("s2");
+    /* Values arrive via makecontext's register setup, not C assignment;
+     * the empty asm marks them initialized for the compiler. */
+    __asm__ volatile("" : "+r"(s0v), "+r"(s2v));
     void (*fn)(void) = (void (*)(void))s0v;
     ucontext_t *link = (ucontext_t *)s2v;
     (void)s1v;
@@ -24,6 +27,7 @@ static void ml_uc_trampoline(void) {
 #elif defined(__x86_64__)
     register unsigned long r12v __asm__("r12");
     register unsigned long r15v __asm__("r15");
+    __asm__ volatile("" : "+r"(r12v), "+r"(r15v)); /* set by makecontext */
     void (*fn)(void) = (void (*)(void))r12v;
     ucontext_t *link = (ucontext_t *)r15v;
     fn();

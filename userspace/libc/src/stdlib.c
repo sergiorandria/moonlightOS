@@ -1101,7 +1101,6 @@ long a64l(const char *s) {
 static unsigned short ml_drand48_x[3] = {0x1234, 0xABCD, 0x330E};
 static unsigned short ml_drand48_a[3] = {0xE66D, 0xDEEC, 0x0005};
 static unsigned short ml_drand48_c = 0x000B;
-static int ml_drand48_init = 0;
 
 static void ml_drand48_step(void) {
     unsigned long acc;
@@ -1125,7 +1124,6 @@ static double ml_drand48_out(const unsigned short x[3]) {
 }
 
 double drand48(void) {
-    ml_drand48_init = 1;
     ml_drand48_step();
     return ml_drand48_out(ml_drand48_x);
 }
@@ -1143,7 +1141,6 @@ double erand48(unsigned short x[3]) {
 }
 
 long lrand48(void) {
-    ml_drand48_init = 1;
     ml_drand48_step();
     return (long)(((unsigned long)ml_drand48_x[2] << 15) |
                   ((unsigned long)ml_drand48_x[1] >> 1));
@@ -1164,7 +1161,6 @@ long nrand48(unsigned short x[3]) {
 
 long mrand48(void) {
     int32_t v;
-    ml_drand48_init = 1;
     ml_drand48_step();
     /* High 32 bits of the 48-bit state, reinterpreted signed. */
     v = (int32_t)(((uint32_t)ml_drand48_x[2] << 16) | ml_drand48_x[1]);
@@ -1193,7 +1189,6 @@ void srand48(long seed) {
     ml_drand48_a[1] = 0xDEEC;
     ml_drand48_a[2] = 0x0005;
     ml_drand48_c = 0x000B;
-    ml_drand48_init = 1;
 }
 
 unsigned short *seed48(unsigned short seed[3]) {
@@ -1204,7 +1199,6 @@ unsigned short *seed48(unsigned short seed[3]) {
     ml_drand48_a[1] = 0xDEEC;
     ml_drand48_a[2] = 0x0005;
     ml_drand48_c = 0x000B;
-    ml_drand48_init = 1;
     return prev;
 }
 
@@ -1213,7 +1207,6 @@ void lcong48(unsigned short param[7]) {
     for (i = 0; i < 3; i++) ml_drand48_x[i] = param[i];
     for (i = 0; i < 3; i++) ml_drand48_a[i] = param[i + 3];
     ml_drand48_c = param[6];
-    ml_drand48_init = 1;
 }
 
 /* ---- allocator introspection (malloc.h) ---- */

@@ -72,20 +72,17 @@ int fgetspent(FILE *fp, struct spwd *sp, char *buf, size_t n) {
 }
 
 static FILE *ml_sh_fp = 0;
-static int ml_sh_eof = 0;
 static int ml_sh_idx = 0;
 
 void setspent(void) {
     if (ml_sh_fp) fclose(ml_sh_fp);
     ml_sh_fp = fopen("/etc/shadow", "r");
-    ml_sh_eof = 0;
     ml_sh_idx = 0;
 }
 
 void endspent(void) {
     if (ml_sh_fp) fclose(ml_sh_fp);
     ml_sh_fp = 0;
-    ml_sh_eof = 0;
     ml_sh_idx = 0;
 }
 
@@ -99,13 +96,11 @@ struct spwd *getspent(void) {
         if (fgetspent(ml_sh_fp, &ml_sh_cur, ml_sh_buf,
                       sizeof(ml_sh_buf)) == 0)
             return &ml_sh_cur;
-        ml_sh_eof = 1;
         return 0;
     }
     /* Fallback rows, walked once per setspent (index reset there). */
     if (ml_sh_fallback[ml_sh_idx].sp_namp)
         return &ml_sh_fallback[ml_sh_idx++];
-    ml_sh_eof = 1;
     return 0;
 }
 
