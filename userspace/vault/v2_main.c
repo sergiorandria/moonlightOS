@@ -213,6 +213,18 @@ static volatile uint32_t *rng_regs = 0;
 static uint32_t rng_qnum = 0;
 static uint16_t rng_seen = 0;
 static uint64_t rng_last_t = 0;
+/* Boot-seed cache (respawn support): the first RANDOM_REQ of this
+ * boot generates the seed; later requests (a respawned cryptblk
+ * re-running its boot handoff in the SAME boot) re-issue the same
+ * words, so the volume keys derive identically and on-disk data
+ * survives a cryptblk crash. Without this a blind cryptblk respawn
+ * would silently rekey the volume. Lifetime = vault lifetime (the
+ * vault already holds KEK slots + DRBG state for that long);
+ * cryptblk-qube-gated like the generate path. Vault itself is
+ * never respawned (supervise.h), so the cache cannot outlive the
+ * boot it was issued in. */
+static uint64_t seed_cache[V2_SEED_WORDS];
+static int seed_cache_valid;
 
 static void rng_fence(void)
 {
@@ -557,6 +569,11 @@ void vault_main(void)
                 u_reply(snd, R_DENY);
                 continue;
             } /* cryptblk qube7-only */
+            if (seed_cache_valid)
+            {
+                u_send(snd, seed_cache, V2_SEED_WORDS);
+                continue;
+            } /* same-boot reissue (respawned cryptblk) */
             for (i = 0; i < 32UL; i++)
             { /* bound: 32 (RANDOM buffers) */
                 hw[i] = 0;
@@ -589,7 +606,8 @@ void vault_main(void)
             }
             /* R3.1: the reply IS the seed. Export 32 fresh DRBG bytes as
              * four words (the maximum one IPC message can carry); the
-             * reseed above is what makes them differ boot-to-boot. A
+             * reseed above is what makes them differ boot-to-boot (the
+             * same-boot cache above only reissues within one boot). A
              * generate failure denies instead of shipping a short reply
              * that cryptblk would (correctly) reject. */
             if (drbg_generate_production(seed, sizeof(seed)) != 0)
@@ -601,6 +619,10 @@ void vault_main(void)
                 continue;
             }
             v2_seed_bytes_to_words(seed, seed_words);
+            for (i = 0; i < V2_SEED_WORDS; i++) /* bound: 4 (reply words) */
+                seed_cache[i] = seed_words[i];
+            seed_cache_valid = 1; /* cache before send: a send-side fault
+                                     * after this still reissues identically */
             rng_last_t = now;
             crypt_wipe(hw, sizeof(hw));
             crypt_wipe(mixed, sizeof(mixed));

@@ -1,7 +1,8 @@
-/* test_supervise.c - respawn policy (kernel/supervise.h): only the
- * stateless boot services are eligible, budget is bounded and consumed
- * per attempt, key-holding services and unregistered tids never respawn.
- * A policy that respawns everything (or vault/cryptblk) fails here. */
+/* test_supervise.c - respawn policy (kernel/supervise.h): the stateless
+ * boot services plus cryptblk (9) are eligible - cryptblk's boot handoff
+ * re-requests the vault-cached boot seed, so a respawn re-derives the
+ * same keys. Vault (8) still refuses: its cache/KEK state dies with it.
+ * Budget bounded, key-holder/unregistered never respawn. */
 #include <stdio.h>
 
 #include "../kernel/supervise.h"
@@ -20,8 +21,8 @@ static int failures;
 
 int main(void)
 {
-    static const unsigned eligible[] = {2u, 3u, 4u, 6u, 10u};
-    static const unsigned excluded[] = {0u, 1u, 5u, 7u, 8u, 9u, 11u, 19u, 1000u};
+    static const unsigned eligible[] = {2u, 3u, 4u, 6u, 9u, 10u};
+    static const unsigned excluded[] = {0u, 1u, 5u, 7u, 8u, 11u, 19u, 1000u};
     unsigned i;
 
     for (i = 0; i < sizeof(eligible) / sizeof(eligible[0]); i++)
@@ -48,7 +49,7 @@ int main(void)
         CHECK(v2_respawn_register(&st, 8u) == 0, "vault refuses registration");
         CHECK(st.registered == 0, "vault stays unregistered");
         CHECK(v2_respawn_consume(&st, 8u) == 0, "vault never respawns");
-        CHECK(v2_respawn_register(&st, 9u) == 0, "cryptblk refuses registration");
+        CHECK(v2_respawn_register(&st, 9u) == 1, "cryptblk registers (seed reissue)");
         CHECK(v2_respawn_register(NULL, 6u) == 0, "null state refuses");
         CHECK(v2_respawn_consume(NULL, 6u) == 0, "null consume refuses");
     }

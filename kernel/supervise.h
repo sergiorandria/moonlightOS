@@ -8,10 +8,16 @@
  * deliberate exit, a bounded number of times per tid so a deterministically
  * crashing image exhausts the budget and stays dead instead of looping.
  *
- * Deliberately NOT supervised: shell (tid 1, owns the session), vault (8)
- * and cryptblk (9) hold key material / FDE state — a fresh instance would
- * need a re-provisioning handshake a blind respawn cannot do safely — and
- * tids 0/7/11+ (kernel demo, probe slot, on-demand apps).
+ * Deliberately NOT supervised: shell (tid 1, owns the session) and
+ * vault (8, holds KEK slots + DRBG state + the boot-seed cache; a
+ * fresh vault would reissue a different seed and orphan the volume),
+ * and tids 0/7/11+ (kernel demo, probe slot, on-demand apps).
+ * cryptblk (9) IS supervised: its boot handoff re-requests the seed
+ * from the vault, which caches the boot seed and reissues the same
+ * words within the boot (vault v2_main.c), so a respawned cryptblk
+ * re-derives the same keys instead of silently rekeying the volume.
+ * If the vault dies first, cryptblk's re-request is simply denied
+ * fail-closed (no seed, no unlock) — never a wrong seed.
  *
  * A plain PARK (a0=0) is not a death: services park fail-closed on purpose
  * (no ready marker), and respawn must not override that choice. Only the
@@ -32,7 +38,7 @@ typedef struct
 
 static inline int v2_respawn_eligible(unsigned tid)
 {
-    return tid == 2u || tid == 3u || tid == 4u || tid == 6u || tid == 10u;
+    return tid == 2u || tid == 3u || tid == 4u || tid == 6u || tid == 9u || tid == 10u;
 }
 
 /* Register a boot spawn for tid: fresh budget. Non-eligible tids record
