@@ -370,15 +370,9 @@ KBOOT_C_MAX=200    # kboot.c: boot orchestration only
 USER_C_MAX=700     # user.c: hand-written U-mode payload TU. Byte-at-a-time
                    # `uputc` emission with no literal pool keeps it larger than
                    # the 500-line kernel-TU budget, but it is a hard bound
-                   # (647 lines today, ~50 lines of headroom).
-LINUX_ABI_C_MAX=960 # linux_abi.c: the Linux syscall translator - number
-                   # table, argument marshalling, brk/mmap over the frame
-                   # window, clock, the startup-stack builder, and the
-                   # stage-1 descriptor table (openat/read/close over the two
-                   # device nodes). It is ONE concern ("be Linux here"), so it
-                   # carries its own bound instead of being split along
-                   # arbitrary lines; 938 lines today, ~20 of headroom before
-                   # it must earn more.
+                   # (700 lines today, at cap).
+                   # linux_abi.c is a thin translation unit that includes the
+                   # linux_abi_*.h unity headers, so it uses the default cap.
 #
 # The TU list is DERIVED, not hand-maintained (Task 0.7). It used to be a
 # hard-coded list, so a TU added to kernel/Makefile's SRC_C was silently
@@ -427,10 +421,9 @@ kernel_line_budget() {
   # Per-TU size gate. A non-file token (wc fails) must fail RED with a clear
   # message, not abort the script with no FAIL line under `set -e`.
   if ! over=$(printf '%s\n' "$tus" | xargs wc -l 2>/dev/null | awk \
-        -v umax="$USER_C_MAX" -v kmax="$KERNEL_TU_MAX" -v lmax="$LINUX_ABI_C_MAX" '
+        -v umax="$USER_C_MAX" -v kmax="$KERNEL_TU_MAX" '
           $2 == "total" { next }
-          { lim = ($2 == "kernel/user.c") ? umax              \
-                  : ($2 == "kernel/linux_abi.c") ? lmax : kmax
+          { lim = ($2 == "kernel/user.c") ? umax : kmax
             if ($1 + 0 > lim) printf "%s (%s > %s)\n", $2, $1, lim }'); then
     echo "FAIL: kernel module budget: derivation produced an unreadable entry (wc failed)"
     return 1
