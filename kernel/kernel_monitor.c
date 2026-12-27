@@ -300,6 +300,11 @@ void kernel_monitor_reset(void) {
 /* ============================================================================
  * Tick Counter
  * ============================================================================ */
+/* Weak defaults for host tests linking this TU without timebase.c;
+ * the kernel build's strong definitions win at link. */
+__attribute__((weak)) uint64_t v2_tick_hz(void) { return 10000000ULL; }
+__attribute__((weak)) uint64_t v2_tick_delta(void) { return 100000ULL; }
+
 void kernel_monitor_tick(void) {
     tick_counter++;
     global_stats.uptime_ticks++;

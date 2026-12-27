@@ -34,6 +34,10 @@ uint8_t frame_bitmap[V2_FRAME_TOTAL]; /* 1=free, 0=used */
  * V2_FRAME_TOTAL = 256 the first-fit scan is <= 256 byte loads against
  * a 100 ms scheduler tick — the complexity bought nothing measurable
  * and cost a second allocation semantics to reason about. Deleted. */
+/* Weak default for host tests that link this TU without timebase.c;
+ * the kernel build's strong definition (timebase.c) wins at link. */
+__attribute__((weak)) uint64_t v2_mem_top(void) { return 0; }
+
 void frame_pool_init(void)
 {
     /* Usable count: model cap, bounded by physical RAM/surface layout.
