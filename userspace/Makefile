@@ -183,7 +183,7 @@ build/net.elf: net/v2_main.c $(wildcard net/v2_main_*.h) $(wildcard net/sock_*.h
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ net/v2_main.c net/net_start.S
 	ls -lh $@
 
-build/vault.elf: vault/v2_main.c $(wildcard vault/v2_main_*.h) vault/vault_start.S v2_user.ld vault/rng_mix.h vault/rng_scan.h crypt/kdf_production.h crypt/aead.h crypt/sha256.h crypt/crypt_util.h cryptblk/slot.h cryptblk/layout.h
+build/vault.elf: vault/v2_main.c $(wildcard vault/v2_main_*.h) vault/vault_start.S v2_user.ld vault/rng_mix.h vault/rng_scan.h crypt/kdf_production.h $(wildcard crypt/kdf_*.h) crypt/aead.h crypt/sha256.h crypt/crypt_util.h cryptblk/slot.h cryptblk/layout.h
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ vault/v2_main.c vault/vault_start.S
 	ls -lh $@
