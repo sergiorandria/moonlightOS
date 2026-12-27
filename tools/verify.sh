@@ -1248,6 +1248,9 @@ if [ "$QEMU_STATUS" = "PASS" ]; then
     echo "v2 smp: PASS (2 harts online, services up)"
   else
     echo "v2 smp: FAIL (expected 'SMP: 2 harts online' + Services:)"
+    echo "--- smp boot log tail ---"
+    tail -20 /tmp/v2_smp2.log 2>/dev/null || true
+    echo "--- end smp boot log ---"
     FAILED=$((FAILED + 1))
   fi
 fi
