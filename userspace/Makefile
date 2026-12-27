@@ -219,7 +219,7 @@ build/console.elf: console/main.c console/console.c lib/ipc_helpers.c $(LIB) lib
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ console/main.c console/console.c lib/ipc_helpers.c $(LIB) lib/v2_start.S
 	ls -lh $@
 
-build/tty.elf: tty/main.c tty/tty.c lib/ipc_helpers.c $(LIB) lib/v2_start.S v2_user.ld
+build/tty.elf: tty/main.c tty/tty.c tty/tty.h $(wildcard tty/tty_*.h) lib/ipc_helpers.c $(LIB) lib/v2_start.S v2_user.ld
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ tty/main.c tty/tty.c lib/ipc_helpers.c $(LIB) lib/v2_start.S
 	ls -lh $@
