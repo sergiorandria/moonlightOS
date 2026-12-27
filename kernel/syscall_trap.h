@@ -1,0 +1,274 @@
+/*
+ * syscall_trap.h - trap handler: interrupt routing, ecall dispatch, faults and COW break.
+ *
+ * Verbatim split from syscall.c; included only by syscall.c as the
+ * single kernel translation unit. Not standalone: shares thread table,
+ * capability tables and helpers defined in other kernel TUs.
+ */
+#ifndef SYSCALL_TRAP_H
+#define SYSCALL_TRAP_H
+
+#define TRAP_DEBUG 0
+void s_trap_handler(uint64_t cause, uctx_t *ctx)
+{
+    /* BKL acquired in trap entry asm (before ctx saves); released in
+     * restore asm or enter_thread. Do NOT acquire again here. */
+    int is_int = (cause >> 63) & 1;
+    uint64_t code = cause & ~(1UL << 63);
+    (void)ctx;
+#if TRAP_DEBUG
+    {
+        uint64_t sstatus = 0;
+        asm volatile("csrr %0, sstatus" : "=r"(sstatus));
+        kputs("[trapdbg] cause=");
+        kputhex(cause);
+        kputs(" spp=");
+        sbi_putchar((char)('0' + ((sstatus >> 8) & 1UL)));
+        kputs(" sie=");
+        sbi_putchar((char)('0' + ((sstatus >> 1) & 1UL)));
+        sbi_putchar('\n');
+    }
+#endif
+    if (is_int)
+    {
+        if (code == 5)
+        {
+            sched_tick();
+            return; /* timer tick handled: resume (or switched inside) */
+        }
+        if (code == 9)
+        {
+            irq_trap();
+            return; /* routed (possibly spuriously); resume interrupted thread */
+        }
+        /* Stray interrupt: fail soft, never wedge. Code 1 (SSIP) is
+         * the TLB-shootdown IPI and normally takes the trap.S fast
+         * path before the BKL; reaching here means it raced a full
+         * trap - clear-and-resume either way. A
+         * level-stuck source re-traps and re-prints here instead of
+         * silently parking — diagnosable, and no worse than a wedge.
+         * The code rides along so the next hunt starts with evidence. */
+        if (code == 1)
+            asm volatile("csrc sip, %0" ::"r"(2UL) : "memory"); /* clear SSIP */
+        kputs("[trap] stray interrupt code=");
+        kputhex(code);
+        kputs(" sepc=");
+        kputhex(threads[cur].sepc);
+        kputs(" resumed\n");
+        return;
+    }
+    switch (code)
+    {
+    case 8: {                                 /* U-mode ecall */
+        uint64_t sys = threads[cur].regs[17]; /* a7 */
+        if (sys == V2_YIELD)
+        {
+            sys_yield();
+            return;
+        }
+        else if (sys == V2_PUTC)
+        {
+            sys_putc();
+            return;
+        }
+        else if (sys == V2_PARK)
+        {
+            sys_park();
+            return;
+        }
+        else if (sys == V2_SEND)
+        {
+            sys_send();
+            return;
+        }
+        else if (sys == V2_ASEND)
+        {
+            sys_asend();
+            return;
+        }
+        else if (sys == V2_RECV)
+        {
+            sys_recv();
+            return;
+        }
+        else if (sys == V2_NOTIFY)
+        {
+            sys_notify();
+            return;
+        }
+        else if (sys == V2_WAIT)
+        {
+            sys_wait();
+            return;
+        }
+        else if (sys == V2_POWER)
+        {
+            sys_power();
+            return;
+        }
+        else if (sys == V2_INVOKE)
+        {
+            uint64_t op = threads[cur].regs[10]; /* a0 */
+            uint64_t a1 = threads[cur].regs[11];
+            uint64_t a2 = threads[cur].regs[12];
+            uint64_t a3 = threads[cur].regs[13];
+            threads[cur].sepc += 4;
+            /* long: FRAME_PA returns a full PA (0x81000000+ exceeds int);
+             * all other ops assign small ints/negatives, so the epilogue
+             * regs[10] = (uint64_t)rc is bit-identical for them. */
+            long rc = V2_ERR_INVALID;
+            /* Disjoint op classes (handles() guards); unknown ops keep
+             * the INVALID default, matching the old single switch. */
+            if (syscall_cap_handles(op))
+                rc = syscall_cap_invoke(op, a1, a2, a3);
+            else if (syscall_mem_handles(op))
+                rc = syscall_mem_invoke(op, a1, a2, a3);
+            else if (syscall_proc_handles(op))
+                rc = syscall_proc_invoke(op, a1, a2, a3);
+            else if (syscall_qube_handles(op))
+                rc = syscall_qube_invoke(op, a1, a2, a3);
+            else if (syscall_dma_handles(op))
+                rc = syscall_dma_invoke(op, a1, a2, a3);
+            else if (syscall_info_handles(op))
+                rc = syscall_info_invoke(op, a1, a2, a3);
+            threads[cur].regs[10] = (uint64_t)rc;
+            klog("[invoke] tcb=");
+            klog_char('0' + cur);
+            klog(" op=");
+            klog_dec(op);
+            klog(" rc=");
+            klog_dec((unsigned long)rc);
+            klog_char('\n');
+            return;
+        }
+        /* ABI personality: a thread tagged LINUX_PERSONALITY hands its foreign
+         * syscall numbers to the translator (kernel/linux_abi.c). Placed AFTER
+         * every V2 handler on purpose - a personality may never shadow a
+         * native number - and only reached by a7 values 10+, which native
+         * threads never issue, so the native path is unchanged. */
+        else if (linux_abi_active(cur))
+        {
+            (void)linux_abi_dispatch(cur);
+            return;
+        }
+        threads[cur].sepc += 4;
+        return;
+    }
+    case 9: /* S-mode ecall: our own SBI calls return via M, never here. */
+        threads[cur].sepc += 4;
+        return;
+    case 13:   /* Load page fault */
+    case 15: { /* Store page fault: may be a COW break */
+        uint64_t fault_addr;
+        asm volatile("csrr %0, stval" : "=r"(fault_addr));
+        /* R1.4: a store into an owner's READ-ONLY device leaf. The fault
+         * address names the register; a queue-notify kick or an interrupt
+         * ack is served in the kernel (dma_window.c), and because the store
+         * can never succeed by retry it must be SKIPPED: advance sepc past
+         * the faulting instruction (length from its low bits, compressed or
+         * not). Every other store falls through to containment. */
+        if (code == 15 && dma_leaf_store_kick(fault_addr))
+        {
+            uint16_t insn = 0;
+            sum_on();
+            insn = *(const volatile uint16_t *)threads[cur].sepc;
+            sum_off();
+            threads[cur].sepc += ((insn & 3u) == 3u) ? 4u : 2u;
+            return;
+        }
+        /* COW break, S-mode authority rule: the caps model is the ONLY
+         * authority. A store fault inside the frame window whose model
+         * mapping still carries W is a COW share (hardware PTE is R-only
+         * after v2_cow_write_protect); anything else — RX execute page,
+         * R-only data, unmapped address — falls through to containment.
+         * PTE bits are never trusted as COW flags, so this cannot
+         * misclassify a legitimate RX page. */
+        if (code == 15 && fault_addr >= V2_U_END && fault_addr < V2_U_END + (uint64_t)V2_VPN_SLOTS * 4096UL)
+        {
+            unsigned long t = (unsigned long)cur;
+            unsigned long vpn = (unsigned long)((fault_addr - V2_U_END) >> 12);
+            int m = v2_vm_find(&caps, t, vpn);
+            if (m >= 0 && (caps.vm[t][m].rights & V2_RIGHT_W))
+            {
+                unsigned long old_frame = caps.vm[t][m].frame;
+                int new_frame = frame_alloc();
+                if (new_frame >= 0 && old_frame != 0 && old_frame < (unsigned long)V2_FRAMES_MAX)
+                {
+                    /* Copy via physical addresses (S-mode, SUM=0: the
+                     * faulting U VA is NOT dereferenced). */
+                    volatile uint64_t *dst = (volatile uint64_t *)(V2_FRAME_PHYS_BASE + (uintptr_t)new_frame * 4096);
+                    const volatile uint64_t *src =
+                        (const volatile uint64_t *)(V2_FRAME_PHYS_BASE + (uintptr_t)old_frame * 4096);
+                    for (int i = 0; i < 512; i++) /* bound: 4096/8 */
+                        dst[i] = src[i];
+                    /* The word-model shadow follows the break so later
+                     * WRITE/READ word ops stay coherent with real memory. */
+                    caps.fdata[new_frame] = caps.fdata[old_frame];
+                    /* The new frame needs a cap: WITHOUT it v2_find_wcap
+                     * fails and every later word op on this vpn returns
+                     * INVALID (and fork children inherit the capless
+                     * mapping). Table-full fails closed like exhaustion:
+                     * give the frame back, fall through to park. */
+                    if (frame_mint_slot(&caps, t, (unsigned long)new_frame) < 0)
+                    {
+                        /* Table full: give the frame back and fall through
+                         * to default below (park offender). No break here:
+                         * break would exit the switch past default and
+                         * resume the faulting store into a fault loop. */
+                        frame_free(new_frame);
+                    }
+                    else
+                    {
+                        caps.vm[t][m].frame = (unsigned long)new_frame;
+                        /* Reinstall THIS thread's PTE only (the other sharer
+                         * keeps its R-only PTE until it faults in turn). */
+                        v2_pte_install(t, vpn, (unsigned long)new_frame, caps.vm[t][m].rights);
+                        v2_sfence_all();
+                        return; /* Resume the faulting store */
+                    }
+                }
+            }
+            /* Not a COW share (or no frame left) - fall through to default */
+        }
+    } /* close case 15 block: execution falls through to default */
+    default: { /* fault: reclaim the offender, keep the rest running */
+        uint64_t fva;
+        asm volatile("csrr %0, stval" : "=r"(fva));
+        kputs("[fault] tcb=");
+        sbi_putchar('0' + cur);
+        kputs(" cause=");
+        sbi_putchar('0' + (char)(code & 0xF));
+        kputs(" epc=");
+        for (int b = 60; b >= 0; b -= 4)
+        {
+            uint8_t d = (threads[cur].sepc >> b) & 0xF;
+            sbi_putchar(d < 10 ? '0' + d : 'a' + d - 10);
+        }
+        kputs(" addr=");
+        for (int b = 60; b >= 0; b -= 4)
+        {
+            uint8_t d = (fva >> b) & 0xF;
+            sbi_putchar(d < 10 ? '0' + d : 'a' + d - 10);
+        }
+        /* One line per fault, not two: a log a human reads line by line
+         * must not split one event across a wrapped line. */
+        kputs(" reclaimed; others continue\n");
+        /* R1.5: a fatal fault must not merely park the offender — that
+         * leaks its frames and caps until something else reuses the slot,
+         * so ~10 faults exhaust the pool. Reclaim it here (same teardown
+         * QDESTROY uses) and leave the slot T_DEAD/reusable. */
+        (void)v2_tid_reclaim((unsigned long)cur);
+        /* Supervision (supervise.h): a stateless boot service (mem_server,
+         * console, tty, net, gui) respawns fresh from its initrd image
+         * within budget instead of leaving the box permanently degraded.
+         * Key-holding services (vault, cryptblk) are never respawned. */
+        (void)elf_loader_respawn((unsigned)cur);
+        int n = pick_next();
+        if (n < 0)
+            halt_no_runnable();
+        enter_thread(n);
+    }
+    }
+}
+
+#endif /* SYSCALL_TRAP_H */
