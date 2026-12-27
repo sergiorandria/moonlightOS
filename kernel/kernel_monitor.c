@@ -303,8 +303,8 @@ void kernel_monitor_reset(void) {
 void kernel_monitor_tick(void) {
     tick_counter++;
     global_stats.uptime_ticks++;
-    /* Simplified: assume 1 tick = 1 ms */
-    global_stats.uptime_ms++;
+    /* Real conversion: tick = v2_tick_delta() rdtime counts. */
+    global_stats.uptime_ms += (v2_tick_delta() * 1000ULL) / v2_tick_hz();
 }
 
 #endif /* KERNEL_MONITOR_ENABLED */

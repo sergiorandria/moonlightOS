@@ -98,6 +98,7 @@ _Static_assert(V2_NEP <= NTHREADS, "every endpoint needs an owning thread slot")
 /* Scheduler tick and rdtime frequency: DTB-derived in timebase.c
  * (100 ms of rdtime counts; default 10 MHz when no DTB property). */
 uint64_t v2_tick_hz(void);
+uint64_t v2_mem_top(void); /* DTB /memory top (0 = unknown) */
 uint64_t v2_tick_delta(void);
 void v2_timebase_init_from_dtb(const void *dtb);
 

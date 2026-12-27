@@ -178,11 +178,10 @@
 #define LIN_CLOCK_MONOTONIC_COARSE 6
 #define LIN_CLOCK_BOOTTIME 7
 
-/* The counter the scheduler already ticks on: TICK_DELTA in kernel/kinternal.h
- * is documented as 100 ms at 10 MHz, so this is the same assumption, stated
- * once. When the DTB is parsed for timebase-frequency, this and TICK_DELTA
- * must change together - a frequency invented here would make every timestamp
- * confidently wrong, which is worse than the -ENOSYS it replaces. */
+/* rdtime frequency comes from the DTB (v2_tick_hz, timebase.c); the
+ * 10 MHz constant below is only the host-test/default fallback. A
+ * frequency invented here would make every timestamp confidently
+ * wrong, which is worse than the -ENOSYS it replaces. */
 #define LIN_TIMEBASE_HZ 10000000ULL
 #define LIN_CLOCK_RES_NS (1000000000ULL / LIN_TIMEBASE_HZ) /* 100 ns per tick */
 
@@ -521,14 +520,26 @@ static inline int lin_abi_rlimit(uint64_t res, uint64_t *soft, uint64_t *hard)
 /* rdtime() ticks -> struct timespec. Split out so the KAT pins the arithmetic
  * (a wrong divisor makes every timestamp silently wrong, and no return code
  * would show it). */
+static inline uint64_t lin_tv_sec_hz(uint64_t ticks, uint64_t hz)
+{
+    return hz != 0 ? ticks / hz : ticks / LIN_TIMEBASE_HZ;
+}
+
+static inline uint64_t lin_tv_nsec_hz(uint64_t ticks, uint64_t hz)
+{
+    if (hz == 0)
+        hz = LIN_TIMEBASE_HZ;
+    return (ticks % hz) * (1000000000ULL / hz);
+}
+
 static inline uint64_t lin_tv_sec(uint64_t ticks)
 {
-    return ticks / LIN_TIMEBASE_HZ;
+    return lin_tv_sec_hz(ticks, LIN_TIMEBASE_HZ);
 }
 
 static inline uint64_t lin_tv_nsec(uint64_t ticks)
 {
-    return (ticks % LIN_TIMEBASE_HZ) * LIN_CLOCK_RES_NS;
+    return lin_tv_nsec_hz(ticks, LIN_TIMEBASE_HZ);
 }
 
 /* Where a Linux image is placed in the child's address space. A native rv64
@@ -681,7 +692,7 @@ static inline uint64_t lin_build_startup_stack(uint8_t *buf, unsigned long size,
     a[aux][1] = 0;
     aux++;
     a[aux][0] = LIN_AT_CLKTCK;
-    a[aux][1] = 100; /* USER_HZ: the kernel tick is 100 ms (TICK_DELTA) */
+    a[aux][1] = 100; /* USER_HZ: 100 ticks/sec (10 ms tick) */
     aux++;
     a[aux][0] = LIN_AT_SECURE;
     a[aux][1] = 0;

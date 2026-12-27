@@ -36,10 +36,30 @@ uint8_t frame_bitmap[V2_FRAME_TOTAL]; /* 1=free, 0=used */
  * and cost a second allocation semantics to reason about. Deleted. */
 void frame_pool_init(void)
 {
-    /* Initialize all frames as free, then reserve frame 0 for kernel */
+    /* Usable count: model cap, bounded by physical RAM/surface layout.
+     * The RAM floor (timebase.c) already guarantees top >= 0x82000000
+     * when the DTB is known, so this is defensive sizing, not a
+     * second policy: frames past the limit stay marked used forever. */
+    unsigned long usable = V2_FRAME_TOTAL;
+    uint64_t top = v2_mem_top();
+    if (top != 0)
+    {
+        uint64_t lim = top < (uint64_t)GUI_SURF_PHYS ? top : (uint64_t)GUI_SURF_PHYS;
+        if (lim > (uint64_t)V2_FRAME_PHYS_BASE)
+        {
+            unsigned long n = (unsigned long)((lim - (uint64_t)V2_FRAME_PHYS_BASE) / 4096UL);
+            if (n < usable)
+                usable = n;
+        }
+        else
+            usable = 1;
+    }
     for (int i = 0; i < V2_FRAME_TOTAL; i++) /* bound: V2_FRAME_TOTAL */
-        frame_bitmap[i] = 1;
+        frame_bitmap[i] = (unsigned long)i < usable ? 1 : 0;
     frame_bitmap[0] = 0; /* frame 0: kernel-reserved (page tables in kernel RAM) */
+    kputs("FRAMES: usable=");
+    kputdec(usable - 1);
+    kputs("\n");
 }
 
 int frame_alloc(void)

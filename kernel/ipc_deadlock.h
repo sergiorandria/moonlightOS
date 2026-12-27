@@ -25,7 +25,7 @@
 #define IPC_DEADLOCK_MAX_THREADS 20
 
 /* Deadlock detection timeout (in ticks) */
-#define IPC_DEADLOCK_TIMEOUT_TICKS 1000  /* 100 seconds at 100ms/tick */
+#define IPC_DEADLOCK_TIMEOUT_TICKS 10000 /* 100 seconds at 10ms/tick */
 
 /* Wait-for graph edge */
 typedef struct {

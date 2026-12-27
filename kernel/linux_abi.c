@@ -369,13 +369,15 @@ static int64_t lin_clock(int tid, uint64_t id, uint64_t uts, int is_res, uint64_
         return lin_abi_err(LIN_EINVAL);
     if (is_res)
     {
+        uint64_t hz = v2_tick_hz();
         tv[0] = 0;
-        tv[1] = LIN_CLOCK_RES_NS;
+        tv[1] = hz != 0 ? 1000000000ULL / hz : LIN_CLOCK_RES_NS;
     }
     else
     {
-        tv[0] = lin_tv_sec(now);
-        tv[1] = lin_tv_nsec(now);
+        uint64_t hz = v2_tick_hz();
+        tv[0] = lin_tv_sec_hz(now, hz);
+        tv[1] = lin_tv_nsec_hz(now, hz);
     }
     u_copy_out((uintptr_t)uts, tv, sizeof(tv) / sizeof(tv[0]));
     return 0;
