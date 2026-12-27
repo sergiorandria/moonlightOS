@@ -831,7 +831,9 @@ static void net_queue_drain(uint8_t *tmp, unsigned long tcap)
  * observed without blocking the server. The codec does not check TXIDs
  * (Task 3 review advisory): resp bytes [0..1] are compared to the query
  * TXID here before parsing; mismatches are dropped and polling
- * continues. Prints "NET: dns <ip>" or "NET: dns err=<code>" (-1 EMPTY:
+ * continues. One retry with a fresh TXID on timeout (UDP loss to
+ * the user-net backend was observed dropping a boot resolve).
+ * Prints "NET: dns <ip>" or "NET: dns err=<code>" (-1 EMPTY:
  * matched but no usable A; -2 TRUNC: malformed/TC or local build/send
  * failure; -3 TIMEOUT: nothing usable within the deadline, a Task-4
  * log-layer code). Any failure falls through to the service loop: this
@@ -903,7 +905,6 @@ static void net_boot_dns(struct net_wire *w, uint8_t *tmp, unsigned long tcap, u
     int p;
     if (!w || !tmp || tcap < (unsigned long)NET_PKT_MAX || !rx_seen || !rx_ok_done)
         return; /* defensive: never print, never park */
-    txid = (uint16_t)(u_rdtime() & 0xFFFFu);
     sport = (uint16_t)(0xC000u | (u_rdtime() & 0x3FFFu)); /* nonzero ephemeral */
     sid = net_sock_open((unsigned)NET_SOCK_UDP, sport, 0u);
     if (sid < 0)
@@ -911,6 +912,12 @@ static void net_boot_dns(struct net_wire *w, uint8_t *tmp, unsigned long tcap, u
         u_puts("NET: dns err=-2\n");
         return;
     }
+    /* Two attempts: UDP to the user-net backend can lose a packet, and
+     * a boot resolve that dies on first loss flakes the smoke gate.
+     * A late reply to attempt 1 is ignored during attempt 2 (TXID). */
+    for (int attempt = 0; attempt < 2; attempt++)
+    {
+    txid = (uint16_t)((u_rdtime() & 0xFFFFu) ^ (unsigned)attempt * 0x9E37u);
     if (net_dns_build_query("example.com", txid, tmp, &qlen) != 0)
     {
         u_puts("NET: dns err=-2\n");
@@ -1012,6 +1019,7 @@ static void net_boot_dns(struct net_wire *w, uint8_t *tmp, unsigned long tcap, u
         if (u_rdtime() - t0 > (uint64_t)NET_BOOT_PROBE_TICKS)
             break;
     }
+    } /* attempt loop: deadline expiry resends once, then reports */
     /* Deadline with nothing usable: report, clean up, fall through to
      * the service loop (never park). */
     net_queue_drain(tmp, tcap);
