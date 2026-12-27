@@ -8,9 +8,11 @@
     .type s_trap_entry, @function
 s_trap_entry:
     csrrw sp, sscratch, sp
-    addi sp, sp, -24
+    addi sp, sp, -32
     sd t0, 0(sp)                    /* stash user t0 */
-    sd t1, 8(sp)                    /* stash user t1 (acquire clobbers it) */
+    sd t1, 8(sp)                    /* stash t1-t3: acquire clobbers all three */
+    sd t2, 16(sp)
+    sd t3, 24(sp)
     /* BKL acquire BEFORE touching ctx: entry saves race other-hart
      * handler writes to threads[] without it (torn ctx at -smp 2). */
     la t1, v2_bkl
@@ -20,8 +22,10 @@ s_trap_entry:
     wfi
     j 672b
 673: fence iorw, iorw
-    ld t1, 8(sp)                    /* restore user t1 */
-    ld t0, 40(sp)                   /* hart_state* preset at usable_top+16 */
+    ld t1, 8(sp)                    /* restore user t1/t2/t3 */
+    ld t2, 16(sp)
+    ld t3, 24(sp)
+    ld t0, 48(sp)                   /* hart_state* preset at usable_top+16 */
     ld t0, 8(t0)                    /* t0 = cur_ctx (hart_state+8) */
     sd ra, 8(t0)
     sd gp, 24(t0)
@@ -59,7 +63,7 @@ s_trap_entry:
     sd t1, 40(t0)                   /* user t0 -> x5 slot */
     csrr t1, sepc
     sd t1, 256(t0)
-    addi sp, sp, 24
+    addi sp, sp, 32
     ld tp, 16(sp)                   /* kernel tp = hart_state (preset slot) */
     la t1, v2_tlb_gen                /* lazy shootdown: flush if gen moved */
     ld t1, 0(t1)
