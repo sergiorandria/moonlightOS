@@ -336,6 +336,11 @@ run_test test_ipc_production bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_ipc
 # Deterministic (fixed-seed) adversarial pass over the inline v2 queue code in
 # kernel/ipc.h used by syscall_ipc.c/syscall_asend.c.
 run_test fuzz_ipc_syscalls bash -c "gcc -Wall -Wextra -Werror -O2 -o /tmp/fuzz_ipc_syscalls tests/fuzz_ipc_syscalls.c 2>&1 && /tmp/fuzz_ipc_syscalls"
+# Parser fuzz (seeded, ASan in the SAN section): DNS wire parse/build,
+# Ethernet/IP/TCP RX (heap-exact frames), shell line assembly.
+run_test fuzz_dns bash -c "gcc -Wall -Wextra -Werror -O2 -o /tmp/fuzz_dns tests/fuzz_dns.c 2>&1 && /tmp/fuzz_dns"
+run_test fuzz_net_rx bash -c "gcc -O2 $SHIPINC -o /tmp/fuzz_net_rx tests/fuzz_net_rx.c 2>&1 && /tmp/fuzz_net_rx"
+run_test fuzz_shell_feed bash -c "gcc -O2 -no-pie -o /tmp/fuzz_shell_feed tests/fuzz_shell_feed.c 2>&1 && timeout 120 /tmp/fuzz_shell_feed"
 # Compile-only: bench_ipc_production emits timings, not a pass/fail signal, so
 # running it in the gate would add noise. A build check keeps it from rotting;
 # run /tmp/bench_ipc_production manually when changing the queue path.
@@ -522,6 +527,9 @@ run_test test_shell_power_san bash -c "gcc ${SAN_FLAGS[*]} -no-pie -o /tmp/test_
 run_test test_ipc_production_san bash -c "gcc ${SAN_FLAGS[*]} -o /tmp/test_ipc_production_san tests/test_ipc_production.c kernel/ipc_deadlock.c kernel/kernel_monitor.c 2>&1 && /tmp/test_ipc_production_san"
 run_test test_service_bounds_san bash -c "gcc ${SAN_FLAGS[*]} -I userspace/include -I userspace/console -I userspace/tty -I userspace/abi -o /tmp/test_service_bounds_san tests/test_service_bounds.c userspace/console/console.c userspace/tty/tty.c 2>&1 && ASAN_OPTIONS=detect_leaks=0 /tmp/test_service_bounds_san"
 run_test fuzz_ipc_syscalls_san bash -c "gcc ${SAN_FLAGS[*]} -O2 -o /tmp/fuzz_ipc_syscalls_san tests/fuzz_ipc_syscalls.c 2>&1 && /tmp/fuzz_ipc_syscalls_san"
+run_test fuzz_dns_san bash -c "gcc ${SAN_FLAGS[*]} -O2 -o /tmp/fuzz_dns_san tests/fuzz_dns.c 2>&1 && /tmp/fuzz_dns_san"
+run_test fuzz_net_rx_san bash -c "gcc ${SAN_FLAGS[*]} $SHIPINC -o /tmp/fuzz_net_rx_san tests/fuzz_net_rx.c 2>&1 && timeout 240 /tmp/fuzz_net_rx_san"
+run_test fuzz_shell_feed_san bash -c "gcc ${SAN_FLAGS[*]} -no-pie -o /tmp/fuzz_shell_feed_san tests/fuzz_shell_feed.c 2>&1 && timeout 240 /tmp/fuzz_shell_feed_san"
 # §1i — clang static analysis (plan 5.2). Analyzes every SRC_C TU with the
 # kernel's own freestanding target/flags so the checker sees what the build
 # sees. The generated initrd_data.c blob is skipped (no logic). The analyzer
