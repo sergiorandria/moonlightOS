@@ -174,7 +174,7 @@ build/firewall.elf: firewall/v2_main.c firewall/firewall_start.S v2_user.ld
 # v2_main.c is a unity build (includes stack.c/sock.c/arp_cache.c/dns.c/
 # dhcp.c), so name those translation units and their headers as deps or a
 # stack fix silently links the previous ELF.
-build/net.elf: net/v2_main.c $(wildcard net/v2_main_*.h) net/net_start.S v2_user.ld net/stack.c net/sock.c \
+build/net.elf: net/v2_main.c $(wildcard net/v2_main_*.h) $(wildcard net/sock_*.h) net/net_start.S v2_user.ld net/stack.c net/sock.c \
                net/arp_cache.c net/dns.c net/dhcp.c net/arp.h net/arp_cache.h \
                net/cksum.h net/dhcp.h net/dns.h net/eth.h net/icmp.h net/ip.h \
                net/ipv6.h net/sock.h net/stack.h net/tcp.h net/udp.h \

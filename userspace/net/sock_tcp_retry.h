@@ -1,0 +1,197 @@
+/*
+ * sock_tcp_retry.h - retry arm, covering-ACK disarm and due check.
+ *
+ * Verbatim split from sock.c; included only by sock.c (and host tests
+ * that include sock.c directly). Not standalone: shares socket/TCB
+ * tables and helpers defined in earlier unity headers.
+ */
+#ifndef SOCK_TCP_RETRY_H
+#define SOCK_TCP_RETRY_H
+
+/* Bound socket id for table slot s, or -1 when the slot is free, out of
+ * range, or its socket closed (Task 2: lets the v2_main loop iterate all
+ * 4 entries per pass instead of the first bound entry only). */
+int net_sock_tcp_slot_sid(int s)
+{
+    int sid;
+    if (s < 0 || s >= NET_TCP_MAX)
+        return -1;
+    sid = net_tcb_sock[s];
+    if (sid < 0 || sid >= NET_SOCK_MAX)
+        return -1;
+    if (!net_socks[sid].used)
+        return -1;
+    if (net_socks[sid].kind != NET_SOCK_TCP)
+        return -1;
+    return sid;
+}
+
+/* Arm the retry deadline after the TX pass transmits the parked frame
+ * (design Sec 2, RFC 793 section 3.7: the tcp.h convention is that builds
+ * leave the deadline unarmed and the TX pass arms it). Applies to any live
+ * state (SYN_SENT SYN, ESTABLISHED PSH, FIN_WAIT/LAST_ACK FIN); the count
+ * is left alone (builds zero it for a fresh budget, the poll below
+ * advances it on resend), so re-arming an already-armed frame only moves
+ * the deadline. Returns 0 on arming, -1 when unbound, CLOSED, or nothing
+ * is parked. */
+int net_sock_tcp_retry_arm(int id, uint64_t now, uint64_t spacing)
+{
+    int slot;
+    struct net_tcp_conn *c = net_sock_tcp(id);
+    if (!c)
+        return -1;
+    if (c->state == NET_TCP_CLOSED)
+        return -1;
+    slot = tcb_slot_of(c);
+    if (slot < 0)
+        return -1;
+    if (net_tcp_tx_len[slot] == 0)
+        return -1;
+    c->retry_deadline = now + spacing;
+    return 0;
+}
+
+/* Covering-ACK disarm (RFC 793 section 3.7: ACKed data stops retransmit).
+ * Single-flight stop-and-wait: exactly one segment is ever outstanding,
+ * so an ack equal to snd_nxt covers it fully and disarms. ESTABLISHED
+ * only: FIN_WAIT/LAST_ACK ACKs close via the tcp.h input leg, never
+ * disarmed here. Returns 1 on disarm, 0 when untouched, -1 when unbound. */
+/* Covering-ACK disarm with peer + window validation (RFC 793: only the
+ * peer's ACK may stop retransmit). Returns 1 on disarm, 0 when untouched
+ * (stale ACK, wrong peer, disarmed, non-ESTABLISHED), -2 on future ACK
+ * (ack past snd_nxt: explicitly rejected, never disarms), -1 unbound. */
+int net_sock_tcp_ack_cover(int id, uint32_t ack, uint32_t sip, uint16_t sport)
+{
+    struct net_tcp_conn *c = net_sock_tcp(id);
+    if (!c)
+        return -1;
+    if (c->state != NET_TCP_ESTABLISHED)
+        return 0;
+    if (c->retry_deadline == 0u)
+        return 0;
+    if (sip != c->rip || sport != c->rport)
+        return 0; /* spoofed/forged peer: never disarms */
+    if ((int32_t)(ack - c->snd_nxt) > 0)
+        return -2; /* future ACK: explicitly rejected, still armed */
+    if (ack != c->snd_nxt)
+        return 0;
+    c->retry_deadline = 0u;
+    c->retry_count = 0u;
+    return 1;
+}
+
+/* Per-entry retry due check (Task 2, design Sec 2, RFC 793 section
+ * 3.7: the loop runs this for every entry on the same pass that pumps
+ * RX, 4 x the old bounded cost). Wrap-safe unsigned compare, as the
+ * waiter expiry. On a due expiry with budget left the entry's parked
+ * frame is resent verbatim (bytes untouched, snd_nxt holds) and the
+ * deadline re-arms; on the 5th due expiry (count already at
+ * NET_TCP_RETRY_MAX - 1) the entry RST-aborts to CLOSED with a
+ * header-only RST|ACK parked in its own slot for the wire pass, the
+ * retry state disarms, and that entry's socket waiter (if armed) is
+ * captured for the caller's single S_ERR wake and cleared. A TIME_WAIT
+ * linger never resends: past its deadline (wrap-safe compare) the entry
+ * falls to CLOSED
+ * with the retry disarmed (return 0, outs zeroed), freeing the port for
+ * rebind; the socket stays open for an explicit close and no waiter
+ * wakes (the entry wake is Task 3). Returns 0 (nothing due),
+ * 1 (resend: transmit net_sock_tcp_tx_for verbatim), or 2 (abort:
+ * transmit the parked RST, ASEND S_ERR once iff *waiter_out). Both
+ * out-params are always written (0 on 0/1) and tolerate NULL. */
+int net_sock_tcp_retry_poll_one(int id, uint64_t now, uint64_t spacing, unsigned *owner_out, int *waiter_out)
+{
+    struct net_tcp_conn *c;
+    int slot;
+    unsigned long rstlen = 0;
+    if (owner_out)
+        *owner_out = 0;
+    if (waiter_out)
+        *waiter_out = 0;
+    c = net_sock_tcp(id);
+    if (!c || c->state == NET_TCP_CLOSED)
+        return 0;
+    slot = tcb_slot_of(c);
+    if (slot < 0)
+        return 0;
+    if (c->state == NET_TCP_TIME_WAIT)
+    {
+        /* Linger expiry (design Sec 3): no retransmits run in TIME_WAIT.
+         * One tick before the deadline holds; at the deadline the TCB
+         * falls to CLOSED (wrap-safe compare), freeing the port. */
+        if ((int64_t)(now - c->retry_deadline) < 0)
+            return 0;
+        c->state = NET_TCP_CLOSED;
+        c->retry_deadline = 0u;
+        c->retry_count = 0u;
+        return 0;
+    }
+    if (c->retry_deadline == 0u)
+        return 0;
+    if (net_tcp_tx_len[slot] == 0)
+    {
+        /* Defensive: armed with nothing parked (unreachable via the seam
+         * above); disarm rather than spin. */
+        c->retry_deadline = 0u;
+        c->retry_count = 0u;
+        return 0;
+    }
+    if ((int64_t)(now - c->retry_deadline) < 0)
+        return 0;
+    if (c->retry_count < NET_TCP_RETRY_MAX - 1u)
+    {
+        c->retry_count++;
+        c->retry_deadline = now + spacing;
+        return 1;
+    }
+    if (tcp_rst_build(c, net_tcp_tx[slot], &rstlen) == 0)
+        net_tcp_tx_len[slot] = rstlen;
+    else
+        net_tcp_tx_len[slot] = 0; /* ARP miss: abort the state, send nothing */
+    c->state = NET_TCP_CLOSED;
+    c->retry_deadline = 0u;
+    c->retry_count = 0u;
+    if (id >= 0 && id < NET_SOCK_MAX && net_waiters[id].armed)
+    {
+        if (owner_out)
+            *owner_out = net_waiters[id].owner;
+        if (waiter_out)
+            *waiter_out = 1;
+        net_waiter_clear(id);
+    }
+    return 2;
+}
+
+/* Legacy per-pass poll shape: runs the per-entry check over all 4 table
+ * entries in table order and reports the first due entry (same 0/1/2
+ * contract, outs for that entry). Single-entry callers behave exactly
+ * as before; multi-entry callers needing every due entry in one pass
+ * (the v2_main loop) iterate net_sock_tcp_slot_sid + poll_one instead. */
+int net_sock_tcp_retry_poll(uint64_t now, uint64_t spacing, unsigned *owner_out, int *waiter_out)
+{
+    int i;
+    if (owner_out)
+        *owner_out = 0;
+    if (waiter_out)
+        *waiter_out = 0;
+    for (i = 0; i < NET_TCP_MAX; i++) /* bound: 4 */
+    {
+        int sid = net_sock_tcp_slot_sid(i);
+        unsigned o = 0;
+        int w = 0;
+        int trc;
+        if (sid < 0)
+            continue;
+        trc = net_sock_tcp_retry_poll_one(sid, now, spacing, &o, &w);
+        if (trc != 0)
+        {
+            if (owner_out)
+                *owner_out = o;
+            if (waiter_out)
+                *waiter_out = w;
+            return trc;
+        }
+    }
+    return 0;
+}
+
+#endif /* SOCK_TCP_RETRY_H */
