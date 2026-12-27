@@ -340,6 +340,7 @@ run_test fuzz_ipc_syscalls bash -c "gcc -Wall -Wextra -Werror -O2 -o /tmp/fuzz_i
 # Ethernet/IP/TCP RX (heap-exact frames), shell line assembly.
 run_test fuzz_dns bash -c "gcc -Wall -Wextra -Werror -O2 -o /tmp/fuzz_dns tests/fuzz_dns.c 2>&1 && /tmp/fuzz_dns"
 run_test fuzz_net_rx bash -c "gcc -O2 $SHIPINC -o /tmp/fuzz_net_rx tests/fuzz_net_rx.c 2>&1 && /tmp/fuzz_net_rx"
+run_test fuzz_dhcp bash -c "gcc -O2 $SHIPINC -o /tmp/fuzz_dhcp tests/fuzz_dhcp.c 2>&1 && /tmp/fuzz_dhcp"
 run_test fuzz_shell_feed bash -c "gcc -O2 -no-pie -o /tmp/fuzz_shell_feed tests/fuzz_shell_feed.c 2>&1 && timeout 120 /tmp/fuzz_shell_feed"
 # Compile-only: bench_ipc_production emits timings, not a pass/fail signal, so
 # running it in the gate would add noise. A build check keeps it from rotting;
@@ -529,6 +530,7 @@ run_test test_service_bounds_san bash -c "gcc ${SAN_FLAGS[*]} -I userspace/inclu
 run_test fuzz_ipc_syscalls_san bash -c "gcc ${SAN_FLAGS[*]} -O2 -o /tmp/fuzz_ipc_syscalls_san tests/fuzz_ipc_syscalls.c 2>&1 && /tmp/fuzz_ipc_syscalls_san"
 run_test fuzz_dns_san bash -c "gcc ${SAN_FLAGS[*]} -O2 -o /tmp/fuzz_dns_san tests/fuzz_dns.c 2>&1 && /tmp/fuzz_dns_san"
 run_test fuzz_net_rx_san bash -c "gcc ${SAN_FLAGS[*]} $SHIPINC -o /tmp/fuzz_net_rx_san tests/fuzz_net_rx.c 2>&1 && timeout 240 /tmp/fuzz_net_rx_san"
+run_test fuzz_dhcp_san bash -c "gcc ${SAN_FLAGS[*]} $SHIPINC -o /tmp/fuzz_dhcp_san tests/fuzz_dhcp.c 2>&1 && timeout 240 /tmp/fuzz_dhcp_san"
 run_test fuzz_shell_feed_san bash -c "gcc ${SAN_FLAGS[*]} -no-pie -o /tmp/fuzz_shell_feed_san tests/fuzz_shell_feed.c 2>&1 && timeout 240 /tmp/fuzz_shell_feed_san"
 # §1i — clang static analysis (plan 5.2). Analyzes every SRC_C TU with the
 # kernel's own freestanding target/flags so the checker sees what the build
