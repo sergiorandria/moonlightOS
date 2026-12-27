@@ -214,7 +214,7 @@ build/moonsh.elf: sh/shell_tty.c sh/shell_power.c sh/shell_invoke.c lib/ipc_help
 	$(CC) $(CFLAGS_V2) -Os $(LDFLAGS_V2) -Wl,--no-undefined -o $@ sh/shell_tty.c sh/shell_power.c sh/shell_invoke.c lib/ipc_helpers.c $(LIB) lib/v2_start.S
 	ls -lh $@
 
-build/console.elf: console/main.c console/console.c lib/ipc_helpers.c $(LIB) lib/v2_start.S v2_user.ld
+build/console.elf: console/main.c console/console.c console/console.h $(wildcard console/console_*.h) lib/ipc_helpers.c $(LIB) lib/v2_start.S v2_user.ld
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ console/main.c console/console.c lib/ipc_helpers.c $(LIB) lib/v2_start.S
 	ls -lh $@
