@@ -13,6 +13,7 @@
 #include "power.h" /* v2_machine_reset: halt watchdog escalation */
 #include "sched_pick.h" /* pure pick model (Isabelle V2_A bridge) */
 #include "spinlock.h"   /* v2_bkl: SMP step-1 big kernel lock */
+#include "uentry.h"     /* user_a_main (tid0 reset in smp_first_enter) */
 #include "services.h" /* T_GUI: the tray-clock wake target */
 
 /* SIE fence masks (SIE_MASK_STIE / SIE_MASK_STIE_SEIE) come from platform.h
@@ -134,12 +135,15 @@ __attribute__((noreturn)) void smp_secondary_entry(unsigned long hart)
     }
 }
 
-/* First enter after boot: through pick_next under BKL, never a
- * hardcoded tid - a secondary may already own that thread. */
+/* First enter: locked pick_next (a secondary may own any given tid). */
 __attribute__((noreturn)) void smp_first_enter(void)
 {
     int n;
     spinlock_acquire(&v2_bkl);
+    /* Boot demo ran in tid0's ctx from S-mode (kernel sepc pollution);
+     * restore its user entry under the lock before anyone can pick it. */
+    threads[0].regs[2] = u_sp[0];
+    threads[0].sepc = (uint64_t)user_a_main;
     n = pick_next();
     if (n >= 0)
         enter_thread(n); /* releases BKL, noreturn */
@@ -339,8 +343,7 @@ __attribute__((noreturn)) void halt_no_runnable(void)
             asm volatile("csrs sie, %0" ::"r"(SIE_MASK_SEIE) : "memory");
         }
     }
-    /* Park-timer hygiene: push stimecmp to end-of-time + clear STIE
-     * (keep SEIE: virtio IRQs still wake via trap path), marker once. */
+    /* Park-timer hygiene: end-of-time + clear STIE (keep SEIE). */
     if (idle)
     {
         sbi_set_timer(~0UL);

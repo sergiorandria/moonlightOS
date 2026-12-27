@@ -1,9 +1,7 @@
-/* kboot.c - boot orchestrator (SRP: boot sequence only).
- *
- * Split down over SOLID Sprint 1/1b (production-ready): console.c owns
- * the SBI/console, vm.c the address spaces + frame pool, device.c the
- * discovery, sched.c the threads, syscall*.c the trap plane, elf_loader.c
- * the spawns. kboot() only coordinates module init + thread setup. */
+/* kboot.c - boot orchestrator: module init + thread setup only.
+ * Split over SOLID Sprint 1/1b (console/vm/device/sched/syscall/
+ * elf_loader own their concerns; kboot only coordinates). */
+
 #include <stdint.h>
 
 #include "caps.h"
@@ -185,15 +183,13 @@ void kboot(uint64_t hartid, const void *dtb)
     else
         kputs("Services: INCOMPLETE\n");
 
-    /* Disable verbose runtime logging now that boot is complete */
+    /* Boot complete: silence verbose logging. */
     boot_log_enabled = 0;
 
-    /* Microbenchmarks (no-op unless built with BENCH=1). Runs after every
-     * service is spawned and labelled, so the probes see the real cap tables
-     * and the real frame occupancy instead of an empty boot state. */
+    /* Microbenchmarks (no-op unless BENCH=1); probes see real cap tables. */
     kbench();
 
-    smp_start_secondaries(); /* SMP step 1: online handshake, hart0 schedules */
+    smp_start_secondaries();
     /* Boot complete - enter scheduler (locked pick; see sched.c) */
     kputs("v2: entering U-mode\n");
     smp_first_enter();
