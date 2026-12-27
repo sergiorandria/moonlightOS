@@ -367,12 +367,8 @@ run_optional kernel-build bash -c 'set -o pipefail; make -C kernel 2>&1 | tail -
 # Caps are named constants so each bound is reviewable in one place.
 KERNEL_TU_MAX=500  # default cap: every S-mode kernel TU
 KBOOT_C_MAX=200    # kboot.c: boot orchestration only
-USER_C_MAX=700     # user.c: hand-written U-mode payload TU. Byte-at-a-time
-                   # `uputc` emission with no literal pool keeps it larger than
-                   # the 500-line kernel-TU budget, but it is a hard bound
-                   # (700 lines today, at cap).
-                   # linux_abi.c is a thin translation unit that includes the
-                   # linux_abi_*.h unity headers, so it uses the default cap.
+# user.c and linux_abi.c are thin translation units that include their
+# user_*.h / linux_abi_*.h unity headers, so they use the default cap.
 #
 # The TU list is DERIVED, not hand-maintained (Task 0.7). It used to be a
 # hard-coded list, so a TU added to kernel/Makefile's SRC_C was silently
@@ -421,10 +417,9 @@ kernel_line_budget() {
   # Per-TU size gate. A non-file token (wc fails) must fail RED with a clear
   # message, not abort the script with no FAIL line under `set -e`.
   if ! over=$(printf '%s\n' "$tus" | xargs wc -l 2>/dev/null | awk \
-        -v umax="$USER_C_MAX" -v kmax="$KERNEL_TU_MAX" '
+        -v kmax="$KERNEL_TU_MAX" '
           $2 == "total" { next }
-          { lim = ($2 == "kernel/user.c") ? umax : kmax
-            if ($1 + 0 > lim) printf "%s (%s > %s)\n", $2, $1, lim }'); then
+          { if ($1 + 0 > kmax) printf "%s (%s > %s)\n", $2, $1, kmax }'); then
     echo "FAIL: kernel module budget: derivation produced an unreadable entry (wc failed)"
     return 1
   fi
