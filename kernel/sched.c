@@ -60,7 +60,6 @@ static void deadlock_wake(int tid, int status)
     threads[tid].regs[10] = (uint64_t)(long)status;
     kputs("DLK: broke wait cycle at tcb=");
     kputdec((unsigned long)tid);
-    kputs("\n");
 }
 
 static const ipc_deadlock_ops_t deadlock_ops = {deadlock_drop_send, deadlock_wake};
@@ -133,6 +132,18 @@ __attribute__((noreturn)) void smp_secondary_entry(unsigned long hart)
         sbi_set_timer(rdtime() + v2_tick_delta());
         asm volatile("wfi");
     }
+}
+
+/* First enter after boot: through pick_next under BKL, never a
+ * hardcoded tid - a secondary may already own that thread. */
+__attribute__((noreturn)) void smp_first_enter(void)
+{
+    int n;
+    spinlock_acquire(&v2_bkl);
+    n = pick_next();
+    if (n >= 0)
+        enter_thread(n); /* releases BKL, noreturn */
+    halt_no_runnable();
 }
 
 /* Hart0: HSM-start secondaries, bounded-wait (1 s), report. */
@@ -291,7 +302,6 @@ __attribute__((noreturn)) void halt_no_runnable(void)
         kputhex(stvec_v);
         kputs(" satp=");
         kputhex(satp_v);
-        kputs("\n");
         for (int t = 0; t < NTHREADS; t++)
         {
             sbi_putchar(' ');
@@ -315,11 +325,8 @@ __attribute__((noreturn)) void halt_no_runnable(void)
             sbi_putchar('\n');
         }
     }
-    /* SIE watchdog (input-death mitigation): SEIE must be set at park
-     * or no external IRQ can ever wake WFI. If a prior critical section
-     * leaked SEIE-clear (e.g. mismatched csrc/csrs masks), count it,
-     * report, and repair so the hart stays reachable. This must fire
-     * zero times on a healthy tree; any print here is a pairing bug. */
+    /* SIE watchdog: SEIE must be set at park or no IRQ can wake WFI.
+     * Count/report/repair a leaked SEIE-clear (pairing bug if fired). */
     {
         static unsigned long sie_watchdog_repairs = 0;
         if ((sie_v & SIE_MASK_SEIE) == 0)
@@ -329,21 +336,11 @@ __attribute__((noreturn)) void halt_no_runnable(void)
             kputdec(sie_watchdog_repairs);
             kputs(" entry sie=");
             kputhex(sie_v);
-            kputs("\n");
             asm volatile("csrs sie, %0" ::"r"(SIE_MASK_SEIE) : "memory");
         }
     }
-    /* Park-timer hygiene: the periodic tick is still armed, so a pending
-     * timer would wake WFI, print "[tick ...]" spam after the marker, and
-     * re-arm (repeating forever). Push stimecmp to the end of time and
-     * clear STIE BEFORE the loop so the marker prints exactly once and
-     * the CPU truly parks.
-     *
-     * NOTE: We only clear STIE (timer), NOT SEIE (external IRQs). This
-     * allows virtio IRQs (input, net, blk) to wake the CPU from halt
-     * via the trap path. The pattern is:
-     *   - SIE_MASK_STIE_SEIE: full disable for atomic sections (IPC, IRQ wake)
-     *   - SIE_MASK_STIE only: timer-only disable (halt context, keep external IRQs) */
+    /* Park-timer hygiene: push stimecmp to end-of-time + clear STIE
+     * (keep SEIE: virtio IRQs still wake via trap path), marker once. */
     if (idle)
     {
         sbi_set_timer(~0UL);
@@ -393,7 +390,7 @@ __attribute__((noreturn)) void halt_no_runnable(void)
  *
  * The display server blocks in WAIT and has no timer of its own, so without
  * this the tray clock would freeze until the next mouse move. The scheduler
- * already ticks at 10 ms; every 100th tick (1 s) it hands tid 10 the
+ * already ticks at 100 ms; every tenth tick it hands tid 10 the
  * CLOCK_WAKE_BIT notify, and WAIT returns to a server that re-reads the RTC.
  * Only a BLOCKED-in-WAIT thread is woken, and only its notify is OR'd: if the
  * server is already runnable the bit simply stays pending until its next
@@ -458,13 +455,13 @@ void sched_tick(void)
      * blocking, so they are safe on the trap path (no nested trap). */
     kernel_monitor_tick();   /* kernel uptime + per-subsystem clock */
     ipc_deadlock_tick();     /* wait-for graph clock (deadlock timeouts) */
-    /* One tray-clock + net-tick wake per second: 100 ticks of 10 ms.
+    /* One tray-clock + net-tick wake per second: 10 ticks of 100 ms.
      * Cheap enough to live on the trap path (one compare, at most two
      * ORs), and they are the only periodic events the idle desktop and
      * the parked net service have. */
     {
         static unsigned clock_wake_ticks = 0;
-        if (++clock_wake_ticks >= 100u)
+        if (++clock_wake_ticks >= 10u)
         {
             clock_wake_ticks = 0;
             clock_wake_display();

@@ -97,7 +97,15 @@ int elf_loader_respawn(unsigned tid)
     kputs(" respawn: ");
     kputs(e->name);
     kputs("\n");
-    return elf_spawn_impl(e->name, e->index, tid, e->fail);
+    if (!elf_spawn_impl(e->name, e->index, tid, e->fail))
+        return 0;
+    /* Reclaim stripped the device leaves (R1.3 teardown); reinstall
+     * them or the fresh instance faults on its first MMIO access
+     * (gui ECAM probe looped respawn forever). Wiring is idempotent. */
+    vm_wire_device_leaves();
+    vm_install_fixed_leaves((int)tid);
+    v2_sfence_all();
+    return 1;
 }
 
 /* Park-exit hook (syscall_ipc.c): a supervised service that exits on

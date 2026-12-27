@@ -194,7 +194,7 @@ void kboot(uint64_t hartid, const void *dtb)
     kbench();
 
     smp_start_secondaries(); /* SMP step 1: online handshake, hart0 schedules */
-    /* Boot complete - enter scheduler at thread 2 (mem_server) */
+    /* Boot complete - enter scheduler (locked pick; see sched.c) */
     kputs("v2: entering U-mode\n");
-    enter_thread(2);
+    smp_first_enter();
 }

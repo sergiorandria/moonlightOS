@@ -200,7 +200,8 @@ int qube_gate(unsigned long src, unsigned long dst)
 #define TRAP_DEBUG 0
 void s_trap_handler(uint64_t cause, uctx_t *ctx)
 {
-    spinlock_acquire(&v2_bkl); /* BKL: released in restore asm or enter_thread */
+    /* BKL acquired in trap entry asm (before ctx saves); released in
+     * restore asm or enter_thread. Do NOT acquire again here. */
     int is_int = (cause >> 63) & 1;
     uint64_t code = cause & ~(1UL << 63);
     (void)ctx;

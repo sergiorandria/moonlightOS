@@ -56,9 +56,7 @@ _start_hart:
     add t0, t0, t2
     csrw sscratch, t0
     la t1, hart_states
-    slli t2, s0, 3
-    slli t3, s0, 4
-    add t2, t2, t3           /* hart * 24 (sizeof hart_state_t) */
+    slli t2, s0, 5           /* hart * 32 (sizeof hart_state_t) */
     add t1, t1, t2
     sd t1, 16(t0)            /* preset slot: hart_state* above usable top */
     la t0, s_trap_entry

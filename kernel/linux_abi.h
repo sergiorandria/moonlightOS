@@ -692,7 +692,7 @@ static inline uint64_t lin_build_startup_stack(uint8_t *buf, unsigned long size,
     a[aux][1] = 0;
     aux++;
     a[aux][0] = LIN_AT_CLKTCK;
-    a[aux][1] = 100; /* USER_HZ: 100 ticks/sec (10 ms tick) */
+    a[aux][1] = 100; /* USER_HZ: libc times() convention, not kernel tick */
     aux++;
     a[aux][0] = LIN_AT_SECURE;
     a[aux][1] = 0;

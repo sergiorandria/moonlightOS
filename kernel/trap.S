@@ -10,6 +10,17 @@ s_trap_entry:
     csrrw sp, sscratch, sp
     addi sp, sp, -24
     sd t0, 0(sp)                    /* stash user t0 */
+    sd t1, 8(sp)                    /* stash user t1 (acquire clobbers it) */
+    /* BKL acquire BEFORE touching ctx: entry saves race other-hart
+     * handler writes to threads[] without it (torn ctx at -smp 2). */
+    la t1, v2_bkl
+    li t2, 1
+672: amoswap.w.aqrl t3, t2, (t1)
+    beqz t3, 673f
+    wfi
+    j 672b
+673: fence iorw, iorw
+    ld t1, 8(sp)                    /* restore user t1 */
     ld t0, 40(sp)                   /* hart_state* preset at usable_top+16 */
     ld t0, 8(t0)                    /* t0 = cur_ctx (hart_state+8) */
     sd ra, 8(t0)

@@ -121,6 +121,41 @@ uint64_t pte_table(uint64_t *tab)
     return (((uint64_t)tab >> 12) << 10) | PTE_V;
 }
 
+/* Fixed display leaves for tid 10 (S4a/S4d/S4g/S4h): LFB, ECAM/VBE,
+ * double-buffer, compositor arena, resize windows. Factored out of
+ * pagetable_init so respawn can reinstall them after reclaim strips
+ * the catalog windows (supervision reloads the ELF but the fixed
+ * leaves are not part of the ELF image). */
+void vm_install_fixed_leaves(int tid)
+{
+    if (tid != 10)
+        return;
+    l1_t[tid][6] = pte_table(l0_guifb);
+    l1_t[tid][7] = pte_table(l0_guiecam);
+    /* S4g double buffer: the back frame is the other half of the
+     * 800x1200 virtual screen the server programs. The server paints
+     * here and flips Y_OFFSET, so no frame is ever half-visible. */
+    l1_t[tid][5] = pte_table(l0_guifb2);
+    /* S4d compositor arena: three RW, never-X 2 MB U-mode megapages
+     * (VA == PA). Fixed display memory, mapped only here, like the
+     * LFB/ECAM leaves above. The server composites into the RAM
+     * terminal surface and blits the frame to l0_guifb. */
+    l1_t[tid][12] = pte_leaf(GUI_SURF_PHYS, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
+    l1_t[tid][13] = pte_leaf(GUI_SURF_PHYS + 0x200000UL, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
+    l1_t[tid][14] = pte_leaf(GUI_SURF_PHYS + 0x400000UL, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
+    /* S4h: two more window segments for resize/maximize. Their PAs
+     * are not 2 MB aligned, so each is one page table of U-mode
+     * leaves; the VAs are 0x82000000 and 0x82200000 (VPN[1] 16/17). */
+    for (int i = 0; i < (int)GUI_WIN_B_PAGES; i++)
+        l0_win_b[i] = pte_leaf(GUI_WIN_B_PHYS + (uintptr_t)i * 4096UL,
+                               PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
+    for (int i = 0; i < (int)GUI_WIN_C_PAGES; i++)
+        l0_win_c[i] = pte_leaf(GUI_WIN_C_PHYS + (uintptr_t)i * 4096UL,
+                               PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
+    l1_t[tid][16] = pte_table(l0_win_b);
+    l1_t[tid][17] = pte_table(l0_win_c);
+}
+
 void pagetable_init(void)
 {
     extern char _stext[], _erx[];
@@ -198,33 +233,7 @@ void pagetable_init(void)
          * (VPN[1] 5/6/9/10 for net/blk/rng/kbd/mouse) are wired later by
          * vm_wire_device_leaves() from the DISCOVERED transport indices, so
          * pagetable_init (pre-MMU, pre-discovery) cannot wire them. */
-        if (t == 10)
-        {
-            l1_t[t][6] = pte_table(l0_guifb);
-            l1_t[t][7] = pte_table(l0_guiecam);
-            /* S4g double buffer: the back frame is the other half of the
-             * 800x1200 virtual screen the server programs. The server paints
-             * here and flips Y_OFFSET, so no frame is ever half-visible. */
-            l1_t[t][5] = pte_table(l0_guifb2);
-            /* S4d compositor arena: three RW, never-X 2 MB U-mode megapages
-             * (VA == PA). Fixed display memory, mapped only here, like the
-             * LFB/ECAM leaves above. The server composites into the RAM
-             * terminal surface and blits the frame to l0_guifb. */
-            l1_t[t][12] = pte_leaf(GUI_SURF_PHYS, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
-            l1_t[t][13] = pte_leaf(GUI_SURF_PHYS + 0x200000UL, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
-            l1_t[t][14] = pte_leaf(GUI_SURF_PHYS + 0x400000UL, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
-            /* S4h: two more window segments for resize/maximize. Their PAs
-             * are not 2 MB aligned, so each is one page table of U-mode
-             * leaves; the VAs are 0x82000000 and 0x82200000 (VPN[1] 16/17). */
-            for (int i = 0; i < (int)GUI_WIN_B_PAGES; i++)
-                l0_win_b[i] = pte_leaf(GUI_WIN_B_PHYS + (uintptr_t)i * 4096UL,
-                                       PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
-            for (int i = 0; i < (int)GUI_WIN_C_PAGES; i++)
-                l0_win_c[i] = pte_leaf(GUI_WIN_C_PHYS + (uintptr_t)i * 4096UL,
-                                       PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
-            l1_t[t][16] = pte_table(l0_win_b);
-            l1_t[t][17] = pte_table(l0_win_c);
-        }
+        vm_install_fixed_leaves(t);
         root_pt_t[t][0] = pte_table(l1_m);
         root_pt_t[t][2] = pte_table(l1_t[t]);
     }
