@@ -230,10 +230,10 @@ void s_trap_handler(uint64_t cause, uctx_t *ctx)
             irq_trap();
             return; /* routed (possibly spuriously); resume interrupted thread */
         }
-        /* Stray interrupt: fail soft, never wedge. The only plausible
-         * S-mode codes here are software (1, e.g. a stale firmware IPI —
-         * the kernel never uses SSIP) or spurious arrivals; both are
-         * transient, so clear-and-resume keeps the system alive. A
+        /* Stray interrupt: fail soft, never wedge. Code 1 (SSIP) is
+         * the TLB-shootdown IPI and normally takes the trap.S fast
+         * path before the BKL; reaching here means it raced a full
+         * trap - clear-and-resume either way. A
          * level-stuck source re-traps and re-prints here instead of
          * silently parking — diagnosable, and no worse than a wedge.
          * The code rides along so the next hunt starts with evidence. */

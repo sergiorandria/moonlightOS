@@ -290,6 +290,7 @@ extern uint8_t trap_stack[4096];
 uint8_t *v2_hart_stack_top(unsigned long hart);
 uint8_t *v2_hart_trap_top(unsigned long hart);
 extern volatile unsigned long v2_harts_online;
+extern unsigned long v2_hart_online_mask; /* bit h = hart h started (sched.c) */
 /* DTB-authoritative platform bases (timebase.c; defaults = QEMU virt). */
 extern unsigned long v2_plic_base_v;
 extern unsigned long v2_uart_base_v;

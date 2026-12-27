@@ -13,7 +13,32 @@ s_trap_entry:
     sd t1, 8(sp)                    /* stash t1-t3: acquire clobbers all three */
     sd t2, 16(sp)
     sd t3, 24(sp)
-    /* BKL acquire BEFORE touching ctx: entry saves race other-hart
+    /* SSIP fast path (SMP 3c shootdown): sfence + resume, no BKL, no
+     * ctx save. Safe mid-critical-section: touches only this hart's
+     * tlb_seen. Every other cause takes the full path below. */
+    csrr t1, scause
+    srli t2, t1, 63
+    beqz t2, 671f
+    andi t2, t1, 0x3ff
+    li t3, 1
+    bne t2, t3, 671f
+    li t1, 2
+    csrc sip, t1           /* clear SSIP */
+    ld t0, 48(sp)          /* hart_state* preset */
+    la t1, v2_tlb_gen
+    ld t1, 0(t1)
+    ld t2, 24(t0)          /* tlb_seen */
+    beq t1, t2, 670f
+    sfence.vma
+    sd t1, 24(t0)
+670: ld t0, 0(sp)           /* restore stashed t0-t3 */
+    ld t1, 8(sp)
+    ld t2, 16(sp)
+    ld t3, 24(sp)
+    addi sp, sp, 32
+    csrrw sp, sscratch, sp
+    sret
+671: /* BKL acquire BEFORE touching ctx: entry saves race other-hart
      * handler writes to threads[] without it (torn ctx at -smp 2). */
     la t1, v2_bkl
     li t2, 1

@@ -61,8 +61,8 @@ _start_hart:
     sd t1, 16(t0)            /* preset slot: hart_state* above usable top */
     la t0, s_trap_entry
     csrw stvec, t0
-    li t1, (1 << 5) | (1 << 9)
-    csrw sie, t1             /* STIE+SEIE: timer + PLIC S-context (step 3a) */
+    li t1, (1 << 1) | (1 << 5) | (1 << 9)
+    csrw sie, t1             /* SSIE+STIE+SEIE: shootdown IPI + timer + PLIC */
     mv a0, s0
     call smp_secondary_entry
     j .Lpark                 /* unreachable: entry is noreturn */

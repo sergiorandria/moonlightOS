@@ -4,10 +4,8 @@
  * page-table construction, hardware PTE install/clear, and the model-sync +
  * COW-break machinery. Matches kernel.h's vm.c.
  *
- * The frame pool (bitmap, allocation cursor, pre-reuse wipe) lives in
- * vm_frames.c so this TU stays one concern and inside the 500-line budget;
- * it is reached through the kinternal.h declarations, not by including a
- * second definition. */
+ * The frame pool (bitmap, cursor, wipe) lives in vm_frames.c; reached
+ * via kinternal.h declarations, never a second definition here. */
 #include <stdint.h>
 
 #include "caps.h"
@@ -16,11 +14,8 @@
 #include "kinternal.h"
 #include "platform.h"
 
-/* R1.1 private per-thread stacks. This TU is the single definition site for
- * the host-testable model (kernel/stack_layout.h): the boot path in kboot.c
- * registers each tid's window through vm_ustack_register(), pagetable_init()
- * consumes the model here, and tests/test_stack_isolation.c defines its own
- * copy of the same functions. */
+/* R1.1 private stacks: single definition site for stack_layout.h's
+ * model (boot registers windows; tests define their own copy). */
 #define V2_STACK_LAYOUT_DEFINE
 #include "stack_layout.h"
 
@@ -41,9 +36,8 @@ _Static_assert(GUI_TERM_VA + GUI_FB_SIZE <= GUI_WIN_VA,
 _Static_assert(GUI_WIN_VA + 0x420000UL <=
                    GUI_SURF_PHYS + (unsigned long)GUI_SURF_PAGES * 4096UL,
                "window segment 0 must stay inside the mapped arena");
-/* S4h: the extra window segments use free RAM the frame pool never covers.
- * Both PAs are page aligned but not 2 MB aligned, so they need page tables
- * rather than megapage leaves. */
+/* S4h: extra window segments use free RAM outside the pool; page aligned
+ * but not 2 MB aligned, so page tables, not megapage leaves. */
 _Static_assert(GUI_WIN_B_PHYS % 4096UL == 0 &&
                    GUI_WIN_B_PHYS >= V2_FRAME_PHYS_BASE + (unsigned long)V2_FRAMES_MAX * 4096UL &&
                    GUI_WIN_B_PHYS + (unsigned long)GUI_WIN_B_PAGES * 4096UL <= GUI_SURF_PHYS,
@@ -62,27 +56,22 @@ _Static_assert(GUI_WIN_C_VA + (unsigned long)GUI_WIN_C_PAGES * 4096UL <= GUI_WIN
                "window segment 2 must fit its l1 leaf");
 /* Threads: 0 A, 1 B, 2 mem_server, 3 console, 4 tty, 5-6 net/reserved,
  * 7 CAP stub, 8 vault, 9 cryptblk, 10 gui, 11..19 app compartments.
- * Growing NTHREADS forces WCET/table re-analysis: threads[], qube_of[],
- * u_sp[] size with it; root_pt_t/l1_t/l0_u_t/l0_stack cover
- * V2_CAP_THREADS. NTHREADS == 20 == V2_CAP_THREADS: the nine app slots are
- * the last free tids; the next service forces another bump + proof replay. */
+ * NTHREADS == V2_CAP_THREADS, so growth needs table re-analysis + replay. */
 _Static_assert(NTHREADS <= V2_CAP_THREADS, "NTHREADS must fit the caps model + page tables");
 
-/* Per-thread Sv39 VSpaces. root_pt_t = root (index VPN[2]), l1_t = level-1
- * (index VPN[1]), l0_u_t = per-thread frame window (VPN[1] of 0x80800000),
- * l0_stack = per-thread private stack table (VPN[1] of UBASE_STACK, index 8).
- * Each l0_stack[t] maps ONLY tid t's own registered stack pages (R1.1), so a
- * thread's hardware walk has no entry for any other thread's stack. l1_m
- * (UART), l0_k (kernel image) and l0_frames (frame region, index 11) are
- * shared and referenced by every thread's tables. */
+/* Per-thread Sv39 VSpaces: root_pt_t[root], l1_t, l0_u_t (frame window),
+ * l0_stack (index 8: ONLY tid t's own stack pages, R1.1). l1_m/l0_k/
+ * l0_frames are shared and referenced by every thread's tables. */
 uint64_t root_pt_t[V2_CAP_THREADS][512] __attribute__((aligned(4096)));
 uint64_t l1_t[V2_CAP_THREADS][512] __attribute__((aligned(4096)));
 uint64_t l0_u_t[V2_CAP_THREADS][512] __attribute__((aligned(4096)));
 
-/* Mapping generation for lazy TLB shootdown (SMP step 3b): bumped on
- * every PTE install/clear; each hart flushes its local TLB on the
- * next trap-restore/enter after the generation moves (bounded by one
- * 100ms tick). No IPI in this step - correctness over latency. */
+/* Mapping generation (SMP 3b lazy + 3c IPI): bumped on every PTE
+ * install/clear and every v2_sfence_all batch end. Each hart flushes
+ * on its next trap/enter if the gen moved; v2_sfence_all also fires
+ * a software IPI so U-mode peers on other harts flush promptly.
+ * Fire-and-forget (no ack wait: a peer spinning for the BKL this
+ * hart holds could never ack); the gen check bounds staleness. */
 unsigned long v2_tlb_gen;
 uint64_t l0_stack[V2_CAP_THREADS][512] __attribute__((aligned(4096)));
 uint64_t l1_m[512] __attribute__((aligned(4096)));
@@ -97,10 +86,8 @@ uint64_t pte_leaf(uint64_t paddr, uint64_t flags)
     return ((paddr >> 12) << 10) | flags | PTE_V;
 }
 
-/* K9: drop the kernel-image leaf for the trap-stack guard page so an
- * S-mode stack overflow faults instead of writing over the next .bss
- * object. The linker reserves the hole; a layout drift is reported rather
- * than clearing an arbitrary entry. Runs pre-MMU, before satp is armed. */
+/* K9: drop the trap-stack guard leaf so an S-mode overflow faults
+ * instead of corrupting the next .bss object. Pre-MMU, before satp. */
 static void trap_guard_unmap(void)
 {
     extern char _kbase[], _trap_guard[];
@@ -132,9 +119,7 @@ void vm_install_fixed_leaves(int tid)
         return;
     l1_t[tid][6] = pte_table(l0_guifb);
     l1_t[tid][7] = pte_table(l0_guiecam);
-    /* S4g double buffer: the back frame is the other half of the
-     * 800x1200 virtual screen the server programs. The server paints
-     * here and flips Y_OFFSET, so no frame is ever half-visible. */
+    /* S4g double buffer (other half of the 800x1200 virtual screen). */
     l1_t[tid][5] = pte_table(l0_guifb2);
     /* S4d compositor arena: three RW, never-X 2 MB U-mode megapages
      * (VA == PA). Fixed display memory, mapped only here, like the
@@ -323,8 +308,25 @@ void v2_pte_clear(unsigned long t, unsigned long vpn)
     v2_tlb_gen++;
 }
 
+/* Shootdown hint (3c): SSIP every other started hart. Runs under
+ * BKL at batch ends (every PTE-mutation path ends in v2_sfence_all),
+ * so one IPI per batch; targets take trap.S's no-BKL fast path.
+ * Pre-SMP / manager-only masks are 0 and skip the ecall entirely. */
+#if defined(__riscv)
+static void v2_tlb_ipi_notify(void)
+{
+    unsigned long mask = v2_hart_online_mask & ~(1UL << v2_this_hart()->hart);
+    if (mask)
+        (void)sbi_send_ipi(mask);
+}
+#else
+static void v2_tlb_ipi_notify(void) {}
+#endif
+
 void v2_sfence_all(void)
 {
+    v2_tlb_gen++; /* direct-PTE batches (COW, device leaves) land here */
+    v2_tlb_ipi_notify();
     asm volatile("sfence.vma" ::: "memory");
 }
 

@@ -16,9 +16,7 @@
 #include "uentry.h"     /* user_a_main (tid0 reset in smp_first_enter) */
 #include "services.h" /* T_GUI: the tray-clock wake target */
 
-/* SIE fence masks (SIE_MASK_STIE / SIE_MASK_STIE_SEIE) come from platform.h
- * via kinternal.h (RISC-V Privileged Spec Ch.4: SSIE=bit1, STIE=bit5,
- * SEIE=bit9). Included directly for clarity. */
+/* SIE masks (SSIE/STIE/SEIE) come from platform.h via kinternal.h. */
 
 uctx_t threads[NTHREADS];
 uint8_t qube_of[NTHREADS];   /* qube label per thread (qube.h) */
@@ -89,6 +87,7 @@ uint8_t kstacks[V2_SMP_MAX_HARTS][V2_HART_STACK_SIZE] __attribute__((aligned(16)
 uint8_t trap_stacks[V2_SMP_MAX_HARTS][V2_HART_TRAP_SIZE] __attribute__((aligned(4096)));
 spinlock_t v2_bkl;
 volatile unsigned long v2_harts_online;
+unsigned long v2_hart_online_mask; /* started-hart bits (both writers hold BKL) */
 
 uint8_t *v2_hart_stack_top(unsigned long hart)
 {
@@ -119,6 +118,7 @@ __attribute__((noreturn)) void smp_secondary_entry(unsigned long hart)
     }
     spinlock_acquire(&v2_bkl);
     v2_harts_online++;
+    v2_hart_online_mask |= 1UL << hart; /* TLB-shootdown IPI target set */
     spinlock_release(&v2_bkl);
     cur_ctx = &halt_ctx; /* halt area first (pre-first-enter traps) */
     asm volatile("csrs sstatus, %0" ::"r"(1UL << 1) : "memory"); /* SIE */
@@ -160,6 +160,7 @@ void smp_start_secondaries(void)
         nh = V2_SMP_MAX_HARTS;
     spinlock_init(&v2_bkl);
     v2_harts_online = 1;
+    v2_hart_online_mask = 1UL << v2_this_hart()->hart; /* hart0 bit */
     if (nh <= 1u)
     {
         kputs("SMP: 1 hart (single-hart)\n");
@@ -173,7 +174,7 @@ void smp_start_secondaries(void)
         asm volatile("" ::: "memory");
     kputs("SMP: ");
     kputdec(v2_harts_online);
-    kputs(" harts online (BKL step 2b: all harts schedule)\n");
+    kputs(" harts online (BKL; TLB shootdown via IPI step 3c)\n");
     if (v2_harts_online < want)
         kputs("SMP: warn short online count\n");
 }
@@ -194,7 +195,6 @@ int pick_next(void)
     if (i >= 0)
         return i;
 #if KERNEL_MONITOR_ENABLED
-    /* No runnable threads - potential deadlock or idle state */
     kernel_monitor_op_failure(KERNEL_SUBSYS_SCHED, KERNEL_ERROR_OTHER);
 #endif
     return -1;
@@ -261,7 +261,7 @@ __attribute__((noreturn)) void halt_no_runnable(void)
 {
     /* Deadlock diagnostic: report interrupt-mask and per-thread state at a
      * genuine halt (no interrupt-waiting thread, so no progress is possible).
-     * sie should read 0x220 minus STIE (timer parked); SEIE must stay set
+     * sie should read 0x222 minus STIE (timer parked); SEIE must stay set
      * or no external IRQ can ever wake us again. */
     uint64_t sie_v = 0, sip_v = 0, sst_v = 0, sepc_v = 0, stvec_v = 0, satp_v = 0;
     int idle;

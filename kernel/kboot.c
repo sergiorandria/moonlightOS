@@ -118,7 +118,7 @@ void kboot(uint64_t hartid, const void *dtb)
     sbi_set_timer(rdtime() + v2_tick_delta());
     /* Phase-2 NIC PLIC setup lives in the discovery block above (priority
      * + enable for the found IRQ, threshold 0 on the claimed context). */
-    asm volatile("csrs sie, %0" ::"r"((1UL << 5) | (1UL << 9)) : "memory"); /* STIE + SEIE */
+    asm volatile("csrs sie, %0" ::"r"(SIE_MASK_SSIE | SIE_MASK_STIE | SIE_MASK_SEIE) : "memory"); /* SSIE+STIE+SEIE */
     asm volatile("csrs sstatus, %0" ::"r"(1UL << 1) : "memory");            /* SIE */
 
     /* Thread 0: compositor client demo. It sends WM calls to the display

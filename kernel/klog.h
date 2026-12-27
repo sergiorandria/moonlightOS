@@ -17,6 +17,7 @@
 /* Unconditional console writes (polled SBI console). */
 void sbi_putchar(char c);
 long sbi_hart_start(unsigned long hart, unsigned long start_addr, unsigned long opaque);
+long sbi_send_ipi(unsigned long hart_mask); /* SBI sPI EID 0x735049 */
 void kputs(const char *s);
 void kputhex(uint64_t v);
 void kputdec(unsigned long v);
