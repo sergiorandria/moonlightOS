@@ -174,7 +174,7 @@ build/firewall.elf: firewall/v2_main.c firewall/firewall_start.S v2_user.ld
 # v2_main.c is a unity build (includes stack.c/sock.c/arp_cache.c/dns.c/
 # dhcp.c), so name those translation units and their headers as deps or a
 # stack fix silently links the previous ELF.
-build/net.elf: net/v2_main.c net/net_start.S v2_user.ld net/stack.c net/sock.c \
+build/net.elf: net/v2_main.c $(wildcard net/v2_main_*.h) net/net_start.S v2_user.ld net/stack.c net/sock.c \
                net/arp_cache.c net/dns.c net/dhcp.c net/arp.h net/arp_cache.h \
                net/cksum.h net/dhcp.h net/dns.h net/eth.h net/icmp.h net/ip.h \
                net/ipv6.h net/sock.h net/stack.h net/tcp.h net/udp.h \
@@ -224,7 +224,7 @@ build/tty.elf: tty/main.c tty/tty.c lib/ipc_helpers.c $(LIB) lib/v2_start.S v2_u
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ tty/main.c tty/tty.c lib/ipc_helpers.c $(LIB) lib/v2_start.S
 	ls -lh $@
 
-build/gui.elf: gui/gui_hw.c gui/compositor.c gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c lib/moonlight.c v2_user.ld gui/rect.h gui/pci.h gui/virtio_input.h gui/input.h gui/surf.h gui/wm.h gui/compositor.h gui/chrome.h gui/display.h gui/menu.h gui/cursor.h gui/icons.h gui/calc.h gui/mines.h gui/editor.h gui/solitaire.h gui/charmap.h gui/paint.h gui/explorer.h gui/browser.h gui/moon_wall.h crypt/aead.h ../kernel/qube.h
+build/gui.elf: gui/gui_hw.c $(wildcard gui/gui_hw_*.h) gui/compositor.c gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c lib/moonlight.c v2_user.ld gui/rect.h gui/pci.h gui/virtio_input.h gui/input.h gui/surf.h gui/wm.h gui/compositor.h gui/chrome.h gui/display.h gui/menu.h gui/cursor.h gui/icons.h gui/calc.h gui/mines.h gui/editor.h gui/solitaire.h gui/charmap.h gui/paint.h gui/explorer.h gui/browser.h gui/moon_wall.h crypt/aead.h ../kernel/qube.h
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) -I gui $(LDFLAGS_V2) -Wl,--no-undefined -o $@ gui/gui_hw.c gui/compositor.c gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c lib/moonlight.c
 	ls -lh $@

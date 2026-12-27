@@ -1,0 +1,326 @@
+/*
+ * shell_cmds_sys.h - system information and control applets.
+ *
+ * Verbatim split from shell_core.h; included only by shell_core.h after
+ * the engine state and helpers it depends on. Not standalone.
+ */
+#ifndef SHELL_CMDS_SYS_H
+#define SHELL_CMDS_SYS_H
+
+static inline int cmd_uptime(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    uint64_t t = vfs_get_time();
+    sh_puts("ticks: ");
+    sh_print_ulong((unsigned long)t);
+    uint32_t secs = (uint32_t)(t / 10000000ULL);
+    uint32_t mins = secs / 60;
+    uint32_t hrs = mins / 60;
+    sh_puts(" (up ");
+    if (hrs > 0)
+    {
+        sh_print_ulong((unsigned long)hrs);
+        sh_puts("h ");
+    }
+    sh_print_ulong((unsigned long)(mins % 60));
+    sh_puts("m ");
+    sh_print_ulong((unsigned long)(secs % 60));
+    sh_puts("s)\n");
+    return 0;
+}
+
+static inline int cmd_uname(int argc, char **argv)
+{
+    int opt_a = 0;
+    for (int i = 1; i < argc; i++)
+    {
+        if (vfs_strcmp(argv[i], "-a") == 0)
+            opt_a = 1;
+    }
+    if (opt_a)
+    {
+        sh_puts("MoonlightOS moonlight 0.3.0 rv64 Sv39 riscv64 GNU/Moonlight\n");
+    }
+    else
+    {
+        sh_puts("MoonlightOS 0.3 (rv64 Sv39 microkernel)\n");
+    }
+    return 0;
+}
+
+static inline int cmd_kbd(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    char kb[160];
+    for (int i = 0; i < 160; i++)
+        kb[i] = '\0';
+    if (moonsh_kbd_status)
+    {
+        int n = moonsh_kbd_status(kb, sizeof(kb));
+        if (n > 0)
+        {
+            sh_puts("kbd: ");
+            sh_puts(kb);
+            sh_putc('\n');
+        }
+        else
+        {
+            sh_puts("kbd: driver present, status unavailable\n");
+        }
+    }
+    else
+    {
+        sh_puts("kbd: merged virtio-input + UART ring (kernel status needs INFO path)\n");
+    }
+    sh_puts("shell input: lines=");
+    sh_print_ulong(sh_stat_lines);
+    sh_puts(" chars=");
+    sh_print_ulong(sh_stat_chars);
+    sh_putc('\n');
+    return 0;
+}
+
+static inline int cmd_ps(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    if (moonsh_ps_line)
+    {
+        char pb[256];
+        unsigned cur = 0;
+        int any = 0;
+        sh_puts("TID NAME         STATE     QUBE  CAPS FRAMES  PC\n");
+        while (moonsh_ps_line(pb, sizeof(pb), &cur))
+        {
+            sh_puts(pb);
+            any = 1;
+        }
+        if (!any)
+            sh_puts("ps: kernel introspection unavailable (SYSINFO refused)\n");
+        sh_puts("shell: hart0 M-mode idle (outside TCB table)\n");
+    }
+    else
+    {
+        /* No fabricated table: an invented process list is worse than an
+         * honest gap (production-readiness S4/R4.2). The shipped shell
+         * installs the SYSINFO hook; only host-sim shells land here. */
+        sh_puts("ps: kernel introspection unavailable in this build\n");
+    }
+    return 0;
+}
+
+static inline int cmd_kill(int argc, char **argv)
+{
+    int op = 0;
+    int start = 1;
+    if (start < argc && argv[start][0] == '-')
+    {
+        if (vfs_strcmp(argv[start], "-STOP") == 0)
+            op = 1;
+        else if (vfs_strcmp(argv[start], "-CONT") == 0)
+            op = 2;
+        start++;
+    }
+    if (start >= argc)
+    {
+        sh_puts("usage: kill [-STOP|-CONT] <tid>\n");
+        return 1;
+    }
+    int64_t tid = 0;
+    if (shell_eval_expr(argv[start], &tid) != 0 || tid <= 0)
+    {
+        sh_puts("usage: kill [-STOP|-CONT] <tid>\n");
+        return 1;
+    }
+
+    if (!moonsh_kill_tid)
+    {
+        sh_puts("kill: unsupported by the V2 UABI (no process-control syscall)\n");
+        return 1;
+    }
+    int r = moonsh_kill_tid((long)tid, op);
+    if (r == 0)
+    {
+        sh_puts(op == 0 ? "killed tid " : op == 1 ? "stopped tid " : "resumed tid ");
+        sh_print_ulong((unsigned long)tid);
+        sh_putc('\n');
+    }
+    else
+    {
+        sh_puts("kill: no such thread: ");
+        sh_print_ulong((unsigned long)tid);
+        sh_putc('\n');
+    }
+    return 0;
+}
+
+static inline int cmd_nice(int argc, char **argv)
+{
+    if (argc < 3)
+    {
+        sh_puts("usage: nice <tid> <prio 0-255>\n");
+        return 1;
+    }
+    int64_t tid = 0, prio = 0;
+    if (shell_eval_expr(argv[1], &tid) != 0 || shell_eval_expr(argv[2], &prio) != 0 || prio < 0 ||
+        prio > 255)
+    {
+        sh_puts("usage: nice <tid> <prio 0-255>\n");
+        return 1;
+    }
+
+    if (!moonsh_nice_tid)
+    {
+        sh_puts("nice: unsupported by the V2 UABI (no priority syscall)\n");
+        return 1;
+    }
+    int r = moonsh_nice_tid((long)tid, (int)prio);
+    if (r == 0)
+    {
+        sh_puts("tid ");
+        sh_print_ulong((unsigned long)tid);
+        sh_puts(" now prio ");
+        sh_print_ulong((unsigned long)prio);
+        sh_putc('\n');
+    }
+    return 0;
+}
+
+/* Print what a weak status hook filled in, or an honest gap. Never invent
+ * numbers (production-readiness S4/R4.2); host-sim shells have no hook. */
+static inline int sh_status_hook(int (*hook)(char *, unsigned), char *buf, unsigned cap,
+                                 const char *fallback)
+{
+    if (hook && hook(buf, cap) > 0)
+        sh_puts(buf);
+    else
+        sh_puts(fallback);
+    return 0;
+}
+
+static inline int cmd_mem(int argc, char **argv)
+{
+    char mb[256];
+    (void)argc;
+    (void)argv;
+    return sh_status_hook(moonsh_mem_status, mb, sizeof(mb),
+                          "mem: kernel introspection unavailable in this build\n");
+}
+
+static inline int cmd_ipc(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    sh_puts("Microkernel IPC Registry:\n");
+    sh_puts("  EP 1  : moonsh (Shell Application)\n");
+    sh_puts("  EP 2  : mem_server (VSpace Frame Management)\n");
+    sh_puts("  EP 3  : console (Text Rendering Engine)\n");
+    sh_puts("  EP 4  : tty (Line Discipline & Buffer Management)\n");
+    sh_puts("  EP 8  : vault (Key/Secret Service)\n");
+    sh_puts("  EP 9  : cryptblk (Encrypted Block Device)\n");
+    sh_puts("  EP 10 : gui (VirtIO Display & Input Driver)\n");
+    char ib[192];
+    return sh_status_hook(moonsh_ipc_status, ib, sizeof(ib),
+                          "ipc: live queue depths unavailable in this build\n");
+}
+
+static inline int cmd_dmesg(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    char pbuf[VFS_FILE_MAX];
+    vfs_read_proc("version", pbuf, sizeof(pbuf));
+    sh_puts(pbuf);
+    /* Drain the kernel log ring (console.c, V2_INV_KLOG) via the platform
+     * hook; host-sim shells have no hook and keep the honest fallback. */
+    {
+        static char buf[4096] __attribute__((aligned(8))); /* KLOG range check needs 8B alignment */
+        int n = moonsh_dmesg ? moonsh_dmesg(buf, sizeof(buf)) : -1;
+        if (n > 0)
+        {
+            int i;
+            for (i = 0; i < n; i++) /* bound: hook returns <= sizeof(buf) */
+                sh_putc(buf[i]);
+            if (n == 0 || buf[n - 1] != '\n')
+                sh_putc('\n');
+        }
+        else
+        {
+            sh_puts("dmesg: kernel log ring unavailable in this build\n");
+            sh_puts("dmesg: boot messages were written to the serial console\n");
+        }
+    }
+    return 0;
+}
+
+/* respawn <tid>: reclaim + respawn a supervised stateless service
+ * (mem/console/tty/net/gui) via V2_INV_RESPAWN. Exercises the same
+ * budget path as the kernel fault hook; vault/cryptblk refuse. */
+static inline int cmd_respawn(int argc, char **argv)
+{
+    long tid = -1;
+    long rc;
+    if (argc < 2 || sh_parse_int(argv[1], &tid) != 0 || tid < 0)
+    {
+        sh_puts("usage: respawn <tid>\n");
+        return 1;
+    }
+    if (!moonsh_invoke)
+    {
+        sh_puts("respawn: no kernel invoke hook\n");
+        return 1;
+    }
+    rc = moonsh_invoke(SH_INV_RESPAWN, tid, 0, 0);
+    if (rc == 0)
+        sh_puts("respawn: ok (see serial [supervise] line)\n");
+    else
+        sh_puts("respawn: refused (not supervised or budget exhausted)\n");
+    return rc == 0 ? 0 : 1;
+}
+
+static inline int cmd_poweroff(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    if (moonsh_system_reset)
+    {
+        sh_puts("powering off...\n");
+        moonsh_system_reset(0);
+        sh_puts("moonsh: kernel refused the reset request\n");
+    }
+    else
+    {
+        sh_puts("poweroff: no kernel power hook\n");
+    }
+    return 0;
+}
+
+static inline int cmd_reboot(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    if (moonsh_system_reset)
+    {
+        sh_puts("rebooting...\n");
+        moonsh_system_reset(1);
+        sh_puts("moonsh: kernel refused the reset request\n");
+    }
+    else
+    {
+        sh_puts("reboot: no kernel power hook\n");
+    }
+    return 0;
+}
+
+static inline int cmd_exit(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    sh_puts("Goodbye!\n");
+    sh_exit_requested = 1;
+    return 0;
+}
+
+#endif /* SHELL_CMDS_SYS_H */
