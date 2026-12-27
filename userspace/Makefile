@@ -188,7 +188,7 @@ build/vault.elf: vault/v2_main.c $(wildcard vault/v2_main_*.h) vault/vault_start
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ vault/v2_main.c vault/vault_start.S
 	ls -lh $@
 
-build/cryptblk.elf: cryptblk/v2_main.c $(wildcard cryptblk/v2_main_*.h) cryptblk/cryptblk_start.S v2_user.ld cryptblk/layout.h cryptblk/slot.h crypt/aead.h crypt/kdf_production.h crypt/sha256.h crypt/crypt_util.h
+build/cryptblk.elf: cryptblk/v2_main.c $(wildcard cryptblk/v2_main_*.h) cryptblk/cryptblk_start.S v2_user.ld cryptblk/layout.h cryptblk/slot.h crypt/aead.h crypt/kdf_production.h $(wildcard crypt/kdf_*.h) crypt/sha256.h crypt/crypt_util.h
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ cryptblk/v2_main.c cryptblk/cryptblk_start.S
 	ls -lh $@
