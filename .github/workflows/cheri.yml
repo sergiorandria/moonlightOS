@@ -55,6 +55,18 @@ jobs:
           CC=$CHERI_CC make -C kernel -j
           ls -lh kernel/build/moonlight.elf
           test -f kernel/build/moonlight.elf || (echo "::error::CHERI-toolchain build did not produce kernel/build/moonlight.elf" && exit 1)
+      # Purecap codegen leg: compile+link the kernel for rv64imacxcheri.
+      # Non-blocking until the first green run (placeholder purecap paths
+      # in irq.c may not compile yet); drop continue-on-error after that.
+      - name: Build kernel purecap (compile check, non-blocking for now)
+        continue-on-error: true
+        run: |
+          CHERI_CC=/tmp/cheri-work/output/sdk/bin/clang
+          [ -x "$CHERI_CC" ] || CHERI_CC=$(find /tmp/cheri-work -name clang \( -type f -o -type l \) | head -n1)
+          echo "Building purecap with $CHERI_CC"
+          make -C kernel clean
+          CC=$CHERI_CC EXTRA_CFLAGS="-march=rv64imacxcheri -Wno-error" make -C kernel -j
+          ls -lh kernel/build/moonlight.elf
       - name: Verify build artifacts
         run: |
           if [ -f kernel/build/moonlight.elf ]; then

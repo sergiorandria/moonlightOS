@@ -27,6 +27,11 @@ CFLAGS_K = --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64 \
 ifneq ($(BENCH),)
 CFLAGS_K += -DV2_KERNEL_BENCH=1
 endif
+# Extra flags append hook (e.g. CI purecap leg: EXTRA_CFLAGS=-march=rv64imacxcheri).
+# Later -march/-mabi wins in clang, so this can retarget the ISA.
+ifneq ($(EXTRA_CFLAGS),)
+CFLAGS_K += $(EXTRA_CFLAGS)
+endif
 
 LDFLAGS_K = --target=riscv64-unknown-elf -fuse-ld=lld -nostdlib -T linker.ld
 
