@@ -177,7 +177,7 @@ build/firewall.elf: firewall/v2_main.c firewall/firewall_start.S v2_user.ld
 build/net.elf: net/v2_main.c $(wildcard net/v2_main_*.h) $(wildcard net/sock_*.h) $(wildcard net/stack_*.h) net/net_start.S v2_user.ld net/stack.c net/sock.c \
                net/arp_cache.c net/dns.c net/dhcp.c net/arp.h net/arp_cache.h \
                net/cksum.h net/dhcp.h net/dns.h net/eth.h net/icmp.h net/ip.h \
-               net/ipv6.h net/sock.h net/stack.h net/tcp.h net/udp.h \
+               net/ipv6.h net/sock.h net/stack.h $(wildcard net/tcp_*.h) net/tcp.h net/udp.h \
                ../kernel/qube.h
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ net/v2_main.c net/net_start.S
