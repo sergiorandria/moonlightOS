@@ -393,7 +393,7 @@ __attribute__((noreturn)) void halt_no_runnable(void)
  *
  * The display server blocks in WAIT and has no timer of its own, so without
  * this the tray clock would freeze until the next mouse move. The scheduler
- * already ticks at 100 ms; every tenth tick it hands tid 10 the
+ * already ticks at 10 ms; every hundredth tick it hands tid 10 the
  * CLOCK_WAKE_BIT notify, and WAIT returns to a server that re-reads the RTC.
  * Only a BLOCKED-in-WAIT thread is woken, and only its notify is OR'd: if the
  * server is already runnable the bit simply stays pending until its next
@@ -458,13 +458,13 @@ void sched_tick(void)
      * blocking, so they are safe on the trap path (no nested trap). */
     kernel_monitor_tick();   /* kernel uptime + per-subsystem clock */
     ipc_deadlock_tick();     /* wait-for graph clock (deadlock timeouts) */
-    /* One tray-clock + net-tick wake per second: 10 ticks of 100 ms.
+    /* One tray-clock + net-tick wake per second: 100 ticks of 10 ms.
      * Cheap enough to live on the trap path (one compare, at most two
      * ORs), and they are the only periodic events the idle desktop and
      * the parked net service have. */
     {
         static unsigned clock_wake_ticks = 0;
-        if (++clock_wake_ticks >= 10u)
+        if (++clock_wake_ticks >= 100u) /* 1 s at the 10 ms tick (hz/100) */
         {
             clock_wake_ticks = 0;
             clock_wake_display();

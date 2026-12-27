@@ -355,11 +355,13 @@ uint64_t v2_tick_hz(void) { return tick_hz; }
 /* Hart count from the DTB /cpus scan (0 = unknown: single-hart assumed). */
 unsigned long v2_hart_count(void) { return scan_harts; }
 
-/* Scheduler tick: 100 ms of rdtime counts, whatever the timebase.
- * (10 ms was tried and unmasked a gui paint race - see commit log.) */
+/* Scheduler tick: 10 ms of rdtime counts, whatever the timebase.
+ * (100 ms until the SMP entry/BKL fixes landed; the 10 ms gui fault
+ * loop that forced 100 ms did not reproduce after them - soak-verified
+ * smp1/smp2 boots, 2026-12-27.) */
 uint64_t v2_tick_delta(void)
 {
-    uint64_t d = tick_hz / 10UL;
+    uint64_t d = tick_hz / 100UL;
     return d != 0 ? d : 1UL;
 }
 
