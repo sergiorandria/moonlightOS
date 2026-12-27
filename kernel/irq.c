@@ -274,11 +274,11 @@ static inline volatile uint32_t *irq_plic_reg(uintptr_t addr)
 static void irq_plic_store_enable(uint32_t word, uint32_t val)
 {
     unsigned long h;
-    volatile uint32_t *en_m = irq_plic_reg((uintptr_t)PLIC_ENABLE_M + (uintptr_t)word * 4u);
+    volatile uint32_t *en_m = irq_plic_reg(v2_plic_base_v + (uintptr_t)PLIC_OFF_ENABLE_M + (uintptr_t)word * 4u);
     *en_m = val;
     for (h = 0; h < (unsigned long)V2_SMP_MAX_HARTS; h++) /* bound: hart contexts */
     {
-        volatile uint32_t *en_s = irq_plic_reg((uintptr_t)PLIC_ENABLE_S +
+        volatile uint32_t *en_s = irq_plic_reg(v2_plic_base_v + (uintptr_t)PLIC_OFF_ENABLE_S +
                                                (uintptr_t)h * 2u * (uintptr_t)PLIC_CTX_ENABLE_STRIDE +
                                                (uintptr_t)word * 4u);
         *en_s = val;
@@ -308,8 +308,8 @@ void irq_plic_enable(uint32_t irq)
         volatile uint32_t *th_m;
         /* Boot path (device_init, hart0) and QDESTROY trap path: the
          * shadow RMW is serialized by the BKL on trap paths. */
-        prio = irq_plic_reg((uintptr_t)PLIC_BASE + (uintptr_t)4u * (uintptr_t)irq);
-        th_m = irq_plic_reg((uintptr_t)PLIC_THRESH_M);
+        prio = irq_plic_reg(v2_plic_base_v + (uintptr_t)4u * (uintptr_t)irq);
+        th_m = irq_plic_reg(v2_plic_base_v + (uintptr_t)PLIC_OFF_THRESH_M);
         *prio = 1;
         irq_plic_store_enable(w, irq_enable_shadow[w]);
         *th_m = 0;
@@ -317,7 +317,7 @@ void irq_plic_enable(uint32_t irq)
             unsigned long h;
             for (h = 0; h < (unsigned long)V2_SMP_MAX_HARTS; h++) /* bound: hart contexts */
             {
-                volatile uint32_t *th = irq_plic_reg((uintptr_t)PLIC_THRESH_S +
+                volatile uint32_t *th = irq_plic_reg(v2_plic_base_v + (uintptr_t)PLIC_OFF_THRESH_S +
                                                      (uintptr_t)h * 2u * (uintptr_t)PLIC_CTX_THRESH_STRIDE);
                 *th = 0;
             }
@@ -375,9 +375,9 @@ static int irq_wake_wait(uint8_t tid)
 void irq_trap(void)
 {
     unsigned long hart = v2_this_hart()->hart;
-    uint32_t s = *irq_plic_reg((uintptr_t)PLIC_CLAIM_S +
+    uint32_t s = *irq_plic_reg(v2_plic_base_v + (uintptr_t)PLIC_OFF_THRESH_S + 4u +
                                (uintptr_t)hart * 2u * (uintptr_t)PLIC_CTX_THRESH_STRIDE);
-    uint32_t m = hart == 0 ? *irq_plic_reg((uintptr_t)PLIC_CLAIM_M) : 0u;
+    uint32_t m = hart == 0 ? *irq_plic_reg(v2_plic_base_v + (uintptr_t)PLIC_OFF_THRESH_M + 4u) : 0u;
     uint32_t claims[2];
     int served_any = 0;
     uint8_t woken_tid = (uint8_t)NTHREADS; /* sentinel: not a valid tid */
@@ -420,10 +420,10 @@ void irq_trap(void)
     if ((s != 0 || m != 0) && !served_any)
         kputs("IRQ: unexpected\n");
     if (s != 0)
-        *irq_plic_reg((uintptr_t)PLIC_CLAIM_S +
+        *irq_plic_reg(v2_plic_base_v + (uintptr_t)PLIC_OFF_THRESH_S + 4u +
                       (uintptr_t)hart * 2u * (uintptr_t)PLIC_CTX_THRESH_STRIDE) = s;
     if (m != 0)
-        *irq_plic_reg((uintptr_t)PLIC_CLAIM_M) = m;
+        *irq_plic_reg(v2_plic_base_v + (uintptr_t)PLIC_OFF_THRESH_M + 4u) = m;
     /* Halt-context return guard: if this trap was taken from
      * halt (cur_ctx == &halt_ctx: idle wfi, S-origin), the
      * trap.S epilogue would restore the zeroed halt save area

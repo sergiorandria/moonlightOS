@@ -48,15 +48,28 @@ typedef struct
     uint32_t virtio_id; /* 0 = not a virtio transport (PCI/LFB/etc.) */
 } dev_leaf_desc_t;
 
+/* Virtio-mmio window base: DTB-authoritative on target (timebase.c
+ * v2_virtio_base_v, set before device discovery), QEMU-virt constant
+ * on host builds. */
+static inline unsigned long dev_virtio_base(void)
+{
+#if defined(__riscv)
+    extern unsigned long v2_virtio_base_v;
+    return v2_virtio_base_v;
+#else
+    return VIRTIO0_BASE;
+#endif
+}
+
 /* The one transport page a live owner maps for discovered index idx:
- * VIRTIO0_BASE + idx*0x1000. Returns 0 when idx names no transport
+ * virtio_base + idx*0x1000. Returns 0 when idx names no transport
  * (DEV_LEAF_ABSENT or out of range) - the kernel maps its read-only zero
  * page there, never a device page it does not own. */
 static inline unsigned long dev_leaf_page_pa(unsigned idx)
 {
     if (idx >= (unsigned)VIRTIO_NTRANSPORTS)
         return 0;
-    return VIRTIO0_BASE + (unsigned long)idx * DEV_LEAF_STRIDE;
+    return dev_virtio_base() + (unsigned long)idx * DEV_LEAF_STRIDE;
 }
 
 /* The one slot policy for every owner leaf: slot 0 carries the single page

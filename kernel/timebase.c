@@ -21,6 +21,13 @@
 
 static uint64_t tick_hz = V2_TIMEBASE_DEFAULT_HZ;
 
+/* DTB-authoritative platform bases (defaults: QEMU virt constants).
+ * Set from the DTB scan in v2_timebase_init_from_dtb before any
+ * device discovery runs. */
+unsigned long v2_plic_base_v = PLIC_BASE;
+unsigned long v2_uart_base_v = UART_MMIO_PHYS;
+unsigned long v2_virtio_base_v = VIRTIO0_BASE;
+
 static uint32_t fdt_be32(const uint8_t *p)
 {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
@@ -289,36 +296,37 @@ void v2_timebase_init_from_dtb(const void *dtb)
         kputhex(scan_mem_top);
         kputs("\n");
     }
-    /* Platform validation: the kernel pokes PLIC/UART/virtio at the
-     * hardcoded QEMU-virt addresses (platform.h/dev.h). If the DTB
-     * disagrees, those pokes would hit wrong hardware silently on a
-     * real board — park loud instead. A *found* mismatch is fatal;
-     * a missing node is a warning (QEMU-virt assumption stands). */
+    /* Platform bases: DTB values are authoritative when found (must be
+     * page-aligned); missing nodes keep the QEMU-virt defaults with a
+     * partial warning. The kernel pokes PLIC/UART/virtio only through
+     * the v2_*_base_v globals from here on. */
     {
-        const struct {
+        struct {
             const char *name;
             uint64_t found;
-            uint64_t want;
-        } checks[3] = {{"plic", scan_plic_base, (uint64_t)PLIC_BASE},
-                       {"uart", scan_uart_base, (uint64_t)UART_MMIO_PHYS},
-                       {"virtio_mmio", scan_virtio_base, (uint64_t)VIRTIO0_BASE}};
+            unsigned long *slot;
+        } checks[3] = {{"plic", scan_plic_base, &v2_plic_base_v},
+                       {"uart", scan_uart_base, &v2_uart_base_v},
+                       {"virtio_mmio", scan_virtio_base, &v2_virtio_base_v}};
         unsigned long i;
         int partial = 0;
         for (i = 0; i < 3u; i++) /* bound: checks table */
         {
-            if (checks[i].found != 0 && checks[i].found != checks[i].want)
+            if (checks[i].found != 0)
             {
-                kputs("PLATFORM: BAD ");
-                kputs(checks[i].name);
-                kputs(" dtb=");
-                kputhex(checks[i].found);
-                kputs(" expected=");
-                kputhex(checks[i].want);
-                kputs("\nPLATFORM: parking (unsupported platform)\n");
-                for (;;)
-                    asm volatile("wfi");
+                if ((checks[i].found & 0xFFFULL) != 0)
+                {
+                    kputs("PLATFORM: BAD ");
+                    kputs(checks[i].name);
+                    kputs(" dtb=");
+                    kputhex(checks[i].found);
+                    kputs("\nPLATFORM: parking (unaligned base)\n");
+                    for (;;)
+                        asm volatile("wfi");
+                }
+                *checks[i].slot = (unsigned long)checks[i].found;
             }
-            if (checks[i].found == 0)
+            else
                 partial = 1;
         }
         if (partial)
@@ -337,7 +345,7 @@ void v2_timebase_init_from_dtb(const void *dtb)
         {
             kputs("PLATFORM: warn harts=");
             kputdec(scan_harts);
-            kputs(" (1 used, rest parked by _start)\n");
+            kputs(" (all schedule under BKL)\n");
         }
     }
 }

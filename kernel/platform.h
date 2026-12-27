@@ -35,6 +35,12 @@
 #define PLIC_THRESH_S 0x0c201000UL
 #define PLIC_CLAIM_M 0x0c200004UL
 #define PLIC_CLAIM_S 0x0c201004UL
+/* PLIC register offsets from the (DTB-provided) PLIC base: runtime
+ * bases live in timebase.c (v2_plic_base_v), defaults above. */
+#define PLIC_OFF_ENABLE_M 0x2000UL
+#define PLIC_OFF_ENABLE_S 0x2080UL
+#define PLIC_OFF_THRESH_M 0x200000UL
+#define PLIC_OFF_THRESH_S 0x201000UL
 /* Per-hart context strides (context = 2*hart + (M?0:1)): S-context of
  * hart h is ENABLE_S + h*2*STRIDE_E, THRESH_S + h*2*STRIDE_T. */
 #define PLIC_CTX_ENABLE_STRIDE 0x80UL

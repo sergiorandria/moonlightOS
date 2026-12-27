@@ -118,7 +118,7 @@ void vm_wire_device_leaves(void)
      * v2_dev_leaf_pa (that table names DMA-window transports). RW: the driver
      * writes IER and reads IIR/LSR/RBR. */
     {
-        unsigned long upa = dev_leaf_fill_pa(l0_uartmmio, (unsigned long)UART_MMIO_PHYS);
+        unsigned long upa = dev_leaf_fill_pa(l0_uartmmio, v2_uart_base_v);
         if (upa != 0)
             l0_uartmmio[0] = pte_leaf((uint64_t)upa, PTE_R | PTE_W | PTE_U | PTE_A | PTE_D);
     }

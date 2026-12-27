@@ -68,8 +68,9 @@ static inline int blk_hal_discover(blk_hal_transport_t *out)
 #ifdef __riscv
     for (ti = 0; ti < VIRTIO_NTRANSPORTS; ti++) /* bound: 8 */
     {
+        extern unsigned long v2_virtio_base_v; /* DTB-authoritative (timebase.c) */
         volatile uint32_t *tr =
-            (volatile uint32_t *)(VIRTIO0_BASE + (unsigned long)ti * 0x1000UL);
+            (volatile uint32_t *)(v2_virtio_base_v + (unsigned long)ti * 0x1000UL);
         /* Identity read only: magic, version, device-id */
         uint32_t magic   = tr[0]; /* offset 0x000: magic "virt" */
         uint32_t version = tr[1]; /* offset 0x004: version 2 = modern */

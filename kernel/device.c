@@ -80,7 +80,7 @@ uint64_t l0_guiecam[512] __attribute__((aligned(4096)));
  * VIRTIO0_BASE (magic/version/device-id in the first three words). */
 static volatile uint32_t *virtio_transport(int idx)
 {
-    return (volatile uint32_t *)(VIRTIO0_BASE + (unsigned long)idx * DEV_LEAF_STRIDE);
+    return (volatile uint32_t *)(v2_virtio_base_v + (unsigned long)idx * DEV_LEAF_STRIDE);
 }
 
 /* IRQ of the first modern (version-2) transport whose device id matches,
