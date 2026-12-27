@@ -17,7 +17,17 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install deps
         run: sudo apt-get update && sudo apt-get install -y cmake ninja-build lld
+      # The CHERI fork toolchain is ~90 min to build from source. Cache the
+      # installed SDK so later runs restore it in seconds; save runs even if
+      # a later step fails so a red build does not cost another full rebuild.
+      - name: Restore CHERI LLVM cache
+        id: cache-cheri-llvm
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/cheri-work/output/sdk
+          key: cheri-llvm-sdk-v1-7e122876
       - name: Build CHERI LLVM via cheribuild
+        if: steps.cache-cheri-llvm.outputs.cache-hit != 'true'
         run: |
           git clone https://github.com/CTSRD-CHERI/cheribuild.git /tmp/cheribuild
           # Explicit roots: by default cheribuild installs under
@@ -31,6 +41,13 @@ jobs:
           # is a SYMLINK to clang-17, which -type f silently skips
           # (the 2026-12-25 run built LLVM fine, then found nothing).
           find /tmp/cheri-work/output -name clang \( -type f -o -type l \) -exec ls -lh {} \; || true
+      - name: Save CHERI LLVM cache
+        if: always() && steps.cache-cheri-llvm.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/cheri-work/output/sdk
+          key: cheri-llvm-sdk-v1-7e122876
       - name: Check CHERI clang (required)
         run: |
           CHERI_CC=/tmp/cheri-work/output/sdk/bin/clang
@@ -41,7 +58,17 @@ jobs:
           fi
           echo "CHERI_CC=$CHERI_CC"
           $CHERI_CC --version
-          $CHERI_CC -march=rv64imacxcheri -E -dM - < /dev/null | head -n 20
+          # Probe must name the RISC-V target and the purecap ISA+ABI: with
+          # no --target, -march is parsed as an x86 CPU name, and the earlier
+          # `| head` pipeline masked the failure (clang SIGPIPE/exit status).
+          $CHERI_CC --target=riscv64-unknown-elf -march=rv64imafdcxcheri \
+            -mabi=l64pc128d -E -dM -x c - < /dev/null > /tmp/cheri_macros.txt
+          grep -q '__CHERI_PURE_CAPABILITY__' /tmp/cheri_macros.txt || {
+            echo "::error::CHERI clang accepted the flags but did not define __CHERI_PURE_CAPABILITY__"
+            head -n 40 /tmp/cheri_macros.txt
+            exit 1
+          }
+          grep -E '__CHERI|__riscv_xcheri' /tmp/cheri_macros.txt | head -n 12
       - name: Build kernel with CHERI toolchain (required)
         run: |
           CHERI_CC=/tmp/cheri-work/output/sdk/bin/clang
@@ -52,24 +79,40 @@ jobs:
           fi
           echo "Building with $CHERI_CC"
           make -C kernel clean
-          CC=$CHERI_CC make -C kernel -j
+          # CC must be a make command-line variable: the Makefile's `CC = clang`
+          # overrides the environment, so `CC=... make` silently built with the
+          # system clang (which has no CHERI support) and this step never
+          # exercised the fork toolchain at all.
+          make -C kernel CC="$CHERI_CC" -j
           ls -lh kernel/build/moonlight.elf
           test -f kernel/build/moonlight.elf || (echo "::error::CHERI-toolchain build did not produce kernel/build/moonlight.elf" && exit 1)
-      # Purecap codegen leg: compile+link the kernel for rv64imacxcheri.
-      # Non-blocking until the first green run (placeholder purecap paths
-      # in irq.c may not compile yet); drop continue-on-error after that.
-      - name: Build kernel purecap (compile check, non-blocking for now)
+      - name: Verify build artifacts
+        run: |
+          test -f kernel/build/moonlight.elf || (echo "::error::required CHERI build produced no kernel/build/moonlight.elf" && exit 1)
+          file kernel/build/moonlight.elf
+          riscv64-unknown-elf-readelf -h kernel/build/moonlight.elf 2>/dev/null | head -n 20 || llvm-readelf -h kernel/build/moonlight.elf 2>/dev/null | head -n 20 || true
+      # Purecap codegen leg: compile+link the kernel for rv64imafdcxcheri with
+      # the pure-capability ABI. Informational until the kernel purecap port
+      # lands (irq.c/context-switch paths are documented placeholders); the
+      # outcome is reported explicitly rather than masked as green.
+      - name: Build kernel purecap (compile check, informational)
+        id: purecap
         continue-on-error: true
         run: |
           CHERI_CC=/tmp/cheri-work/output/sdk/bin/clang
           [ -x "$CHERI_CC" ] || CHERI_CC=$(find /tmp/cheri-work -name clang \( -type f -o -type l \) | head -n1)
           echo "Building purecap with $CHERI_CC"
           make -C kernel clean
-          CC=$CHERI_CC EXTRA_CFLAGS="-march=rv64imacxcheri -Wno-error" make -C kernel -j
+          make -C kernel CC="$CHERI_CC" \
+            EXTRA_CFLAGS="-march=rv64imafdcxcheri -mabi=l64pc128d -Wno-error" -j
           ls -lh kernel/build/moonlight.elf
-      - name: Verify build artifacts
+          test -f kernel/build/moonlight.elf
+      - name: Report purecap compile check
+        if: always()
         run: |
-          if [ -f kernel/build/moonlight.elf ]; then
-            file kernel/build/moonlight.elf
-            riscv64-unknown-elf-readelf -h kernel/build/moonlight.elf 2>/dev/null | head -n 20 || llvm-readelf -h kernel/build/moonlight.elf 2>/dev/null | head -n 20 || true
+          if [ "${{ steps.purecap.outcome }}" = "success" ]; then
+            echo "Purecap compile+link: PASS (consider removing continue-on-error)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::purecap compile+link failed (informational, non-blocking)"
+            echo "Purecap compile+link: FAIL (informational, non-blocking)" >> "$GITHUB_STEP_SUMMARY"
           fi
