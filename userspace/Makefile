@@ -254,7 +254,7 @@ build/echo.elf: example/echo_main.c $(LIB) lib/v2_start.S v2_user.ld
 # including the __riscv transport paths host tests never execute.)
 drivers: $(DRV_OBJ)
 
-build/drivers/%.o: drivers/%.c drivers/virtio_mmio.h drivers/stub_mmio.h $(wildcard drivers/block_*.h)
+build/drivers/%.o: drivers/%.c drivers/virtio_mmio.h drivers/stub_mmio.h $(wildcard drivers/block_*.h) $(wildcard drivers/virtio_net_*.h)
 	@mkdir -p build/drivers
 	$(CC) $(CFLAGS_DRV) -c $< -o $@
 	ls -lh $@
