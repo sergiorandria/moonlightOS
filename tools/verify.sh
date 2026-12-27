@@ -1231,17 +1231,22 @@ if [ "$QEMU_STATUS" = "PASS" ]; then
   # two consecutive failures still fail the gate.
   SMP_OK=0
   for _attempt in 1 2; do
-    "$QEMU" -M virt -m 32M -smp 2 -nographic -bios default \
+    # -serial file: (NOT -nographic stdout): QEMU 8.2's stdio chardev
+    # wedges at the OpenSBI banner under -smp 2 (log stalls at 2206B,
+    # kernel markers never reach the file - reproduced in Docker).
+    # The file chardev writes directly and cannot starve.
+    rm -f /tmp/v2_smp2.log
+    "$QEMU" -M virt -m 32M -smp 2 -display none -serial file:/tmp/v2_smp2.log -bios default \
       -kernel kernel/build/moonlight.elf \
       -device virtio-net-device,netdev=n0 -netdev user,id=n0 \
       -global virtio-mmio.force-legacy=off \
       -drive file=$DISK,format=raw,if=none,id=hd0 \
       -device virtio-blk-device,drive=hd0 -device bochs-display \
       -device virtio-keyboard-device -device virtio-mouse-device \
-      > /tmp/v2_smp2.log 2>&1 &
+      &
     SMPPID=$!
     for _ in $(seq 1 120); do
-      grep -qa "SMP: 2 harts online" /tmp/v2_smp2.log && grep -qa "Services:" /tmp/v2_smp2.log && break
+      grep -qa "SMP: 2 harts online" /tmp/v2_smp2.log 2>/dev/null && grep -qa "Services:" /tmp/v2_smp2.log 2>/dev/null && break
       sleep 1
     done
     kill $SMPPID 2>/dev/null || true
