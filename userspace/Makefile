@@ -123,7 +123,7 @@ build/charmap.elf: ../apps/charmap/main.c ../apps/start.S v2_user.ld $(APP_HDRS)
 	    ../apps/charmap/main.c ../apps/start.S
 	ls -lh $@
 
-build/solitaire.elf: ../apps/solitaire/main.c ../apps/start.S v2_user.ld $(APP_HDRS)
+build/solitaire.elf: ../apps/solitaire/main.c $(wildcard ../apps/solitaire/*.h) ../apps/start.S v2_user.ld $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) -I . $(LDFLAGS_V2) -Wl,--no-undefined -o $@ \
 	    ../apps/solitaire/main.c ../apps/start.S
