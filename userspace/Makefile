@@ -105,7 +105,7 @@ build/calc.elf: ../apps/calc/main.c ../apps/start.S v2_user.ld $(APP_HDRS)
 	    ../apps/calc/main.c ../apps/start.S
 	ls -lh $@
 
-build/mines.elf: ../apps/mines/main.c ../apps/start.S v2_user.ld $(APP_HDRS)
+build/mines.elf: ../apps/mines/main.c $(wildcard ../apps/mines/*.h) ../apps/start.S v2_user.ld $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) -I . $(LDFLAGS_V2) -Wl,--no-undefined -o $@ \
 	    ../apps/mines/main.c ../apps/start.S
