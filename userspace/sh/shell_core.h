@@ -100,6 +100,7 @@ static int sh_stdin_len = 0;
 #include "applets/shell_linux.h"
 #include "shell_disk.h"
 #include "shell_net.h"
+#include "applets/shell_approve.h"
 #include "shell_http.h"
 
 #include "shell_cmds_tools.h"

@@ -16,5 +16,6 @@
 #define T_DECIDE 2
 #define T_ASK 3
 #define T_HELLO 4
+#define T_VERDICT 12 /* shell -> adminvm operator verdict [12, idx, approve, hash] */
 
 #endif /* ADMINVM_PROTOCOL_H */

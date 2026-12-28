@@ -23,9 +23,10 @@ ELF is never added to `initrd_data.c` by hand.
 
 ## Rules
 
-- **Fail closed.** `adminvm` has no GETC in the V2 UABI, so it denies an
-  Ask (`T_DECIDE` byte 0) rather than auto-approving. Removing that deny is
-  a security regression, not a demo tweak.
+- **Fail closed.** `adminvm` has no GETC in the V2 UABI: it shows the ask
+  and decides only on an explicit shell `approve`/`deny <idx> <hash>`
+  verdict (hash-pinned end to end) or a ~30-tick timeout deny. It never
+  auto-approves; removing that deny-by-default is a security regression.
 - **Capacity review before shipping.** `NTHREADS`, `V2_NEP` and
   `V2_CAP_THREADS` are all 24 (boot tids 0–10 + console/tty at 20/21, app
   compartments 11–19, spare 22/23), and `V2_QUBES_MAX` is 9. Wiring a

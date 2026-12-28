@@ -8,9 +8,10 @@
  * qrexec broker via T_HELLO (the broker learns our kernel-stamped tid and
  * NOTIFYs it per ask), then runs a WAIT loop: on wake, RECV the queued
  * T_ASK record, print the pinned hash, show the y/n prompt via PUTC, and
- * SEND the T_DECIDE verdict back. There is no GETC in the V2 UABI, so this
- * staged service DENIES (decide byte 0) after showing the prompt; it must
- * never auto-approve. See userspace/STAGING.md. The decision bytes still
+ * SEND the T_DECIDE verdict back. There is no GETC in the V2 UABI, so the
+ * operator answers from the shell (`approve`/`deny <idx> <hash>` applets,
+ * hash-pinned verdicts on EP4) and this service auto-denies on timeout.
+ * It must never auto-approve. See userspace/STAGING.md. The decision bytes still
  * travel the full SEND/RECV + hash re-check path in the broker.
  *
  * Non-ASK messages taken by accident are re-SENT (cooperative

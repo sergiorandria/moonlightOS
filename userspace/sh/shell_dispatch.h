@@ -25,6 +25,8 @@
 #define SH_HELP_SOURCE "<file>  execute a shell script"
 #define SH_HELP_PKG "<cmd> [name]  package manager (list/avail/info/install/remove/files)"
 #define SH_HELP_LINUX "run a Linux program (native musl binary, initrd slot 11)"
+#define SH_HELP_APPROVE "<idx> <hash>  approve a qrexec ask (AdminVM forwards to broker)"
+#define SH_HELP_DENY "<idx> <hash>  deny a qrexec ask"
 #define SH_HELP_WHICH "<cmd>  identify a command (builtin / alias / not found)"
 #define SH_HELP_CLEAR "clear the screen (cls too)"
 #define SH_HELP_UPTIME "time since boot (ticks too)"
@@ -90,6 +92,8 @@ static const builtin_cmd_t shell_builtins[] = {
     {"unset", cmd_unset, "<var>  unset environment variable", 1},
     {"pkg", cmd_pkg, SH_HELP_PKG, 1},
     {"linux", cmd_linux, SH_HELP_LINUX, 1},
+    {"approve", cmd_approve, SH_HELP_APPROVE, 1},
+    {"deny", cmd_deny, SH_HELP_DENY, 1},
     {"source", cmd_source, SH_HELP_SOURCE, 1},
     {".", cmd_source, SH_HELP_SOURCE, 0},
     {"alias", cmd_alias, "[name=value]  define or list aliases", 1},
