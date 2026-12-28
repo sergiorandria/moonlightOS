@@ -14,26 +14,24 @@
  * `pkg` cannot install native binaries. That is the next step (see
  * docs/ARCHITECTURE.md), not something this command pretends to do.
  *
- * Requires a free thread slot. NTHREADS is 11 and every slot is spoken for at
- * boot - except the capability scratch thread (tid 7), which the R1.1
- * cross-thread probe intentionally faults and the kernel reclaims as T_DEAD.
- * So a `linux` typed at the prompt works; two at once do not, and the error
- * says which.
+ * Requires a free thread slot. Tid 7 is reserved T_DEAD at boot as the
+ * on-demand spawn slot, and app compartments (11..19) start T_DEAD too, so a
+ * `linux` typed at the prompt works; concurrent spawns beyond the free slots
+ * fail with the error below.
  */
 
 #include "../../lib/moonlight.h" /* MOONLIGHT_INV_LINUX_SPAWN (the ABI numbers) */
 
-#define SH_LINUX_INDEX 5        /* initrd index of linuxdemo.elf (tools/mkinitrd.sh) */
 #define SH_LINUX_NATIVE_INDEX 11 /* initrd index of native.elf: a real musl binary */
 
-/* `linux` runs the ABI demo (index 5); `linux <n>` runs initrd slot n, which
- * is how the unmodified Linux binary gets run: `linux 11`. A number is only
+/* `linux` runs the native musl binary (index 11); `linux <n>` runs initrd
+ * slot n. A number is only
  * accepted when it names a slot; the kernel's initrd_lookup is the final
  * authority (an empty slot is rejected there, not here). */
 static inline int cmd_linux(int argc, char **argv)
 {
     long tid;
-    unsigned long idx = SH_LINUX_INDEX;
+    unsigned long idx = SH_LINUX_NATIVE_INDEX;
 
     if (argc > 1)
     {
@@ -53,7 +51,7 @@ static inline int cmd_linux(int argc, char **argv)
         }
         if (!digits || *s != '\0')
         {
-            sh_puts("usage: linux [initrd-index]   (default 5 = ABI demo, 11 = native musl binary)\n");
+            sh_puts("usage: linux [initrd-index]   (default 11 = native musl binary)\n");
             return 1;
         }
         idx = v;
@@ -70,11 +68,11 @@ static inline int cmd_linux(int argc, char **argv)
     tid = moonsh_invoke(MOONLIGHT_INV_LINUX_SPAWN, (long)idx, 0, 0);
     if (tid < 0)
     {
-        sh_puts("linux: cannot start the ABI demo (no free thread slot, or the\n"
+        sh_puts("linux: cannot start the Linux program (no free thread slot, or the\n"
                 "       image is missing from the initrd)\n");
         return 1;
     }
-    sh_puts("linux: spawned the Linux ABI demo on tid ");
+    sh_puts("linux: spawned the Linux program on tid ");
     sh_print_ulong((unsigned long)tid);
     sh_putc('\n');
     return 0;

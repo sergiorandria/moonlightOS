@@ -44,10 +44,7 @@ ELFS=(
     "UNUSED"              # 2 (placeholder)
     "console.elf"         # 3 → tid 3 (console service)
     "tty.elf"             # 4 → tid 4 (tty service)
-    "linuxdemo.elf"       # 5 → the Linux ABI demo, spawned on demand by the
-                          #     shell's `linux` builtin (V2_INV_LINUX_SPAWN).
-                          #     Not spawned at boot: the personality demo runs
-                          #     when a user asks for it.
+    "UNUSED"              # 5 (placeholder; index held for compatibility)
     "net.elf"             # 6 → tid 6 (net service: virtio-net + IP stack)
     "UNUSED"              # 7 (placeholder)
     "vault.elf"           # 8 → tid 8 (vault service)

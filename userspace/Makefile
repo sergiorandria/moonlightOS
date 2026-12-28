@@ -58,17 +58,7 @@ CFLAGS_V2 = --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64 \
             -MMD -MP
 LDFLAGS_V2 = --target=riscv64-unknown-elf -fuse-ld=lld -nostdlib -T v2_user.ld
 
-all: build/hello.elf build/moonsh.elf build/linux_demo.elf build/ls.elf build/cat.elf build/echo.elf build/mem_server.elf build/console.elf build/tty.elf build/net.elf build/vault.elf build/cryptblk.elf build/gui.elf build/linuxdemo.elf build/native.elf build/calc.elf build/mines.elf build/editor.elf build/charmap.elf build/solitaire.elf build/paint.elf build/files.elf build/browser.elf drivers libc
-
-# Linux ABI demo: a program written against Linux syscall numbers only
-# (initrd index 5, spawned by the shell's `linux` builtin with
-# V2_INV_LINUX_SPAWN). Its own start.S because the entry exits through
-# Linux exit(2), not a MoonlightOS park.
-build/linuxdemo.elf: linuxdemo/main.c $(wildcard linuxdemo/main_*.h) linuxdemo/start.S v2_user.ld \
-                     include/services/linux_uapi.h
-	@mkdir -p build
-	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -o $@ linuxdemo/main.c linuxdemo/start.S
-	ls -lh $@
+all: build/moonsh.elf build/mem_server.elf build/console.elf build/tty.elf build/net.elf build/vault.elf build/cryptblk.elf build/gui.elf build/native.elf build/calc.elf build/mines.elf build/editor.elf build/charmap.elf build/solitaire.elf build/paint.elf build/files.elf build/browser.elf drivers libc
 
 # An UNMODIFIED Linux program (initrd index 11, `linux 11`). Built by a
 # Linux cross toolchain, not by this Makefile's flags: nothing here knows
@@ -229,26 +219,6 @@ build/gui.elf: gui/gui_hw.c $(wildcard gui/gui_hw_*.h) gui/compositor.c $(wildca
 	$(CC) $(CFLAGS_V2) -I gui $(LDFLAGS_V2) -Wl,--no-undefined -o $@ gui/gui_hw.c gui/compositor.c gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c lib/moonlight.c
 	ls -lh $@
 
-build/hello.elf: example/hello_main.c $(LIB) $(wildcard lib/moonlight_*.h) lib/v2_start.S v2_user.ld
-	@mkdir -p build
-	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ example/hello_main.c $(LIB) lib/v2_start.S
-	ls -lh $@
-
-build/ls.elf: example/ls_main.c $(LIB) $(wildcard lib/moonlight_*.h) lib/v2_start.S v2_user.ld
-	@mkdir -p build
-	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ example/ls_main.c $(LIB) lib/v2_start.S
-	ls -lh $@
-
-build/cat.elf: example/cat_main.c $(LIB) $(wildcard lib/moonlight_*.h) lib/v2_start.S v2_user.ld
-	@mkdir -p build
-	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ example/cat_main.c $(LIB) lib/v2_start.S
-	ls -lh $@
-
-build/echo.elf: example/echo_main.c $(LIB) $(wildcard lib/moonlight_*.h) lib/v2_start.S v2_user.ld
-	@mkdir -p build
-	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ example/echo_main.c $(LIB) lib/v2_start.S
-	ls -lh $@
-
 # Driver compile gate: every driver must build freestanding rv64 warning-free.
 # (Linking happens at compartment load; here we prove target-compilability,
 # including the __riscv transport paths host tests never execute.)
@@ -259,7 +229,7 @@ build/drivers/%.o: drivers/%.c drivers/virtio_mmio.h drivers/stub_mmio.h $(wildc
 	$(CC) $(CFLAGS_DRV) -c $< -o $@
 	ls -lh $@
 
-# libc objects (freestanding rv64) + standalone Linux demo ELF (_start).
+# libc objects (freestanding rv64).
 libc: $(LIBC_OBJS)
 
 build/src/%.o: libc/src/%.c
@@ -269,42 +239,6 @@ build/src/%.o: libc/src/%.c
 build/src/%.o: libc/src/%.S
 	@mkdir -p build/src
 	$(CC) $(CFLAGS_LIBC) -c $< -o $@
-
-build/linux_demo.elf: example/linux_demo.c $(wildcard example/linux_demo_*.h) $(LIBC_OBJS) libc/start.S user.ld
-	@mkdir -p build
-	$(CC) $(CFLAGS_LIBC) $(LDFLAGS_U) -Wl,-e,_start -o $@ example/linux_demo.c $(LIBC_OBJS) libc/start.S
-	ls -lh $@
-
-# Native x86_64 Linux target for the same Linux-ABI libc/apps.  This keeps
-# the rv64 Moonlight Linux ABI and translates it in host_x86_64.c, so the
-# demo runs directly on an x86_64 host without QEMU.
-HOST_CC ?= clang
-HOST_CFLAGS = --target=x86_64-linux-gnu -O2 -ffreestanding -nostdlib \
-              -fno-builtin -fno-stack-protector -fno-pie -mno-red-zone \
-              -Wall -Wextra -I libc/include -I abi -I$(CLANG_INC) \
-              -DMOONLIGHT_HOST_X86_64 \
-              -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast
-HOST_LDFLAGS = --target=x86_64-linux-gnu -fuse-ld=lld -nostdlib -static \
-               -Wl,-e,_start
-HOST_LIBC_SRCS = $(LIBC_SRCS) src/host_x86_64.c
-HOST_LIBC_OBJS = $(patsubst src/%.c,build-host/src/%.o,$(filter %.c,$(HOST_LIBC_SRCS))) \
-                 $(patsubst src/%.S,build-host/src/%.o,$(filter %.S,$(HOST_LIBC_SRCS)))
-
-host-x86_64: build/linux_demo-x86_64.elf
-
-build-host/src/%.o: libc/src/%.c
-	@mkdir -p build-host/src
-	$(HOST_CC) $(HOST_CFLAGS) -MMD -MP -c $< -o $@
-
-build-host/src/%.o: libc/src/%.S
-	@mkdir -p build-host/src
-	$(HOST_CC) $(HOST_CFLAGS) -c $< -o $@
-
-build/linux_demo-x86_64.elf: example/linux_demo.c $(wildcard example/linux_demo_*.h) $(HOST_LIBC_OBJS) libc/start.S
-	@mkdir -p build
-	$(HOST_CC) $(HOST_CFLAGS) $(HOST_LDFLAGS) -Wl,--no-undefined \
-	    -o $@ example/linux_demo.c $(HOST_LIBC_OBJS) libc/start.S
-	ls -lh $@
 
 # Userspace protocol stubs (not spawned; no extra tids).
 stubs: build/net/stack.o build/net/sock.o
@@ -323,4 +257,4 @@ clean:
 # longer matched the source - the booted shell silently predated the change.
 -include $(wildcard build/*.d) $(wildcard build/src/*.d) $(wildcard build-host/src/*.d)
 
-.PHONY: all clean drivers libc stubs host-x86_64
+.PHONY: all clean drivers libc stubs
