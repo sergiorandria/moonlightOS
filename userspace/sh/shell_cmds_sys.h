@@ -156,6 +156,70 @@ static inline int cmd_kill(int argc, char **argv)
     return 0;
 }
 
+/* `sigtest` - end-to-end proof of the kernel's native (personality-less)
+ * signal syscalls from this thread: kill/tkill/tgkill enqueue into the
+ * kernel pending set, rt_sigpending reports it, rt_sigtimedwait dequeues
+ * (0 when empty - the poll contract Moonlight libc's __ml_poll_signals
+ * spins on). The shell thread is tid 1, so pid 0 is self and pid 2 is
+ * self by the tid+1 convention lin_kill uses. Raw riscv ecalls only; the
+ * host-sim build has no kernel and says so. */
+#ifdef __riscv
+static inline long sh_sig_ecall(long nr, long a0, long a1, long a2)
+{
+    register long r10 __asm__("a0") = a0;
+    register long r11 __asm__("a1") = a1;
+    register long r12 __asm__("a2") = a2;
+    register long r17 __asm__("a7") = nr;
+    __asm__ volatile("ecall" : "+r"(r10) : "r"(r11), "r"(r12), "r"(r17) : "memory");
+    return r10;
+}
+#endif
+
+static inline int cmd_sigtest(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+#ifndef __riscv
+    sh_puts("sigtest: native signal syscalls unavailable in this build\n");
+    return 1;
+#else
+    uint64_t pend = 0;
+    long r;
+    int stage = 0;
+    /* kill(0, SIGUSR1=10) -> pending; sigpending shows bit 9. */
+    r = sh_sig_ecall(129, 0, 10, 0);
+    if (r != 0) stage = 1;
+    pend = ~0ULL;
+    if (!stage && (sh_sig_ecall(136, (long)&pend, 8, 0) != 0 ||
+                   !(pend & (1ULL << 9)))) stage = 2;
+    /* sigtimedwait dequeues USR1, then reports empty as 0. */
+    if (!stage && sh_sig_ecall(137, 0, 0, 0) != 10) stage = 3;
+    pend = ~0ULL;
+    if (!stage && (sh_sig_ecall(136, (long)&pend, 8, 0) != 0 ||
+                   (pend & (1ULL << 9)))) stage = 4;
+    if (!stage && sh_sig_ecall(137, 0, 0, 0) != 0) stage = 5;
+    /* tgkill(2, 2, SIGUSR2=12); tkill(2, SIGURG=23). Both are dequeued
+     * below without delivery, so the choice of signal is inert. */
+    if (!stage && sh_sig_ecall(131, 2, 2, 12) != 0) stage = 6;
+    if (!stage && sh_sig_ecall(137, 0, 0, 0) != 12) stage = 7;
+    if (!stage && sh_sig_ecall(130, 2, 23, 0) != 0) stage = 8;
+    if (!stage && sh_sig_ecall(137, 0, 0, 0) != 23) stage = 9;
+    /* Existence check, bad target (-ESRCH) and bad signal (-EINVAL). */
+    if (!stage && sh_sig_ecall(129, 0, 0, 0) != 0) stage = 10;
+    if (!stage && sh_sig_ecall(129, 9999, 10, 0) != -3) stage = 11;
+    if (!stage && sh_sig_ecall(129, 0, 99, 0) != -22) stage = 12;
+    if (stage)
+    {
+        sh_puts("SIGTEST: FAIL stage ");
+        sh_print_ulong((unsigned long)stage);
+        sh_putc('\n');
+        return 1;
+    }
+    sh_puts("SIGTEST: native signals ok\n");
+    return 0;
+#endif
+}
+
 static inline int cmd_nice(int argc, char **argv)
 {
     if (argc < 3)

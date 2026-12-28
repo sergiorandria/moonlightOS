@@ -163,8 +163,8 @@ int main(void)
     CHECK(lin_abi_clock_ok(LIN_CLOCK_THREAD_CPUTIME));
     CHECK(!lin_abi_clock_ok(99));
 
-    /* Signal defaults (stage 1: no handler delivery): terminate/stop sets
-     * and the valid range are the whole delivery contract. */
+    /* Signal defaults: terminate/stop sets and the valid range (handler
+     * delivery itself is pinned end-to-end by the QEMU native program). */
     CHECK(lin_sig_valid(1) && lin_sig_valid(64) && !lin_sig_valid(0) && !lin_sig_valid(65));
     CHECK(lin_sig_default_term(9) && lin_sig_default_term(15) && lin_sig_default_term(11));
     CHECK(!lin_sig_default_term(18) && !lin_sig_default_term(20) && !lin_sig_default_term(17));
@@ -218,6 +218,7 @@ int main(void)
     CHECK(lin_abi_action(LIN_SYS_TGKILL) == LIN_ACT_KILL);
     CHECK(lin_abi_action(LIN_SYS_RT_SIGRETURN) == LIN_ACT_SIGRETURN);
     CHECK(lin_abi_action(LIN_SYS_RT_SIGPENDING) == LIN_ACT_SIGPENDING);
+    CHECK(lin_abi_action(137) == LIN_ACT_SIGTIMEDWAIT);
     CHECK(lin_abi_action(0) == LIN_ACT_UNKNOWN);
     CHECK(lin_abi_action(0xFFFFFFFFFFFFFFFFULL) == LIN_ACT_UNKNOWN);
 
@@ -225,7 +226,7 @@ int main(void)
      * personality that shadowed one would change the native ABI. */
     {
         static const uint64_t claimed[] = {17,  56,  57,  63,  64,  66,  93,  94,  96,  99,  113, 114,
-                                          124, 129, 130, 131, 134, 135, 136, 139, 160, 172, 174, 175,
+                                          124, 129, 130, 131, 134, 135, 136, 137, 139, 160, 172, 174, 175,
                                           176, 177, 178, 214, 215, 222, 226, 261, 278};
         for (unsigned i = 0; i < sizeof(claimed) / sizeof(claimed[0]); i++)
             CHECK(!lin_abi_shadows_native(claimed[i]));

@@ -38,9 +38,10 @@ static int64_t lin_uname(int tid, uint64_t ubuf, uint64_t len)
     return 0;
 }
 
-/* rt_sigaction(sig, act, old, sigsetsize). Only SIG_DFL/SIG_IGN succeed (see
- * lin_abi_sigaction_ok). Nothing tracks an installed action, so asking for the
- * old one is -ENOSYS instead of a buffer of stale bytes. */
+/* rt_sigaction(sig, act, old, sigsetsize): the handler/flags/restorer/mask
+ * are stored kernel-side and delivered at syscall boundaries (see
+ * linux_abi_dispatch.h); SIG_IGN sets the ignored bit. Asking for the old
+ * action reads the stored quadruple back. */
 static int64_t lin_sigaction(int tid, uint64_t sig, uint64_t act, uint64_t old)
 {
     uint64_t i = sig - 1u;
@@ -363,6 +364,60 @@ static int64_t lin_getrandom(int tid, uint64_t buf, uint64_t len, uint64_t flags
     }
 }
 
+/* Dequeue the lowest pending signal in `mask` from tid's kernel pending
+ * set. Returns the signal number, or 0 when none is pending. */
+static uint64_t lin_sig_take(int tid, uint64_t mask)
+{
+    uint64_t sig;
+    for (sig = 1u; sig <= 64u; sig++)
+    {
+        uint64_t bit = 1ULL << (sig - 1u);
+        if ((threads[tid].sig_pending & mask) & bit)
+        {
+            threads[tid].sig_pending &= ~bit;
+            return sig;
+        }
+    }
+    return 0;
+}
+
+/* rt_sigtimedwait(set, info, timeout) for the Linux personality. All
+ * pointers are validated BEFORE the dequeue, so a bad info/timeout is
+ * -EFAULT with the signal still pending. On success the signal is
+ * removed from the kernel set and a minimal siginfo is written
+ * (si_signo/si_code=SI_USER/si_pid from the kill sender). No signal in
+ * the set is -EAGAIN: a blocking wait (NULL or future timeout) cannot
+ * park in stage 1, so it fails honestly instead of hanging - a caller
+ * that wants to wait must poll like the native libc does. */
+static int64_t lin_sigtimedwait(int tid, uint64_t set, uint64_t info,
+                                uint64_t timeout)
+{
+    uint64_t mask;
+    uint64_t sig;
+    if (set == 0 || !lin_range_ok(tid, (uintptr_t)set, 8, V2_RIGHT_R))
+        return lin_abi_err(LIN_EFAULT);
+    if (info != 0 && !lin_range_ok(tid, (uintptr_t)info, 128, V2_RIGHT_W))
+        return lin_abi_err(LIN_EFAULT);
+    if (timeout != 0 && !lin_range_ok(tid, (uintptr_t)timeout, 16, V2_RIGHT_R))
+        return lin_abi_err(LIN_EFAULT);
+    u_read_bytes(&mask, (uintptr_t)set, 8);
+    sig = lin_sig_take(tid, mask);
+    if (sig == 0)
+        return lin_abi_err(LIN_EAGAIN);
+    if (info != 0)
+    {
+        uint8_t si[128];
+        unsigned long k;
+        for (k = 0; k < sizeof(si); k++) /* bound: 128 (siginfo size) */
+            si[k] = 0;
+        *(int *)(si + 0) = (int)sig;                  /* si_signo */
+        *(int *)(si + 8) = -1;                        /* si_code = SI_USER */
+        *(int *)(si + 16) = (int)threads[tid].sig_sender; /* si_pid */
+        u_write_bytes(si, (uintptr_t)info, sizeof(si));
+    }
+    return (int64_t)sig;
+}
+
 /* Personality-independent signal syscalls for native Moonlight-libc
  * threads (trap default arm, kernel_sig_syscall). The libc signal layer
  * polls the kernel pending set at yield boundaries: kill/tkill/tgkill
@@ -386,22 +441,13 @@ long kernel_sig_syscall(uint64_t sys)
     if (sys == (uint64_t)LIN_SYS_RT_SIGTIMEDWAIT)
     {
         uint64_t mask = ~0ULL;
-        uint64_t sig;
         if (t->regs[10] != 0)
         {
             if (!lin_range_ok(cur, (uintptr_t)t->regs[10], 8, V2_RIGHT_R))
                 return lin_abi_err(LIN_EFAULT);
             u_read_bytes(&mask, (uintptr_t)t->regs[10], 8);
         }
-        for (sig = 1u; sig <= 64u; sig++)
-        {
-            if ((t->sig_pending & mask) & (1ULL << (sig - 1u)))
-            {
-                t->sig_pending &= ~(1ULL << (sig - 1u));
-                return (long)sig;
-            }
-        }
-        return 0;
+        return (long)lin_sig_take(cur, mask); /* 0 = none pending: poll */
     }
     return lin_abi_err(LIN_ENOSYS);
 }

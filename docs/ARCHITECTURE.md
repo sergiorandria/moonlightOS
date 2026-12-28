@@ -1093,10 +1093,14 @@ stage 1 copies that shape and translates in the kernel
   **The startup shim** - the numbers libc issues *before* `main()`, which is
   why every compat layer answers them first: `set_tid_address` (returns the
   tid; the futex hook is recorded nowhere), `set_robust_list` (no futexes to
-  release), `rt_sigprocmask` (a mask is only observable through delivery, and
-  nothing is delivered), `rt_sigaction` (SIG_DFL/SIG_IGN succeed; a real
-  handler is `-ENOSYS`, so a program learns it cannot have signals instead of
-  installing a callback that never fires), `uname` (all six 65-byte fields;
+  release), `rt_sigprocmask`/`rt_sigpending`/`rt_sigtimedwait` (the kernel
+  pending/blocked sets are the delivery input; `rt_sigtimedwait` dequeues
+  synchronously with a minimal siginfo and is `-EAGAIN` when empty - there is
+  no blocking park in stage 1), `rt_sigaction` (handler/flags/restorer/mask
+  stored kernel-side; delivery builds a riscv64 `rt_sigframe` at syscall
+  boundaries and returns through the `.utext` `rt_sigreturn` trampoline),
+  `kill`/`tkill`/`tgkill` (default dispositions, kernel-stored SIG_IGN,
+  SIGSTOP/SIGCONT stop+resume), `uname` (all six 65-byte fields;
   `sysname` is `Linux` because that string is what programs branch on, and
   `machine` is `riscv64` because that field must never lie) and `mprotect`
   (range must be mapped and page-aligned, `prot` validated; protection is not
@@ -1105,8 +1109,11 @@ stage 1 copies that shape and translates in the kernel
   `clock_gettime`/`clock_getres` for the MONOTONIC family (the counter the
   scheduler already ticks on; `BOOTTIME` is monotonic here because nothing
   suspends, and the 100 ns resolution is that counter's period),
-  `sched_yield` (a real reschedule through the native yield path) and
-  `prlimit64` (see below).
+  `CLOCK_REALTIME`/`REALTIME_COARSE` from the Goldfish RTC (`-ENOSYS` only
+  when the DTB has no RTC node) and PROCESS/THREAD_CPUTIME from per-thread
+  run ticks, `getrandom` (vault `ENTROPY_REQ` blocks through a resumable
+  park/wake at the syscall boundary), `sched_yield` (a real reschedule
+  through the native yield path) and `prlimit64` (see below).
 - **Descriptors exist; files do not (stage 1).** A Linux thread owns an
   8-slot descriptor table (`LIN_FD_MAX`, reset by `linux_abi_prepare_startup`
   so a reused slot inherits nothing). Slots 0-2 are stdio; `openat` resolves
@@ -1130,24 +1137,29 @@ stage 1 copies that shape and translates in the kernel
   they cannot drift from the real bounds. Setting a limit is `-EPERM`: there is
   no privileged process here that could raise one, and an accepted set would be
   a promise the kernel cannot keep.
-- **What it refuses, and why that is the feature.** `CLOCK_REALTIME` has no
-  RTC and no epoch behind it, so it is `-ENOSYS` and the caller's timespec is
-  left untouched - a wrong date is acted on (certificate validity, cross-host
-  ordering), a missing one is not. `getrandom` is refused the same way (no
-  CSPRNG). CPU-time clocks are refused (no accounting). Every refused number
-  prints one line, once: `LINUX: unimplemented syscall N (tid T)`, deduplicated
+- **What it refuses, and why that is the feature.** `CLOCK_REALTIME` is
+  `-ENOSYS` only when the DTB has no RTC node, and the caller's timespec is
+  then left untouched - a wrong date is acted on (certificate validity,
+  cross-host ordering), a missing one is not. Every refused number prints
+  one line, once: `LINUX: unimplemented syscall N (tid T)`, deduplicated
   per number, which is how a real binary gets ported and why the serial log
   stays dmesg-like instead of turning into a trace.
 - Everything else is `-ENOSYS`, which is what lets real programs probe for
-  features instead of crashing. `getrandom` is deliberately among them: there
-  is no CSPRNG behind it, and a fabricated answer would be worse than an
-  honest refusal.
+  features instead of crashing. A fabricated answer would be worse than an
+  honest refusal: every number above either reads real state (RTC, run
+  ticks, vault entropy, kernel pending signals) or fails.
+- **Native signal syscalls.** Personality-less threads may issue the same
+  signal numbers (129-137) for Moonlight libc: `kill`/`tkill`/`tgkill`
+  enqueue into the kernel pending set, `rt_sigpending` reports it and
+  `rt_sigtimedwait` dequeues (0 when empty, the poll contract libc's
+  yield-boundary delivery spins on). Delivery stays in the caller's libc;
+  the shell's `sigtest` builtin proves the path end to end.
 - `userspace/native/hello.c` is the program side: an unmodified
   static-PIE musl Linux binary, spawned on demand by the shell's
   `linux` builtin from initrd index 11.
 
-The thread table has twenty slots now: the boot catalog ends at the display
-server (tid 10) and tids 11..19 are app compartments, so stage 1 still runs one
+The thread table has 24 slots now: the boot catalog ends at the display
+server (tid 10, console/tty at 20/21) and tids 11..19 are app compartments, so stage 1 still runs one
 Linux program at a time in whatever slot the personality claimed; a second
 `linux` reports the missing slot instead of failing quietly. Stage 2 is the
 Starnix shape - a `linuxd` compartment receiving trap messages and replying

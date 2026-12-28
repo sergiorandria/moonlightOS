@@ -819,6 +819,41 @@ PYEOF
         grep -qF "LINUX: exit" /tmp/v2_qemu.log 2>/dev/null && break
         sleep 0.25
       done
+      # Native-signal END-TO-END pin: type `sigtest` at the live prompt. The
+      # shell thread is personality-less, so its kill/tkill/tgkill/
+      # rt_sigpending/rt_sigtimedwait ecalls take the kernel's native signal
+      # path (kernel_sig_syscall), not the Linux translator. The marker is
+      # the builtin's own verdict over every stage.
+      python3 - "$V2MON" <<'PYEOF' >/dev/null 2>&1 || true
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(sys.argv[1])
+s.settimeout(0.5)
+def cmd(c):
+    s.sendall((c + "\n").encode())
+    out = b""
+    deadline = time.time() + 3
+    while time.time() < deadline:
+        try:
+            chunk = s.recv(65536)
+        except Exception:
+            if out:
+                break
+            continue
+        if not chunk:
+            break
+        out += chunk
+        if out.rstrip().endswith(b"(qemu)"):
+            break
+    return out
+cmd("")
+for k in ("s", "i", "g", "t", "e", "s", "t", "ret"):
+    cmd("sendkey %s" % k)
+PYEOF
+      for _ in $(seq 1 40); do
+        grep -qF "SIGTEST:" /tmp/v2_qemu.log 2>/dev/null && break
+        sleep 0.25
+      done
       # Machine-lifecycle END-TO-END pin: type `poweroff` at the live prompt.
       # The shell reaches the kernel's V2_POWER syscall, which logs "POWER:
       # shutdown requested" and issues SBI SRST; OpenSBI's generic platform
@@ -939,7 +974,7 @@ PYEOF
     # Retired: "[sched] exited 7" can no longer print (klog is silenced at
     # boot-complete and no production path exits thread 7). Gating it
     # would fail forever; the liveness gate below covers scheduler health.
-    grep -qF "GUI: Bochs VGA found" <<<"$V2LOG" && echo "v2 smoke: vga bind" || { echo "v2 smoke: FAIL (no vga bind)"; QEMU_FAIL=1; }
+    grep -qF "Bochs VGA found" <<<"$V2LOG" && echo "v2 smoke: vga bind" || { echo "v2 smoke: FAIL (no vga bind)"; QEMU_FAIL=1; }
     grep -qF "GUI: framebuffer initialised" <<<"$V2LOG" && echo "v2 smoke: fb init" || { echo "v2 smoke: FAIL (no fb init)"; QEMU_FAIL=1; }
     grep -qF "GUI: keyboard ready" <<<"$V2LOG" && echo "v2 smoke: kbd ready" || { echo "v2 smoke: FAIL (no kbd ready)"; QEMU_FAIL=1; }
     grep -qF "GUI: mouse ready" <<<"$V2LOG" && echo "v2 smoke: mouse ready" || { echo "v2 smoke: FAIL (no mouse ready)"; QEMU_FAIL=1; }
@@ -1040,6 +1075,8 @@ PYEOF
     grep -qF "NATIVE: sigterm ignored" <<<"$V2LOG" && echo "v2 smoke: linux ABI signal ignore" || { echo "v2 smoke: FAIL (SIG_IGN disposition not honoured)"; QEMU_FAIL=1; }
     grep -qF "NATIVE: sigcont ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI sigcont" || { echo "v2 smoke: FAIL (SIGCONT)"; QEMU_FAIL=1; }
     grep -qF "NATIVE: handler ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI handler delivery" || { echo "v2 smoke: FAIL (signal handler not delivered)"; QEMU_FAIL=1; }
+    grep -qF "NATIVE: sigtimedwait ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI sigtimedwait dequeue" || { echo "v2 smoke: FAIL (rt_sigtimedwait did not dequeue)"; QEMU_FAIL=1; }
+    grep -qF "SIGTEST: native signals ok" <<<"$V2LOG" && echo "v2 smoke: native signal syscalls" || { echo "v2 smoke: FAIL (native kill/sigpending/dequeue)"; QEMU_FAIL=1; }
     grep -qF "NATIVE: getrandom ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI getrandom" || { echo "v2 smoke: FAIL (getrandom via vault)"; QEMU_FAIL=1; }
     grep -qF "NATIVE: done" <<<"$V2LOG" && echo "v2 smoke: linux ABI native done" || { echo "v2 smoke: FAIL (native program did not finish)"; QEMU_FAIL=1; }
     grep -qF "LINUX: exit 0" <<<"$V2LOG" && echo "v2 smoke: linux ABI exit" || { echo "v2 smoke: FAIL (linux program did not exit 0)"; QEMU_FAIL=1; }

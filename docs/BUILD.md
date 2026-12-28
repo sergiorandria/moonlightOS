@@ -40,7 +40,7 @@ does exactly this).
 
 ```bash
 make -C userspace        # build/moonsh.elf, build/mem_server.elf, build/console.elf, build/tty.elf, build/vault.elf, build/cryptblk.elf, build/gui.elf, libc objects
-tools/mkinitrd.sh        # repack kernel/initrd_data.c + kernel/initrd.h (initrd order 0-19: mem_server.elf 0, moonsh.elf 1, UNUSED 2, console.elf 3, tty.elf 4, UNUSED 5, net.elf 6, UNUSED 7, vault.elf 8, cryptblk.elf 9, gui.elf 10, native.elf 11, calc/mines/editor/charmap/solitaire/paint/files/browser.elf 12-19)
+tools/mkinitrd.sh        # repack kernel/initrd_data.c + kernel/initrd.h (initrd order 0-22: mem_server.elf 0, moonsh.elf 1, UNUSED 2, console.elf 3, tty.elf 4, UNUSED 5, net.elf 6, UNUSED 7, vault.elf 8, cryptblk.elf 9, gui.elf 10, native.elf 11, calc/mines/editor/charmap/solitaire/paint/files/browser.elf 12-19, qrexec/adminvm/firewall.elf 20-22)
 make -C userspace drivers # freestanding rv64 -Werror compile gates for the driver compartments
 make -C userspace clean
 ```

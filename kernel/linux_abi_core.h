@@ -35,7 +35,10 @@ int linux_abi_active(int tid)
 /* Byte-range validation, model-first: every page the range touches must have
  * a mapping with the rights the direction needs in the caps model (the caps
  * model is the only authority in this kernel - PTEs are never trusted as
- * flags), and the range must live in this thread's user window.
+ * flags), and the range must live in this thread's user window - or in its
+ * private stack window, which is RW+U for the owner only and outside the
+ * caps window for native threads (a native libc sigpending mask on the
+ * stack must validate just like a Linux thread's in-window stack does).
  * v2_send_range_ok cannot be reused here: it is word-granular and capped at
  * V2_MSG_MAX words, which a real string outgrows immediately. Fail closed on
  * overflow. `need` is V2_RIGHT_R for a buffer the kernel reads, V2_RIGHT_W
@@ -47,10 +50,17 @@ static int lin_range_ok(int tid, uintptr_t ua, unsigned long n, unsigned long ne
     unsigned long first, last, vpn;
     if (n == 0)
         return 1;
-    if (ua < V2_U_END)
-        return 0;
     if (ua + n < ua)
         return 0; /* wrapped */
+    if (tid >= 0 && tid < NTHREADS)
+    {
+        unsigned long lo = vm_ustack_lo(tid);
+        unsigned long hi = vm_ustack_hi(tid);
+        if (lo != 0 && ua >= lo && ua + n <= hi)
+            return (need & ~(V2_RIGHT_R | V2_RIGHT_W)) == 0; /* stack is RW, never X */
+    }
+    if (ua < V2_U_END)
+        return 0;
     if (ua + n > V2_U_END + (unsigned long)V2_VPN_SLOTS * 4096UL)
         return 0;
     first = (ua - V2_U_END) >> 12;

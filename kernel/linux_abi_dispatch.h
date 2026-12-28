@@ -186,6 +186,11 @@ int linux_abi_dispatch(int tid)
     case LIN_ACT_SIGPENDING:
         rc = lin_sigpending(tid, t->regs[10], t->regs[11]);
         break;
+    case LIN_ACT_SIGTIMEDWAIT:
+        /* rt_sigtimedwait(set, info, timeout, sigsetsize): dequeue, no
+         * handler runs for a signal taken this way. */
+        rc = lin_sigtimedwait(tid, t->regs[10], t->regs[11], t->regs[12]);
+        break;
     case LIN_ACT_SIGRETURN: {
         /* Restore the interrupted context from the signal frame at sp
          * (info 128B + uc; gregs at frame+296). No sepc advance and no

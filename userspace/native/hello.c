@@ -38,6 +38,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <signal.h>
+#include <errno.h>
 #include <sys/random.h>
 
 #define SAY(s) write(1, s, sizeof(s) - 1)
@@ -47,6 +48,13 @@ static void usr1_handler(int sig)
 {
     (void)sig;
     got_usr1 = 1;
+}
+
+volatile sig_atomic_t got_usr2 = 0;
+static void usr2_handler(int sig)
+{
+    (void)sig;
+    got_usr2 = 1;
 }
 
 int main(int argc, char **argv)
@@ -135,6 +143,38 @@ int main(int argc, char **argv)
         } else {
             printf("NATIVE: handler FAIL\n");
         }
+    }
+
+    /* rt_sigtimedwait: a blocked signal stays pending (handler NOT run),
+     * sigtimedwait dequeues it synchronously with a siginfo, and an empty
+     * zero-timeout wait is -EAGAIN. */
+    {
+        struct sigaction sa;
+        sigset_t set;
+        struct timespec ts = {0, 0};
+        siginfo_t info;
+        int r;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = usr2_handler;
+        sigemptyset(&set);
+        sigaddset(&set, SIGUSR2);
+        memset(&info, 0, sizeof(info));
+        if (sigaction(SIGUSR2, &sa, NULL) == 0 &&
+            sigprocmask(SIG_BLOCK, &set, NULL) == 0 && raise(SIGUSR2) == 0 &&
+            !got_usr2)
+        {
+            r = sigtimedwait(&set, &info, &ts);
+            int r2 = sigtimedwait(&set, &info, &ts);
+            if (r == SIGUSR2 && info.si_signo == SIGUSR2 && !got_usr2 &&
+                ((r2 == -1 && errno == EAGAIN) || r2 == -EAGAIN))
+                printf("NATIVE: sigtimedwait ok\n");
+            else
+                printf("NATIVE: sigtimedwait FAIL r=%d r2=%d signo=%d got=%d\n",
+                       r, r2, info.si_signo, (int)got_usr2);
+        }
+        else
+            printf("NATIVE: sigtimedwait FAIL (setup)\n");
+        sigprocmask(SIG_UNBLOCK, &set, NULL);
     }
 
     /* getrandom: kernel translator proxies vault ENTROPY_REQ blocks

@@ -109,6 +109,10 @@ int main(void)
     run_check("kill -STOP 5", "kill: unsupported by the V2 UABI");
     run_check("nice 5 10", "nice: unsupported by the V2 UABI");
     run_exact("echo $?", "1\n");
+    /* sigtest's raw signal ecalls exist only in the riscv build; the
+     * host-sim shell must refuse loudly (proves the builtin is wired). */
+    run_check("sigtest", "sigtest: native signal syscalls unavailable in this build");
+    run_exact("echo $?", "1\n");
 
     /* 2. Math & Expressions */
     run_exact("calc 2 + 2", "4\n");

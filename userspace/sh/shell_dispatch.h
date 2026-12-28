@@ -116,6 +116,7 @@ static const builtin_cmd_t shell_builtins[] = {
     {"kbd", cmd_kbd, "keyboard driver status", 1},
     {"ps", cmd_ps, "threads + next pick (cooperative dispatch)", 1},
     {"kill", cmd_kill, "[-STOP|-CONT] <tid>  destroy | suspend | resume", 1},
+    {"sigtest", cmd_sigtest, "kernel native signal syscalls (kill/sigpending/dequeue)", 1},
     {"nice", cmd_nice, "<tid> <prio>  retarget priority 0-255 (0 highest)", 1},
     {"mem", cmd_mem, SH_HELP_MEM, 1},
     {"free", cmd_mem, SH_HELP_MEM, 0},
