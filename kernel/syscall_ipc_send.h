@@ -8,6 +8,8 @@
 #ifndef SYSCALL_IPC_SEND_H
 #define SYSCALL_IPC_SEND_H
 
+#include "services.h" /* T_TTY: shell->tty live marker below */
+
 void sys_send(void)
 {
     /* SEND (mirrors V2_C c_send): validate (ep -> range) -> copy
@@ -79,10 +81,10 @@ void sys_send(void)
         ipc_monitor_message_received(ep);
         ipc_monitor_waiter_dequeued(ep);
         static int shell_live_logged = 0;
-        if (!shell_live_logged && cur == 1 && r == 4)
+        if (!shell_live_logged && cur == 1 && r == T_TTY)
         {
             shell_live_logged = 1;
-            kputs("[ipc] send tcb=1 -> 4\n");
+            kputs("[ipc] send tcb=1 -> 21\n");
         }
         else if (boot_log_enabled)
         {
