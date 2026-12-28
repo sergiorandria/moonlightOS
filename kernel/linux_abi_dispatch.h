@@ -227,6 +227,9 @@ int linux_abi_dispatch(int tid)
     case LIN_ACT_PRLIMIT:
         rc = lin_prlimit(tid, t->regs[10], t->regs[11], t->regs[12], t->regs[13]);
         break;
+    case LIN_ACT_GETRANDOM:
+        rc = lin_getrandom(tid, t->regs[10], t->regs[11], t->regs[12]);
+        break;
     case LIN_ACT_KILL:
         /* kill(pid, sig) / tkill(tid, sig): args (a0=target, a1=sig);
          * tgkill(tgid, tid, sig): args (a1=target, a2=sig). */

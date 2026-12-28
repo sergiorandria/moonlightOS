@@ -51,6 +51,23 @@ static void net_tick_wake(void)
  * via the trap.S epilogue with zeroed sepc/sp). */
 void sched_tick(void)
 {
+    /* getrandom wake: a foreign thread parked for a vault entropy reply
+     * becomes runnable when the reply lands in its endpoint queue (the
+     * re-trapped syscall then drains it), or when the vault is recv-
+     * waiting so a not-yet-sent request can hand off. Runs before the
+     * halt guard: in the all-blocked halt the timer disarms, so this
+     * scan is also repeated in halt_no_runnable. */
+    {
+        int gt;
+        for (gt = 0; gt < NTHREADS; gt++) /* bound: NTHREADS */
+        {
+            uctx_t *g = &threads[gt];
+            if (g->grnd_pending && g->state == T_PARKED &&
+                ((g->grnd_inflight && eps[gt].send_len > 0) ||
+                 (!g->grnd_inflight && eps[8].recv_len > 0)))
+                g->state = T_RUNNABLE;
+        }
+    }
     /* Guard: timer interrupt during halt must never return
      * (would corrupt kernel state via trap.S epilogue with
      * zeroed sepc/sp). Schedule a woken thread or re-park. */

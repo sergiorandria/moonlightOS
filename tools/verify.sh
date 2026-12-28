@@ -1040,6 +1040,7 @@ PYEOF
     grep -qF "NATIVE: sigterm ignored" <<<"$V2LOG" && echo "v2 smoke: linux ABI signal ignore" || { echo "v2 smoke: FAIL (SIG_IGN disposition not honoured)"; QEMU_FAIL=1; }
     grep -qF "NATIVE: sigcont ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI sigcont" || { echo "v2 smoke: FAIL (SIGCONT)"; QEMU_FAIL=1; }
     grep -qF "NATIVE: handler ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI handler delivery" || { echo "v2 smoke: FAIL (signal handler not delivered)"; QEMU_FAIL=1; }
+    grep -qF "NATIVE: getrandom ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI getrandom" || { echo "v2 smoke: FAIL (getrandom via vault)"; QEMU_FAIL=1; }
     grep -qF "NATIVE: done" <<<"$V2LOG" && echo "v2 smoke: linux ABI native done" || { echo "v2 smoke: FAIL (native program did not finish)"; QEMU_FAIL=1; }
     grep -qF "LINUX: exit 0" <<<"$V2LOG" && echo "v2 smoke: linux ABI exit" || { echo "v2 smoke: FAIL (linux program did not exit 0)"; QEMU_FAIL=1; }
     grep -qxF "SYSINFO: ok" <<<"$V2LOG" && echo "v2 smoke: introspection snapshot" || { echo "v2 smoke: FAIL (SYSINFO snapshot not delivered — R4.2)"; QEMU_FAIL=1; }

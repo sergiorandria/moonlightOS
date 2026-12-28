@@ -38,6 +38,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <signal.h>
+#include <sys/random.h>
 
 #define SAY(s) write(1, s, sizeof(s) - 1)
 
@@ -134,6 +135,22 @@ int main(int argc, char **argv)
         } else {
             printf("NATIVE: handler FAIL\n");
         }
+    }
+
+    /* getrandom: kernel translator proxies vault ENTROPY_REQ blocks
+     * (resumable park/wake at the syscall boundary). */
+    {
+        unsigned char rb[48];
+        ssize_t r = getrandom(rb, sizeof(rb), 0);
+        int nonzero = 0;
+        unsigned long k;
+        for (k = 0; k < sizeof(rb); k++)
+            if (rb[k] != 0)
+                nonzero = 1;
+        if (r == (ssize_t)sizeof(rb) && nonzero)
+            printf("NATIVE: getrandom ok\n");
+        else
+            printf("NATIVE: getrandom FAIL r=%d\n", (int)r);
     }
 
     /* stdio flushes on exit; exit(2) is translated to a dead thread. */

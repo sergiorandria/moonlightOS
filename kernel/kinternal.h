@@ -71,6 +71,15 @@ typedef struct
     uint64_t sig_flags[64];
     uint64_t sig_masks[64];   /* per-signal sa_mask (first word) */
     int sig_stopped;
+    /* Linux personality getrandom (resumable): a blocking request parks
+     * the thread with sepc rewound to the ecall; sched_tick wakes it
+     * when the vault reply lands in its endpoint queue. */
+    uint64_t grnd_buf;
+    uint64_t grnd_remain;
+    uint64_t grnd_filled;
+    uint64_t grnd_flags;
+    int grnd_pending;
+    int grnd_inflight;
 } uctx_t;
 /* trap.S hardcodes sepc at offset 256 (regs[0..31] at i*8, x0 slot unused).
  * Asserted here (not just kernel.h) because this is the live struct every

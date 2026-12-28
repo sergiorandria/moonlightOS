@@ -36,6 +36,7 @@
 
 #include "elf.h" /* v2_elf_phdr_va: AT_PHDR needs the phdrs' VA */
 #include "ipc.h"
+#include "ipc_deadlock.h" /* ipc_deadlock_wait_end (getrandom wake) */
 #include "kinternal.h"
 #include "klog.h"
 #include "linux_abi.h"

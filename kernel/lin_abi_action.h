@@ -39,6 +39,7 @@ enum
     LIN_ACT_MMAP,
     LIN_ACT_MUNMAP,
     LIN_ACT_KILL,
+    LIN_ACT_GETRANDOM,
 };
 
 /* Linux returns the error as a negative value in a0 (not a flag register). */
@@ -109,6 +110,8 @@ static inline int lin_abi_action(uint64_t nr)
     case LIN_SYS_TKILL:
     case LIN_SYS_TGKILL:
         return LIN_ACT_KILL;
+    case LIN_SYS_GETRANDOM:
+        return LIN_ACT_GETRANDOM;
     default:
         return LIN_ACT_UNKNOWN;
     }

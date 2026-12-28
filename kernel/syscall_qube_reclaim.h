@@ -42,6 +42,8 @@ unsigned long v2_tid_reclaim(unsigned long t)
     threads[t].sig_pending = 0;
     threads[t].sig_ignored = 0;
     threads[t].sig_stopped = 0;
+    threads[t].grnd_pending = 0;
+    threads[t].grnd_inflight = 0;
     threads[t].personality = 0;
     qube_of[t] = 0;
     v2_sfence_all();

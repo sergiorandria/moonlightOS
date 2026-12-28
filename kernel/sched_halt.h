@@ -48,10 +48,39 @@ __attribute__((noreturn)) void halt_no_runnable(void)
         if (n >= 0)
             enter_thread(n);
     }
+    /* getrandom wake: a reply queued since the park disarmed the timer
+     * (idle path below clears STIE, so sched_tick's scan may never run
+     * again). Settling it here is the only wake source in that state. */
+    {
+        int gt;
+        for (gt = 0; gt < NTHREADS; gt++) /* bound: NTHREADS */
+        {
+            uctx_t *g = &threads[gt];
+            if (g->grnd_pending && g->state == T_PARKED &&
+                ((g->grnd_inflight && eps[gt].send_len > 0) ||
+                 (!g->grnd_inflight && eps[8].recv_len > 0)))
+                g->state = T_RUNNABLE;
+        }
+        {
+            int n = pick_next();
+            if (n >= 0)
+                enter_thread(n);
+        }
+    }
+    int grnd_out = 0;
     asm volatile("csrr %0, sie" : "=r"(sie_v));
     /* Idle = at least one thread parked in WAIT, i.e. an external IRQ can
-     * still make progress. Without one this is a genuine deadlock. */
-    idle = halt_has_irq_waiter();
+     * still make progress. Without one this is a genuine deadlock. An
+     * outstanding getrandom also disqualifies idle: its vault peer may be
+     * merely runnable (not IRQ-waiting), and disarming the timer here
+     * would strand both (the reply-wake scan lives on the tick). */
+    {
+        int gt;
+        for (gt = 0; gt < NTHREADS; gt++) /* bound: NTHREADS */
+            if (threads[gt].grnd_pending)
+                grnd_out = 1;
+    }
+    idle = halt_has_irq_waiter() && !grnd_out;
     if (idle)
     {
         static int idle_announced = 0;
@@ -61,7 +90,7 @@ __attribute__((noreturn)) void halt_no_runnable(void)
             kputs("IDLE: all threads waiting; cpu parked for an interrupt\n");
         }
     }
-    else
+    else if (!grnd_out)
     {
         asm volatile("csrr %0, sip" : "=r"(sip_v));
         asm volatile("csrr %0, sstatus" : "=r"(sst_v));
@@ -122,6 +151,13 @@ __attribute__((noreturn)) void halt_no_runnable(void)
     {
         sbi_set_timer(~0UL);
         asm volatile("csrc sie, %0" ::"r"(SIE_MASK_STIE) : "memory"); /* clear STIE only, keep SEIE for IRQ wake */
+    }
+    else if (grnd_out)
+    {
+        /* getrandom in flight: keep the 10 ms tick armed so sched_tick's
+         * wake scan + halt-guard pick can run the vault peer, then the
+         * waiter. No dump: this is progress, not a wedge. */
+        sbi_set_timer(rdtime() + v2_tick_delta());
     }
     else
     {

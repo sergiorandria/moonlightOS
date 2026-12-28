@@ -234,4 +234,133 @@ static int64_t lin_kill(int tid, uint64_t pid_arg, uint64_t sig)
 }
 
 
+/* getrandom(buf, len, flags): vault ENTROPY_REQ service (EP8, tag 12),
+ * 32 fresh DRBG bytes per reply. Resumable: a blocking request that
+ * cannot complete now parks the thread with sepc rewound to the ecall
+ * (sched_tick wakes it when the reply lands; the re-trap drains it).
+ * GRND_NONBLOCK returns -EAGAIN instead of parking and keeps the
+ * pending state so the next call drains the in-flight reply. */
+static int lin_grnd_take(int tid, uint64_t *words)
+{
+    v2_ep_t *e = &eps[tid];
+    v2_slot_t slot;
+    unsigned long snd;
+    if (e->send_len == 0)
+        return 0;
+    if (v2_q_take_send(e, &slot) != V2_OK)
+        return 0;
+    snd = slot.sender;
+    if (snd < (unsigned long)NTHREADS && threads[snd].state == T_BLOCKED &&
+        threads[snd].wait_kind == V2_WK_SEND)
+    {
+        asm volatile("csrc sie, %0" ::"r"(SIE_MASK_STIE_SEIE) : "memory");
+        if (threads[snd].state == T_BLOCKED && threads[snd].wait_kind == V2_WK_SEND)
+        {
+            threads[snd].state = T_RUNNABLE;
+            threads[snd].wait_kind = V2_WK_NONE;
+            ipc_deadlock_wait_end((int)snd);
+            threads[snd].regs[10] = (uint64_t)V2_OK;
+        }
+        asm volatile("csrs sie, %0" ::"r"(SIE_MASK_STIE_SEIE) : "memory");
+    }
+    if (slot.len != 4u || snd != 8u || qube_of[snd] != 6u)
+        return 0; /* foreign/short: dropped, never trusted */
+    for (unsigned long k = 0; k < 4u; k++) /* bound: 4 (reply words) */
+        words[k] = slot.words[k];
+    return 1;
+}
+
+static int64_t lin_getrandom(int tid, uint64_t buf, uint64_t len, uint64_t flags)
+{
+    uctx_t *t = &threads[tid];
+    const uint64_t req[1] = {12u}; /* ENTROPY_REQ */
+    if (flags & ~7u) /* NONBLOCK | RANDOM | INSECURE */
+        return lin_abi_err(LIN_EINVAL);
+    if (!t->grnd_pending)
+    {
+        if (len == 0u)
+            return 0;
+        if (!lin_range_ok(tid, (uintptr_t)buf, (unsigned long)len, V2_RIGHT_W))
+            return lin_abi_err(LIN_EFAULT);
+        t->grnd_buf = buf;
+        t->grnd_remain = len;
+        t->grnd_filled = 0;
+        t->grnd_flags = flags;
+        t->grnd_pending = 1;
+        t->grnd_inflight = 0;
+    }
+    for (;;)
+    {
+        uint64_t words[4];
+        if (lin_grnd_take(tid, words))
+        {
+            uint8_t tmp[32];
+            unsigned long chunk = t->grnd_remain < 32u ? (unsigned long)t->grnd_remain : 32u;
+            unsigned long k;
+            t->grnd_inflight = 0;
+            for (k = 0; k < chunk; k++) /* bound: 32 (entropy block) */
+                tmp[k] = (uint8_t)(words[k >> 3] >> (8u * (k & 7u)));
+            u_write_bytes(tmp, (uintptr_t)(t->grnd_buf + t->grnd_filled), chunk);
+            t->grnd_filled += chunk;
+            t->grnd_remain -= chunk;
+            if (t->grnd_remain == 0u)
+            {
+                uint64_t done = t->grnd_filled;
+                t->grnd_pending = 0;
+                return (int64_t)done;
+            }
+        }
+        if (!t->grnd_inflight)
+        {
+            /* Send with direct handoff: a bare v2_q_send would strand the
+             * request in the queue while the vault sits recv-parked on
+             * EP8 (nobody wakes it). Mirrors sys_send's waiter handoff;
+             * the stamp (sender tid + qube) is preserved for the vault. */
+            unsigned long wr;
+            int sent = 0;
+            if (v2_q_take_waiter(&eps[8], &wr) == V2_OK && wr < (unsigned long)NTHREADS)
+            {
+                unsigned long cap = (unsigned long)threads[wr].ipc_cap;
+                unsigned long nw = 1u < cap ? 1u : cap;
+                u_copy_out_to(wr, threads[wr].ipc_ptr, req, nw);
+                threads[wr].regs[10] = (uint64_t)nw;
+                threads[wr].regs[11] = (uint64_t)tid;
+                threads[wr].regs[12] = (uint64_t)qube_of[tid];
+                threads[wr].regs[13] = 0;
+                asm volatile("csrc sie, %0" ::"r"(SIE_MASK_STIE_SEIE) : "memory");
+                threads[wr].state = T_RUNNABLE;
+                threads[wr].wait_kind = V2_WK_NONE;
+                ipc_deadlock_wait_end((int)wr);
+                asm volatile("csrs sie, %0" ::"r"(SIE_MASK_STIE_SEIE) : "memory");
+                sent = 1;
+            }
+            if (!sent)
+            {
+                /* No waiter: never queue the request (a queued kernel
+                 * send would be dropped by the vault's recv gate, which
+                 * requires sender QX the Linux child does not hold).
+                 * Park instead; sched_tick wakes us when the vault is
+                 * recv-waiting on EP8 (or a stale reply is queued). */
+                if (t->grnd_flags & 1u)
+                    return lin_abi_err(LIN_EAGAIN);
+            }
+            else
+            {
+                t->grnd_inflight = 1;
+                continue; /* take may succeed if a stale reply was queued */
+            }
+        }
+        /* Request in flight, no reply yet. */
+        if (t->grnd_flags & 1u) /* GRND_NONBLOCK */
+            return lin_abi_err(LIN_EAGAIN);
+        t->state = T_PARKED; /* sepc stays at the ecall: re-trap on wake */
+        {
+            int n = pick_next();
+            if (n < 0)
+                halt_no_runnable();
+            enter_thread(n); /* noreturn */
+        }
+    }
+}
+
 #endif /* LINUX_ABI_SHIMS_H */

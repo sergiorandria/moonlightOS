@@ -133,6 +133,8 @@ __attribute__((noreturn)) static void lin_exit(int tid, uint64_t code)
     threads[tid].sig_pending = 0;
     threads[tid].sig_ignored = 0;
     threads[tid].sig_stopped = 0;
+    threads[tid].grnd_pending = 0;
+    threads[tid].grnd_inflight = 0;
     threads[tid].personality = 0;
     int n = pick_next();
     if (n < 0)
