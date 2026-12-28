@@ -175,7 +175,7 @@ build/firewall.elf: firewall/v2_main.c $(wildcard firewall/v2_main_*.h) firewall
 # dhcp.c), so name those translation units and their headers as deps or a
 # stack fix silently links the previous ELF.
 build/net.elf: net/v2_main.c $(wildcard net/v2_main_*.h) $(wildcard net/sock_*.h) $(wildcard net/stack_*.h) net/net_start.S v2_user.ld net/stack.c net/sock.c \
-               net/arp_cache.c $(wildcard net/arp_cache_*.h) net/dns.c net/dhcp.c $(wildcard net/dhcp_*.h) net/arp.h net/arp_cache.h \
+               net/arp_cache.c $(wildcard net/arp_cache_*.h) net/dns.c $(wildcard net/dns_*.h) net/dhcp.c $(wildcard net/dhcp_*.h) net/arp.h net/arp_cache.h \
                net/cksum.h net/dhcp.h net/dns.h net/eth.h net/icmp.h net/ip.h \
                net/ipv6.h net/sock.h net/stack.h $(wildcard net/tcp_*.h) net/tcp.h net/udp.h \
                ../kernel/qube.h
