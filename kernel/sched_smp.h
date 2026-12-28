@@ -85,10 +85,8 @@ __attribute__((noreturn)) void smp_first_enter(void)
 {
     int n;
     spinlock_acquire(&v2_bkl);
-    /* Boot demo ran in tid0's ctx from S-mode (kernel sepc pollution);
-     * restore its user entry under the lock before anyone can pick it. */
-    threads[0].regs[2] = u_sp[0];
-    threads[0].sepc = (uint64_t)user_a_main;
+    /* Tid 0 starts parked with sepc 0 (no in-kernel payload runs there);
+     * pick_next only enters runnable threads. */
     n = pick_next();
     if (n >= 0)
         enter_thread(n); /* releases BKL, noreturn */

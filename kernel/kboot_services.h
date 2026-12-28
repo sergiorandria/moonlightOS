@@ -6,24 +6,13 @@
 #ifndef KBOOT_SERVICES_H
 #define KBOOT_SERVICES_H
 
-    /* Thread 0: compositor client demo. It sends WM calls to the display
-     * server and blocks on the reply, so it cannot spin; it stays parked
-     * only after its demo completes. */
-    threads[0].regs[2] = u_sp[0];
-    threads[0].sepc = (uint64_t)user_a_main;
-    threads[0].state = T_RUNNABLE;
-    threads[1].regs[2] = u_sp[1];
-    threads[1].sepc = (uint64_t)user_b_main;
-    threads[1].state = T_RUNNABLE;
+    /* Thread 2 starts on the in-kernel mem_server fallback; the spawn below
+     * overwrites its entry with the real mem_server ELF on success. Tids 0
+     * and 1 stay parked until their spawns claim them (tid 1 = shell), and
+     * tid 7 is the reserved T_DEAD on-demand spawn slot (see kboot_threads.h). */
     threads[2].regs[2] = u_sp[2];
     threads[2].sepc = (uint64_t)mem_server_main;
     threads[2].state = T_RUNNABLE;
-    /* Thread 7 is the scratch slot: it keeps the in-kernel capability demo
-     * (CAP/OK/DU/NP markers) that thread 3 ran before the S2 brokers took
-     * threads 3-4 (and the S3 packet plane takes threads 5-6). */
-    threads[7].regs[2] = u_sp[7];
-    threads[7].sepc = (uint64_t)test_cap_thread;
-    threads[7].state = T_RUNNABLE;
     /* Capture every spawn result: the services-up marker below is printed
      * ONLY if all seven succeed. The return values used to be discarded, so
      * "Services: ... up" claimed success even when a spawn had failed. */

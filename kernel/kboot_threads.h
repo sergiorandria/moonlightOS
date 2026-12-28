@@ -16,7 +16,7 @@
          * launch fail with V2_ERR_OVERFLOW while the table still looks
          * half empty. A dead slot has no sepc, which is correct - the app
          * ELF load sets both the entry and the stack pointer. */
-        threads[i].state = (i >= T_APP_FIRST) ? T_DEAD : T_PARKED;
+        threads[i].state = (i >= T_APP_FIRST || i == 7) ? T_DEAD : T_PARKED; /* tid 7: reserved on-demand spawn slot */
         threads[i].ipc_ptr = 0;
         threads[i].ipc_cap = 0;
         threads[i].notify = 0;

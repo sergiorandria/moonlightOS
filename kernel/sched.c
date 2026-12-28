@@ -13,7 +13,7 @@
 #include "power.h" /* v2_machine_reset: halt watchdog escalation */
 #include "sched_pick.h" /* pure pick model (Isabelle V2_A bridge) */
 #include "spinlock.h"   /* v2_bkl: SMP step-1 big kernel lock */
-#include "uentry.h"     /* user_a_main (tid0 reset in smp_first_enter) */
+#include "uentry.h"     /* mem_server_main fallback entry */
 #include "services.h" /* T_GUI: the tray-clock wake target */
 
 #include "sched_state.h"

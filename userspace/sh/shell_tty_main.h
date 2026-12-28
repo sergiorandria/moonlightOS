@@ -16,11 +16,11 @@
  * rides the same TTY stream as the banner; boot liveness probes still use
  * V2_PUTC because they run before the TTY has any output to emit.
  *
- * R1.1 (private per-thread stacks) is NO LONGER probed from this thread:
- * a cross-thread read traps and the kernel retires the offender, which
- * would park the shell before its prompt. The probe now runs in the
- * kernel's throwaway U-mode scratch thread (kernel/user.c test_cap_thread,
- * tid 7), whose retirement is harmless. See tools/verify.sh for the pins. */
+ * R1.1 (private per-thread stacks) is not probed from this thread: a
+ * cross-thread read traps and the kernel retires the offender, which would
+ * park the shell before its prompt. Tid 7 is reserved T_DEAD at boot as the
+ * on-demand spawn slot (see shell_linux.h), so `linux` has a free slot
+ * without endangering the shell. */
 
 /*
  * Shell main entry point

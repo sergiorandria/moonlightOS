@@ -1,4 +1,4 @@
-/* v2 U-mode payloads (Stage 2; display demo S4d/S4e). Freestanding, linked
+/* v2 U-mode payloads: the in-kernel mem_server fallback. Freestanding, linked
  * into .utext/.ustack.
  * CONSTRAINT (Stage-1, documented): no string literals, no globals here.
  * Literals would land in kernel .rodata (U=0, fault on U access) and gp
@@ -7,19 +7,9 @@
  * with per-process gp + private rodata.
  *
  * Contents:
- *  - user_a_main (thread 0): compositor client demo. Sends WM_CREATE,
- *    WM_FILL, WM_TITLE, WM_TEXT and COMPOSE to the display server (tid 10),
- *    then WM_DESTROY for both windows so the desktop starts clean, and parks
- *    after the final reply; the server prints the success marker.
- *  - user_b_main (thread 1 fallback): the V2_C ping-pong responder, used only
- *    when shell.elf fails to spawn. The shipped image runs the shell, so no
- *    peer sends it a ping.
  *  - mem_server_main (thread 2 fallback): liveness-only responder, used only
- *    when mem_server.elf fails to spawn.
- *  - test_cap_thread (thread 7): capability demo plus the R1.1 cross-thread
- *    stack probe.
- * The retired in-kernel ping-pong transcript stays pinned by
- * tests/test_v2ipc.c and the V2_C.thy demos instead of a boot marker.
+ *    when mem_server.elf fails to spawn (kboot sets its sepc first and the
+ *    ELF spawn overwrites it on success).
  *
  * Message bytes travel only via the kernel endpoint (copy IN + copy OUT).
  * Each thread runs on its own private stack window (R1.1, one window per tid
@@ -38,7 +28,5 @@
 
 #include "user_defs.h"
 #include "user_ecall.h"
-#include "user_a.h"
-#include "user_b.h"
 #include "user_cap.h"
 #include "user_stacks.h"
