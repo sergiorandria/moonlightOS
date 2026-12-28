@@ -264,7 +264,6 @@ run_test test_dma_window bash -c "gcc -Wall -Wextra -Werror -I kernel -o /tmp/te
 # K12: frame copy span is bounded to one frame (4 KB).
 run_test test_frame_copy bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_frame_copy tests/test_frame_copy.c 2>&1 && /tmp/test_frame_copy"
 run_test test_net_stack bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_net_stack tests/test_net_stack.c 2>&1 && /tmp/test_net_stack"
-run_test test_stub_drivers bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_stub_drivers tests/test_stub_drivers.c 2>&1 && /tmp/test_stub_drivers"
 run_test test_input bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_input tests/test_input.c 2>&1 && /tmp/test_input"
 run_test test_virtio_input bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_virtio_input tests/test_virtio_input.c 2>&1 && /tmp/test_virtio_input"
 run_test test_driver_bounds bash -c "gcc -Wall -Wextra -Werror -I userspace/abi -o /tmp/test_driver_bounds tests/test_driver_bounds.c 2>&1 && /tmp/test_driver_bounds"

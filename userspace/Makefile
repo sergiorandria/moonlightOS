@@ -27,18 +27,10 @@ LIBC_OBJS = $(patsubst src/%.c,build/src/%.o,$(filter %.c,$(LIBC_SRCS))) \
 
 DRIVERS = drivers/block.c drivers/virtio_net.c drivers/vga.c \
           drivers/uart.c drivers/timer.c \
-          drivers/rtc.c drivers/power.c drivers/gpio.c \
-          drivers/virtio_scsi.c drivers/virtio_gpu.c drivers/virtio_sound.c \
-          drivers/virtio_9p.c drivers/usb_xhci.c drivers/virtio_balloon.c \
-          drivers/virtio_vsock.c drivers/virtio_fs.c drivers/virtio_console.c
+          drivers/rtc.c drivers/power.c
 DRV_OBJ = build/drivers/block.o build/drivers/virtio_net.o build/drivers/vga.o \
           build/drivers/uart.o build/drivers/timer.o \
-          build/drivers/rtc.o build/drivers/power.o build/drivers/gpio.o \
-          build/drivers/virtio_scsi.o build/drivers/virtio_gpu.o \
-          build/drivers/virtio_sound.o build/drivers/virtio_9p.o \
-          build/drivers/usb_xhci.o build/drivers/virtio_balloon.o \
-          build/drivers/virtio_vsock.o build/drivers/virtio_fs.o \
-          build/drivers/virtio_console.o
+          build/drivers/rtc.o build/drivers/power.o
 # Drivers are freestanding compartments: same discipline as ELFs, plus the
 # kernel headers they validate caps against. -Werror: a driver warning is a
 # production defect (an OOB or sign bug here escapes the compartment).
@@ -224,7 +216,7 @@ build/gui.elf: gui/gui_hw.c $(wildcard gui/gui_hw_*.h) gui/compositor.c $(wildca
 # including the __riscv transport paths host tests never execute.)
 drivers: $(DRV_OBJ)
 
-build/drivers/%.o: drivers/%.c drivers/virtio_mmio.h drivers/stub_mmio.h $(wildcard drivers/block_*.h) $(wildcard drivers/virtio_net_*.h) $(wildcard drivers/uart_*.h) $(wildcard drivers/rtc_*.h) $(wildcard drivers/timer_*.h) $(wildcard drivers/vga_*.h)
+build/drivers/%.o: drivers/%.c drivers/virtio_mmio.h $(wildcard drivers/block_*.h) $(wildcard drivers/virtio_net_*.h) $(wildcard drivers/uart_*.h) $(wildcard drivers/rtc_*.h) $(wildcard drivers/timer_*.h) $(wildcard drivers/vga_*.h)
 	@mkdir -p build/drivers
 	$(CC) $(CFLAGS_DRV) -c $< -o $@
 	ls -lh $@
