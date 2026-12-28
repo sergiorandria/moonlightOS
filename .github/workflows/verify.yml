@@ -31,6 +31,7 @@ jobs:
           curl -fsSL https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz -o /tmp/zig.tar.xz
           sudo tar -xJf /tmp/zig.tar.xz -C /opt
           echo "/opt/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"
+          export PATH="/opt/zig-x86_64-linux-0.17.1:$PATH"
           zig version
       - name: Report toolchain versions (R5.4 drift guard)
         run: |
@@ -39,6 +40,7 @@ jobs:
           ld.lld --version | head -1
           gcc --version | head -1
           qemu-system-riscv64 --version | head -1
+          zig version
           # The clang/lld major is pinned above. Minor-version drift within
           # LLVM 23 can still change emitted bytes (§1e2); this log makes
           # that visible instead of failing as an unexplained stale blob.
