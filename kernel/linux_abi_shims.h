@@ -219,7 +219,7 @@ static int64_t lin_kill(int tid, uint64_t pid_arg, uint64_t sig)
         target = (int)pid_arg - 1;
     }
     t = &threads[target];
-    if (t->personality != LINUX_PERSONALITY || t->state == T_DEAD)
+    if (t->state == T_DEAD)
         return lin_abi_err(LIN_ESRCH);
     if (sig == 0u)
         return 0;
@@ -361,6 +361,49 @@ static int64_t lin_getrandom(int tid, uint64_t buf, uint64_t len, uint64_t flags
             enter_thread(n); /* noreturn */
         }
     }
+}
+
+/* Personality-independent signal syscalls for native Moonlight-libc
+ * threads (trap default arm, kernel_sig_syscall). The libc signal layer
+ * polls the kernel pending set at yield boundaries: kill/tkill/tgkill
+ * enqueue into threads[target].sig_pending (delivery is the caller's
+ * libc, via rt_sigtimedwait dequeue below), rt_sigpending reports it,
+ * rt_sigtimedwait dequeues the lowest pending signal in the caller's
+ * set (0 when none: the libc spins/yields on top). Returns the syscall
+ * result (signal number, byte count semantics per the callers in
+ * signal_deliver.h/signal_wait.h), negative errno on failure. */
+long kernel_sig_syscall(uint64_t sys)
+{
+    uctx_t *t = &threads[cur];
+    if (sys == (uint64_t)LIN_SYS_KILL)
+        return lin_kill(cur, t->regs[10], t->regs[11]);
+    if (sys == (uint64_t)LIN_SYS_TKILL)
+        return lin_kill(cur, t->regs[10], t->regs[11]);
+    if (sys == (uint64_t)LIN_SYS_TGKILL)
+        return lin_kill(cur, t->regs[11], t->regs[12]);
+    if (sys == (uint64_t)LIN_SYS_RT_SIGPENDING)
+        return lin_sigpending(cur, t->regs[10], 8u);
+    if (sys == (uint64_t)LIN_SYS_RT_SIGTIMEDWAIT)
+    {
+        uint64_t mask = ~0ULL;
+        uint64_t sig;
+        if (t->regs[10] != 0)
+        {
+            if (!lin_range_ok(cur, (uintptr_t)t->regs[10], 8, V2_RIGHT_R))
+                return lin_abi_err(LIN_EFAULT);
+            u_read_bytes(&mask, (uintptr_t)t->regs[10], 8);
+        }
+        for (sig = 1u; sig <= 64u; sig++)
+        {
+            if ((t->sig_pending & mask) & (1ULL << (sig - 1u)))
+            {
+                t->sig_pending &= ~(1ULL << (sig - 1u));
+                return (long)sig;
+            }
+        }
+        return 0;
+    }
+    return lin_abi_err(LIN_ENOSYS);
 }
 
 #endif /* LINUX_ABI_SHIMS_H */

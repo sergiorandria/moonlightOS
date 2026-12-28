@@ -86,6 +86,7 @@
 #define LIN_SYS_SET_ROBUST_LIST 99  /* (head, len) -> 0 */
 #define LIN_SYS_RT_SIGACTION 134    /* (sig, act, old, sigsetsize) */
 #define LIN_SYS_RT_SIGPENDING 136
+#define LIN_SYS_RT_SIGTIMEDWAIT 137
 #define LIN_SYS_RT_SIGRETURN 139
 #define LIN_SYS_RT_SIGPROCMASK 135  /* (how, set, old, sigsetsize) -> 0 */
 #define LIN_SYS_UNAME 160           /* (buf) -> 0, fills 6 x 65 bytes */
