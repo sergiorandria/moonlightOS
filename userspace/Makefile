@@ -156,7 +156,7 @@ build/mem_server.elf: mem_server/v2_main.c lib/v2_start.S v2_user.ld
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ mem_server/v2_main.c lib/v2_start.S
 	ls -lh $@
 
-build/qrexec.elf: qrexec_server/v2_main.c qrexec_server/qrexec_start.S v2_user.ld
+build/qrexec.elf: qrexec_server/v2_main.c $(wildcard qrexec_server/v2_main_*.h) qrexec_server/qrexec_start.S v2_user.ld
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ qrexec_server/v2_main.c qrexec_server/qrexec_start.S
 	ls -lh $@
