@@ -211,10 +211,13 @@ int main(void)
     CHECK(lin_abi_syscall_name(LIN_SYS_CLOSE)[0] == '\0');
     CHECK(lin_abi_syscall_name(80)[0] == 'f'); /* fstat still reports */
 
-    /* Anything else is -ENOSYS: getrandom(278) stays untranslated because
-     * there is no CSPRNG behind it, and borrowing one at random would be a
-     * worse answer than an honest refusal. */
-    CHECK(lin_abi_action(278) == LIN_ACT_UNKNOWN);
+    /* getrandom(278) is translated (vault ENTROPY_REQ via the resumable
+     * translator path); genuinely unhandled numbers stay -ENOSYS. */
+    CHECK(lin_abi_action(278) == LIN_ACT_GETRANDOM);
+    CHECK(lin_abi_action(LIN_SYS_KILL) == LIN_ACT_KILL);
+    CHECK(lin_abi_action(LIN_SYS_TGKILL) == LIN_ACT_KILL);
+    CHECK(lin_abi_action(LIN_SYS_RT_SIGRETURN) == LIN_ACT_SIGRETURN);
+    CHECK(lin_abi_action(LIN_SYS_RT_SIGPENDING) == LIN_ACT_SIGPENDING);
     CHECK(lin_abi_action(0) == LIN_ACT_UNKNOWN);
     CHECK(lin_abi_action(0xFFFFFFFFFFFFFFFFULL) == LIN_ACT_UNKNOWN);
 
@@ -222,8 +225,8 @@ int main(void)
      * personality that shadowed one would change the native ABI. */
     {
         static const uint64_t claimed[] = {17,  56,  57,  63,  64,  66,  93,  94,  96,  99,  113, 114,
-                                          124, 134, 135, 160, 172, 174, 175, 176, 177, 178, 214, 215,
-                                          222, 226, 261};
+                                          124, 129, 130, 131, 134, 135, 136, 139, 160, 172, 174, 175,
+                                          176, 177, 178, 214, 215, 222, 226, 261, 278};
         for (unsigned i = 0; i < sizeof(claimed) / sizeof(claimed[0]); i++)
             CHECK(!lin_abi_shadows_native(claimed[i]));
         /* Sanity on the helper itself: the whole native range is 0..9. */
