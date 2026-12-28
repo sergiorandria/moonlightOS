@@ -138,6 +138,8 @@ void vault_main(void)
 
 #include "v2_main_random.h"
 
+#include "v2_main_entropy.h"
+
 #include "v2_main_unwrap.h"
 
 #include "v2_main_rewrap.h"

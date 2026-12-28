@@ -46,6 +46,7 @@
 #define RNG_TID 8
 #define RNG_EP 8
 #define RANDOM_REQ 11
+#define ENTROPY_REQ 12
 #define R_DENY (-1L)
 
 #define RNG_UVA 0x80A00000UL
