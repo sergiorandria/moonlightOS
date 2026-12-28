@@ -418,8 +418,10 @@ static int64_t lin_sigtimedwait(int tid, uint64_t set, uint64_t info,
     return (int64_t)sig;
 }
 
-/* Personality-independent signal syscalls for native Moonlight-libc
- * threads (trap default arm, kernel_sig_syscall). The libc signal layer
+/* Personality-independent identity + signal syscalls for native
+ * Moonlight-libc threads (trap default arm, kernel_sig_syscall).
+ * getpid/gettid answer tid+1 - the pid lin_kill targets, and the key
+ * libc's per-thread errno slots use. The libc signal layer
  * polls the kernel pending set at yield boundaries: kill/tkill/tgkill
  * enqueue into threads[target].sig_pending (delivery is the caller's
  * libc, via rt_sigtimedwait dequeue below), rt_sigpending reports it,
@@ -430,6 +432,8 @@ static int64_t lin_sigtimedwait(int tid, uint64_t set, uint64_t info,
 long kernel_sig_syscall(uint64_t sys)
 {
     uctx_t *t = &threads[cur];
+    if (sys == (uint64_t)LIN_SYS_GETPID || sys == (uint64_t)LIN_SYS_GETTID)
+        return (long)cur + 1; /* the pid lin_kill targets; errno keys on it */
     if (sys == (uint64_t)LIN_SYS_KILL)
         return lin_kill(cur, t->regs[10], t->regs[11]);
     if (sys == (uint64_t)LIN_SYS_TKILL)

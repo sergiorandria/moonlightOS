@@ -208,6 +208,13 @@ static inline int cmd_sigtest(int argc, char **argv)
     if (!stage && sh_sig_ecall(129, 0, 0, 0) != 0) stage = 10;
     if (!stage && sh_sig_ecall(129, 9999, 10, 0) != -3) stage = 11;
     if (!stage && sh_sig_ecall(129, 0, 99, 0) != -22) stage = 12;
+    /* Identity: getpid/gettid answer tid+1=2 here, and that value is a
+     * working kill target (not just a printed number). */
+    r = sh_sig_ecall(172, 0, 0, 0);
+    if (!stage && r != 2) stage = 13;
+    if (!stage && sh_sig_ecall(178, 0, 0, 0) != 2) stage = 14;
+    if (!stage && sh_sig_ecall(129, r, 10, 0) != 0) stage = 15;
+    if (!stage && sh_sig_ecall(137, 0, 0, 0) != 10) stage = 16;
     if (stage)
     {
         sh_puts("SIGTEST: FAIL stage ");

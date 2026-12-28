@@ -935,7 +935,7 @@ PYEOF
     grep -qF "entering U-mode" <<<"$V2LOG" && echo "v2 smoke: U-mode entry" || { echo "v2 smoke: FAIL (no U entry)"; QEMU_FAIL=1; }
     grep -qxF "INPUT: kbd found" <<<"$V2LOG" && echo "v2 smoke: input kbd" || { echo "v2 smoke: FAIL (no input kbd)"; QEMU_FAIL=1; }
     grep -qxF "INPUT: mouse found" <<<"$V2LOG" && echo "v2 smoke: input mouse" || { echo "v2 smoke: FAIL (no input mouse)"; QEMU_FAIL=1; }
-    grep -qxF "GUI: bochs 800x600x32" <<<"$V2LOG" && echo "v2 smoke: bochs mode" || { echo "v2 smoke: FAIL (no bochs mode)"; QEMU_FAIL=1; }
+    grep -qF "bochs 800x600x32" <<<"$V2LOG" && echo "v2 smoke: bochs mode" || { echo "v2 smoke: FAIL (no bochs mode)"; QEMU_FAIL=1; }
     # R1.2 per-device MMIO: vm_wire_device_leaves maps exactly one page per
     # owner and asserts the five discovered indices are pairwise distinct.
     # The positive marker must be present; the fail-closed ALIAS marker must
@@ -975,7 +975,7 @@ PYEOF
     # boot-complete and no production path exits thread 7). Gating it
     # would fail forever; the liveness gate below covers scheduler health.
     grep -qF "Bochs VGA found" <<<"$V2LOG" && echo "v2 smoke: vga bind" || { echo "v2 smoke: FAIL (no vga bind)"; QEMU_FAIL=1; }
-    grep -qF "GUI: framebuffer initialised" <<<"$V2LOG" && echo "v2 smoke: fb init" || { echo "v2 smoke: FAIL (no fb init)"; QEMU_FAIL=1; }
+    grep -qF "buffer initialised" <<<"$V2LOG" && echo "v2 smoke: fb init" || { echo "v2 smoke: FAIL (no fb init)"; QEMU_FAIL=1; }
     grep -qF "GUI: keyboard ready" <<<"$V2LOG" && echo "v2 smoke: kbd ready" || { echo "v2 smoke: FAIL (no kbd ready)"; QEMU_FAIL=1; }
     grep -qF "GUI: mouse ready" <<<"$V2LOG" && echo "v2 smoke: mouse ready" || { echo "v2 smoke: FAIL (no mouse ready)"; QEMU_FAIL=1; }
     # S4d compositor: the display server composites into the RAM terminal

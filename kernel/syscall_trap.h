@@ -146,11 +146,15 @@ void s_trap_handler(uint64_t cause, uctx_t *ctx)
          * every V2 handler on purpose - a personality may never shadow a
          * native number - and only reached by a7 values 10+, which native
          * threads never issue, so the native path is unchanged. */
-        else if (sys >= 129u && sys <= 137u && !linux_abi_active(cur))
+        else if (((sys >= 129u && sys <= 137u) || sys == LIN_SYS_GETPID ||
+                  sys == LIN_SYS_GETTID) &&
+                 !linux_abi_active(cur))
         {
-            /* Native-libc signal syscalls (kill/tkill/tgkill/sigpending/
-             * sigtimedwait): personality-independent kernel pending set,
-             * delivered by the caller's libc at yield boundaries. */
+            /* Native-libc identity + signal syscalls (getpid/gettid =
+             * tid+1, kill/tkill/tgkill/sigpending/sigtimedwait):
+             * personality-independent kernel pending set, delivered by
+             * the caller's libc at yield boundaries. Without the identity
+             * pair a native getpid fell through returning its arg (0). */
             long rc = kernel_sig_syscall(sys);
             threads[cur].sepc += 4;
             threads[cur].regs[10] = (uint64_t)rc;

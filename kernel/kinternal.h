@@ -431,7 +431,7 @@ void frame_teardown_owned(unsigned long owner, unsigned long frame);
 int pick_next(void);
 __attribute__((noreturn)) void enter_thread(int id);
 __attribute__((noreturn)) void halt_no_runnable(void);
-long kernel_sig_syscall(uint64_t sys); /* kill/tkill/tgkill/sigpending/sigtimedwait for native threads (linux_abi_shims.h) */
+long kernel_sig_syscall(uint64_t sys); /* getpid/gettid + kill/tkill/tgkill/sigpending/sigtimedwait for native threads (linux_abi_shims.h) */
 __attribute__((noreturn)) void u_enter(uctx_t *ctx, unsigned long trap_top,
                                        unsigned long hart_state); /* trap.S */
 
