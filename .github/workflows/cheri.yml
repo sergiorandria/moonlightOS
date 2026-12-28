@@ -92,9 +92,15 @@ jobs:
           file kernel/build/moonlight.elf
           riscv64-unknown-elf-readelf -h kernel/build/moonlight.elf 2>/dev/null | head -n 20 || llvm-readelf -h kernel/build/moonlight.elf 2>/dev/null | head -n 20 || true
       # Purecap codegen leg: compile+link the kernel for rv64imafdcxcheri with
-      # the pure-capability ABI. Informational until the kernel purecap port
-      # lands (irq.c/context-switch paths are documented placeholders); the
-      # outcome is reported explicitly rather than masked as green.
+      # the pure-capability ABI. Informational until the kernel purecap boot
+      # lands: the C side is purecap-clean (capability constraints for tp,
+      # spinlock AMO and sscratch; see kinternal.h/spinlock.h), and the only
+      # remaining errors are the 15 `la` sites in start.S/trap.S, which need
+      # capability-mode address materialization (PCC-relative pools or
+      # cgetpcc arithmetic) as part of a real CHERI boot sequence - a
+      # mechanical la->lc swap would assemble but load wrong values, so it
+      # is deliberately not done. The outcome is reported explicitly rather
+      # than masked as green.
       - name: Build kernel purecap (compile check, informational)
         id: purecap
         continue-on-error: true
