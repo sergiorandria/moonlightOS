@@ -886,6 +886,9 @@ PYEOF
     #   "satp Sv39 on"         <- "v2: satp Sv39 on, U-bit split ..."
     #   "entering U-mode"      <- "v2: entering U-mode"
     #   "GUI: Bochs VGA found" <- "GUI: Bochs VGA found (dev=...)"
+    #   GUI readiness lines are emitted per-byte via PUTC and interleave
+    #   with other serial writers (same corruption as the LIVE markers),
+    #   so they are fragment-matched too.
     #   "POWER: shutdown requested" is printed by the kernel while the
     #     shell/console may still be mirroring the typed command, so its line
     #     can carry a leading echo fragment. Only sys_power() emits it.
@@ -937,13 +940,13 @@ PYEOF
     # boot-complete and no production path exits thread 7). Gating it
     # would fail forever; the liveness gate below covers scheduler health.
     grep -qF "GUI: Bochs VGA found" <<<"$V2LOG" && echo "v2 smoke: vga bind" || { echo "v2 smoke: FAIL (no vga bind)"; QEMU_FAIL=1; }
-    grep -qxF "GUI: framebuffer initialised" <<<"$V2LOG" && echo "v2 smoke: fb init" || { echo "v2 smoke: FAIL (no fb init)"; QEMU_FAIL=1; }
-    grep -qxF "GUI: keyboard ready" <<<"$V2LOG" && echo "v2 smoke: kbd ready" || { echo "v2 smoke: FAIL (no kbd ready)"; QEMU_FAIL=1; }
-    grep -qxF "GUI: mouse ready" <<<"$V2LOG" && echo "v2 smoke: mouse ready" || { echo "v2 smoke: FAIL (no mouse ready)"; QEMU_FAIL=1; }
+    grep -qF "GUI: framebuffer initialised" <<<"$V2LOG" && echo "v2 smoke: fb init" || { echo "v2 smoke: FAIL (no fb init)"; QEMU_FAIL=1; }
+    grep -qF "GUI: keyboard ready" <<<"$V2LOG" && echo "v2 smoke: kbd ready" || { echo "v2 smoke: FAIL (no kbd ready)"; QEMU_FAIL=1; }
+    grep -qF "GUI: mouse ready" <<<"$V2LOG" && echo "v2 smoke: mouse ready" || { echo "v2 smoke: FAIL (no mouse ready)"; QEMU_FAIL=1; }
     # S4d compositor: the display server composites into the RAM terminal
     # surface and presents the frame. No boot-time client demo runs; real
     # app windows arrive on demand through the same COMPOSE path.
-    grep -qxF "GUI: desktop ready" <<<"$V2LOG" && echo "v2 smoke: desktop present" || { echo "v2 smoke: FAIL (no desktop present)"; QEMU_FAIL=1; }
+    grep -qF "GUI: desktop ready" <<<"$V2LOG" && echo "v2 smoke: desktop present" || { echo "v2 smoke: FAIL (no desktop present)"; QEMU_FAIL=1; }
     # S4c live-key END-TO-END pin: the injected keystrokes reached userspace
     # (gui consumed a key EVENT and logged it) AND were consumed by the shell
     # (the tty woke tid=1 for the typed line). Both markers are absent if the
