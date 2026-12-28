@@ -270,7 +270,7 @@ build/src/%.o: libc/src/%.S
 	@mkdir -p build/src
 	$(CC) $(CFLAGS_LIBC) -c $< -o $@
 
-build/linux_demo.elf: example/linux_demo.c $(LIBC_OBJS) libc/start.S user.ld
+build/linux_demo.elf: example/linux_demo.c $(wildcard example/linux_demo_*.h) $(LIBC_OBJS) libc/start.S user.ld
 	@mkdir -p build
 	$(CC) $(CFLAGS_LIBC) $(LDFLAGS_U) -Wl,-e,_start -o $@ example/linux_demo.c $(LIBC_OBJS) libc/start.S
 	ls -lh $@
@@ -300,7 +300,7 @@ build-host/src/%.o: libc/src/%.S
 	@mkdir -p build-host/src
 	$(HOST_CC) $(HOST_CFLAGS) -c $< -o $@
 
-build/linux_demo-x86_64.elf: example/linux_demo.c $(HOST_LIBC_OBJS) libc/start.S
+build/linux_demo-x86_64.elf: example/linux_demo.c $(wildcard example/linux_demo_*.h) $(HOST_LIBC_OBJS) libc/start.S
 	@mkdir -p build
 	$(HOST_CC) $(HOST_CFLAGS) $(HOST_LDFLAGS) -Wl,--no-undefined \
 	    -o $@ example/linux_demo.c $(HOST_LIBC_OBJS) libc/start.S
