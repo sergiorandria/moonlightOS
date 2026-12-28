@@ -166,7 +166,7 @@ build/adminvm.elf: adminvm/v2_main.c adminvm/adminvm_start.S v2_user.ld
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ adminvm/v2_main.c adminvm/adminvm_start.S
 	ls -lh $@
 
-build/firewall.elf: firewall/v2_main.c firewall/firewall_start.S v2_user.ld
+build/firewall.elf: firewall/v2_main.c $(wildcard firewall/v2_main_*.h) firewall/firewall_start.S v2_user.ld
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ firewall/v2_main.c firewall/firewall_start.S
 	ls -lh $@
