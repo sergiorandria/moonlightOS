@@ -84,6 +84,8 @@
 #define LIN_SYS_SET_TID_ADDRESS 96  /* (tidptr) -> tid */
 #define LIN_SYS_SET_ROBUST_LIST 99  /* (head, len) -> 0 */
 #define LIN_SYS_RT_SIGACTION 134    /* (sig, act, old, sigsetsize) */
+#define LIN_SYS_RT_SIGPENDING 136
+#define LIN_SYS_RT_SIGRETURN 139
 #define LIN_SYS_RT_SIGPROCMASK 135  /* (how, set, old, sigsetsize) -> 0 */
 #define LIN_SYS_UNAME 160           /* (buf) -> 0, fills 6 x 65 bytes */
 #define LIN_SYS_MPROTECT 226        /* (addr, len, prot) -> 0 or -ENOMEM */
@@ -167,6 +169,7 @@
 #define LIN_ENOENT 2
 #define LIN_EBADF 9
 #define LIN_ENOMEM 12
+#define LIN_EFAULT 14
 #define LIN_ESRCH 3
 #define LIN_EINVAL 22
 #define LIN_EMFILE 24

@@ -63,7 +63,13 @@ typedef struct
      * Handler delivery remains refused at install (stage 1); default
      * dispositions (terminate/ignore/stop) are acted on. */
     uint64_t sig_pending;
+    uint64_t sig_sender; /* pid of most recent kill() sender (siginfo) */
     uint64_t sig_ignored;
+    uint64_t sig_blocked;
+    uint64_t sig_handlers[64]; /* per-signal handler (0=DFL, 1=IGN) */
+    uint64_t sig_restorer[64];
+    uint64_t sig_flags[64];
+    uint64_t sig_masks[64];   /* per-signal sa_mask (first word) */
     int sig_stopped;
 } uctx_t;
 /* trap.S hardcodes sepc at offset 256 (regs[0..31] at i*8, x0 slot unused).

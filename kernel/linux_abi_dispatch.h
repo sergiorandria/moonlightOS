@@ -8,18 +8,38 @@
 #ifndef LINUX_ABI_DISPATCH_H
 #define LINUX_ABI_DISPATCH_H
 
-/* Act on pending signals with default dispositions (stage 1: handlers
- * are refused at install, so every delivered signal is DFL or IGN).
- * Returns 1 when this thread already switched away (self-stop via
- * sys_yield, which advanced sepc): the dispatcher must not advance it
- * again. Terminate goes through lin_exit (noreturn). */
-static int lin_deliver_signals(int tid)
+/* Signal frame layout (Linux riscv64 rt_sigframe):
+ * [siginfo 128B][ucontext: flags, link, stack(24), sigmask(128B slot),
+ * mcontext: gregs[32] (pc,ra,sp,gp,tp,...,t6), fpregs zeroed]. The
+ * handler-visible ucontext matches musl's ucontext_t offsets; the
+ * 1616-byte allocation covers the Q FP state musl reserves. */
+#define LIN_SIGINFO_SZ 128UL
+#define LIN_UC_OFF 128UL
+#define LIN_UC_SIGMASK_OFF 168UL /* within the frame: UC header + slot */
+#define LIN_MC_OFF (LIN_UC_OFF + 168UL)
+#define LIN_FRAME_TOTAL 1616UL
+#define LIN_SA_NODEFER 0x40000000UL
+#define LIN_SA_RESETHAND 0x80000000UL
+
+static uint8_t lin_sigframe_buf[LIN_FRAME_TOTAL];
+
+/* Act on pending signals at a syscall boundary. Handlers (when
+ * installed) get a full frame; DFL/IGN use the default dispositions.
+ * resume_pc/resume_a0 are where rt_sigreturn must bring the thread
+ * back (normal return: sepc+4 and the syscall result). Returns 2 when
+ * a handler frame was installed (sepc/a0 already redirected: the
+ * dispatcher must not advance sepc or overwrite a0), 1 when this
+ * thread already switched away (self-stop via sys_yield, which
+ * advanced sepc), 0 to continue the normal return. Terminate goes
+ * through lin_exit (noreturn). */
+static int lin_deliver_signals(int tid, uint64_t resume_pc, uint64_t resume_a0)
 {
     uctx_t *t = &threads[tid];
     uint64_t sig;
     for (sig = 1u; sig <= 64u; sig++)
     {
         uint64_t bit = 1ULL << (sig - 1u);
+        uint64_t handler;
         if (!(t->sig_pending & bit))
             continue;
         if (sig == 19u) /* SIGSTOP: uncatchable, always stops */
@@ -32,11 +52,62 @@ static int lin_deliver_signals(int tid)
             sys_yield();
             return 1;
         }
+        if (sig != 18u && !(t->sig_ignored & bit))
+        {
+            handler = t->sig_handlers[sig - 1u];
+            if (handler > 1u && (t->sig_blocked & bit))
+                continue; /* blocked handler: signal stays pending */
+        }
         t->sig_pending &= ~bit;
         if (sig == 18u) /* SIGCONT: resume already applied by lin_kill */
             continue;
         if (t->sig_ignored & bit)
             continue;
+        handler = t->sig_handlers[sig - 1u];
+        if (handler > 1u)
+        {
+            uint8_t *f = lin_sigframe_buf;
+            unsigned long sp = (unsigned long)t->regs[2];
+            unsigned long newsp = (sp - LIN_FRAME_TOTAL) & ~15UL;
+            unsigned long k;
+            uint64_t flags = t->sig_flags[sig - 1u];
+            if (flags & LIN_SA_RESETHAND)
+            {
+                t->sig_handlers[sig - 1u] = 0;
+                t->sig_ignored &= ~bit;
+            }
+            if (newsp < V2_U_END || !lin_range_ok(tid, (uintptr_t)newsp,
+                                                  LIN_FRAME_TOTAL, V2_RIGHT_W))
+                lin_exit(tid, 128u + 11u); /* no stack for the frame: SIGSEGV */
+            for (k = 0; k < LIN_FRAME_TOTAL; k++) /* bound: frame size */
+                f[k] = 0;
+            *(int *)(f + 0) = (int)sig;                  /* si_signo */
+            *(int *)(f + 4) = 0;                         /* si_errno */
+            *(int *)(f + 8) = -1;                        /* si_code = SI_USER */
+            *(int *)(f + 16) = (int)t->sig_sender;       /* si_pid */
+            *(int *)(f + 20) = 0;                        /* si_uid */
+            *(uint64_t *)(f + LIN_UC_OFF + 40u) =        /* uc_sigmask[0] */
+                (flags & LIN_SA_NODEFER) ? t->sig_blocked
+                                         : (t->sig_blocked | bit);
+            *(uint64_t *)(f + LIN_MC_OFF) = resume_pc;   /* gregs[0] = pc */
+            for (k = 1; k < 32u; k++) /* bound: 31 saved regs */
+                *(uint64_t *)(f + LIN_MC_OFF + k * 8u) =
+                    (k == 10u) ? resume_a0 : t->regs[k];
+            u_write_bytes(f, (uintptr_t)newsp, LIN_FRAME_TOTAL);
+            if (!(flags & LIN_SA_NODEFER))
+                t->sig_blocked |= bit;
+            t->sig_blocked |= t->sig_masks[sig - 1u] & ~bit; /* sa_mask extras (never self) */
+            /* riscv64 Linux returns handlers through a vdso
+             * rt_sigreturn trampoline and ignores sa_restorer (musl's
+             * is an empty function); ours is the .utext trampoline. */
+            t->regs[1] = (uint64_t)(uintptr_t)&linux_rt_sigreturn_trampoline;
+            t->regs[2] = newsp;
+            t->regs[10] = sig;
+            t->regs[11] = newsp;
+            t->regs[12] = newsp + LIN_UC_OFF;
+            t->sepc = handler;
+            return 2;
+        }
         if (lin_sig_default_stop(sig))
         {
             t->sig_stopped = 1;
@@ -50,72 +121,6 @@ static int lin_deliver_signals(int tid)
             lin_exit(tid, 128u + sig);
         /* ignore-default signals (CHLD/URG/WINCH/realtime): drop */
     }
-    return 0;
-}
-
-/* mprotect(addr, len, prot): the range must be mapped and page-aligned, and
- * that is the whole contract stage 1 can keep. Protection is NOT enforced -
- * it does not have to be: what a thread may touch is decided by the caps
- * model before any access, not by PTE flags, so there is no protection state
- * for mprotect to change. Accepting it lets a self-relocating binary (and a
- * RELRO pass) make progress; refusing it would break programs for no gain.
- * `prot` is validated only for the flags Linux defines. */
-static int64_t lin_mprotect(int tid, uint64_t addr, uint64_t len, uint64_t prot)
-{
-    if (len == 0 || (addr & 4095UL) != 0)
-        return lin_abi_err(LIN_EINVAL);
-    if ((prot & ~(uint64_t)7) != 0) /* PROT_READ|WRITE|EXEC only */
-        return lin_abi_err(LIN_EINVAL);
-    if (!lin_range_ok(tid, (uintptr_t)addr, (unsigned long)len, 0))
-        return lin_abi_err(LIN_ENOMEM);
-    return 0;
-}
-
-/* clock_gettime/getres. `ticks` is rdtime(), which is the counter the
- * scheduler already uses, so MONOTONIC advances at the rate this kernel
- * believes time passes - there is no second notion of time to drift against.
- * REALTIME (and COARSE) reads the Goldfish RTC (ns since epoch; -ENOSYS
- * when the DTB had no RTC node). CPU-time clocks convert the caller's
- * sched_ticks run counter at the tick rate. */
-static int64_t lin_clock(int tid, uint64_t id, uint64_t uts, int is_res, uint64_t now)
-{
-    uint64_t tv[2];
-    if (!lin_abi_clock_ok(id))
-        return lin_abi_err(LIN_ENOSYS);
-    if (!lin_range_ok(tid, (uintptr_t)uts, sizeof(tv), V2_RIGHT_W))
-        return lin_abi_err(LIN_EINVAL);
-    if (is_res && (id == (uint64_t)LIN_CLOCK_REALTIME || id == (uint64_t)LIN_CLOCK_REALTIME_COARSE))
-    {
-        tv[0] = 0;
-        tv[1] = 1; /* Goldfish RTC ticks in nanoseconds */
-    }
-    else if (is_res)
-    {
-        uint64_t hz = v2_tick_hz();
-        tv[0] = 0;
-        tv[1] = hz != 0 ? 1000000000ULL / hz : LIN_CLOCK_RES_NS;
-    }
-    else if (id == (uint64_t)LIN_CLOCK_REALTIME || id == (uint64_t)LIN_CLOCK_REALTIME_COARSE)
-    {
-        uint64_t ns;
-        if (!v2_rtc_read_ns(&ns))
-            return lin_abi_err(LIN_ENOSYS);
-        tv[0] = ns / 1000000000ULL;
-        tv[1] = ns % 1000000000ULL;
-    }
-    else if (id == (uint64_t)LIN_CLOCK_PROCESS_CPUTIME || id == (uint64_t)LIN_CLOCK_THREAD_CPUTIME)
-    {
-        uint64_t hz = v2_tick_hz();
-        tv[0] = lin_tv_sec_hz((uint64_t)sched_ticks[tid], hz);
-        tv[1] = lin_tv_nsec_hz((uint64_t)sched_ticks[tid], hz);
-    }
-    else
-    {
-        uint64_t hz = v2_tick_hz();
-        tv[0] = lin_tv_sec_hz(now, hz);
-        tv[1] = lin_tv_nsec_hz(now, hz);
-    }
-    u_copy_out((uintptr_t)uts, tv, sizeof(tv) / sizeof(tv[0]));
     return 0;
 }
 
@@ -176,11 +181,34 @@ int linux_abi_dispatch(int tid)
         rc = 0;
         break;
     case LIN_ACT_SIGPROCMASK:
-        /* A mask is only observable through delivery, and nothing is ever
-         * delivered: accepting it does not change any behaviour a program
-         * can see, unlike accepting a handler (which it would rely on). */
-        rc = 0;
+        rc = lin_sigprocmask(tid, t->regs[10], t->regs[11], t->regs[12], t->regs[13]);
         break;
+    case LIN_ACT_SIGPENDING:
+        rc = lin_sigpending(tid, t->regs[10], t->regs[11]);
+        break;
+    case LIN_ACT_SIGRETURN: {
+        /* Restore the interrupted context from the signal frame at sp
+         * (info 128B + uc; gregs at frame+296). No sepc advance and no
+         * rc writeback: the restored a0/pc are the result. A frame that
+         * does not validate is a fatal user error (SIGSEGV exit). */
+        unsigned long sp = (unsigned long)t->regs[2];
+        uint64_t mc[32];
+        uint64_t saved_mask;
+        unsigned long k;
+        if (!lin_range_ok(tid, (uintptr_t)sp, LIN_MC_OFF + 256u, V2_RIGHT_R))
+            lin_exit(tid, 128u + 11u);
+        u_read_bytes(mc, (uintptr_t)(sp + LIN_MC_OFF), sizeof(mc));
+        u_read_bytes(&saved_mask, (uintptr_t)(sp + LIN_UC_OFF + 40u), 8);
+        for (k = 1; k < 32u; k++) /* bound: 31 saved regs */
+            t->regs[k] = mc[k];
+        t->sepc = mc[0];
+        t->sig_blocked = saved_mask;
+        t->sig_stopped = 0;
+        /* A further pending signal delivers immediately on the restored
+         * context (frame pc = restored pc). */
+        (void)lin_deliver_signals(tid, t->sepc, t->regs[10]);
+        return 1;
+    }
     case LIN_ACT_SIGACTION:
         rc = lin_sigaction(tid, t->regs[10], t->regs[11], t->regs[12]);
         break;
@@ -224,10 +252,11 @@ int linux_abi_dispatch(int tid)
         rc = lin_abi_err(LIN_ENOSYS);
         break;
     }
-    /* Default-disposition delivery at the syscall boundary (stage 1:
-     * handlers are refused at install). A self-stop already advanced
-     * sepc inside sys_yield and switched away: do not advance twice. */
-    if (lin_deliver_signals(tid))
+    /* Signal delivery at the syscall boundary. A self-stop already
+     * advanced sepc inside sys_yield and switched away (1), and a
+     * handler frame already redirected sepc/a0 (2): neither may be
+     * advanced or overwritten here. */
+    if (lin_deliver_signals(tid, t->sepc + 4u, (uint64_t)rc))
         return 1;
     t->sepc += 4;
     t->regs[10] = (uint64_t)rc;

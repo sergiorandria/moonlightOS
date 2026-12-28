@@ -39,6 +39,7 @@
 #include "kinternal.h"
 #include "klog.h"
 #include "linux_abi.h"
+#include "uentry.h" /* linux_rt_sigreturn_trampoline */
 #include "stack_layout.h" /* vm_ustack_lo/hi: where the child's stack window is */
 
 #include "linux_abi_core.h"

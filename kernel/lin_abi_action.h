@@ -28,6 +28,8 @@ enum
     LIN_ACT_ROBUST,
     LIN_ACT_SIGACTION,
     LIN_ACT_SIGPROCMASK,
+    LIN_ACT_SIGPENDING,
+    LIN_ACT_SIGRETURN,
     LIN_ACT_UNAME,
     LIN_ACT_MPROTECT,
     LIN_ACT_CLOCK_GETTIME,
@@ -83,6 +85,10 @@ static inline int lin_abi_action(uint64_t nr)
         return LIN_ACT_SIGACTION;
     case LIN_SYS_RT_SIGPROCMASK:
         return LIN_ACT_SIGPROCMASK;
+    case LIN_SYS_RT_SIGPENDING:
+        return LIN_ACT_SIGPENDING;
+    case LIN_SYS_RT_SIGRETURN:
+        return LIN_ACT_SIGRETURN;
     case LIN_SYS_UNAME:
         return LIN_ACT_UNAME;
     case LIN_SYS_MPROTECT:

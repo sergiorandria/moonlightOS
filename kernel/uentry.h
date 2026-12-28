@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 void mem_server_main(void);
+void linux_rt_sigreturn_trampoline(void); /* must stay naked, .utext */
 int user_stacks_init(void); /* 0 ok, -1 a registration was rejected (R1.1) */
 
 #endif /* V2_UENTRY_H */

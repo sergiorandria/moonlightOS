@@ -29,4 +29,14 @@
 #include "user_defs.h"
 #include "user_ecall.h"
 #include "user_cap.h"
+
+/* rt_sigreturn trampoline for Linux-personality signal handlers: the
+ * riscv64 kernel returns handlers through a vdso trampoline (musl's
+ * sa_restorer is an empty function), so the delivery path points ra
+ * here instead. Lives in .utext, which every VSpace maps U+RX. */
+__attribute__((section(".utext"), naked)) void linux_rt_sigreturn_trampoline(void)
+{
+    __asm__ volatile("li a7, 139\n\tecall\n");
+}
+
 #include "user_stacks.h"

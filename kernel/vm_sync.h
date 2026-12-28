@@ -57,6 +57,7 @@ unsigned long build_child_vspace(unsigned long parent_tid, unsigned long child_t
     /* Mirror pagetable_init's per-thread wiring (same indices, same
      * pte_table encoding): root[0] -> shared UART, root[2] -> own l1. */
     l1_t[child_tid][1] = l1_t[parent_tid][1];          /* l0_k: kernel image */
+    l1_t[child_tid][2] = l1_t[parent_tid][2];          /* .utext megapage (U+RX): sigreturn trampoline */
     l1_t[child_tid][11] = l1_t[parent_tid][11];        /* l0_frames: frame pool */
     l1_t[child_tid][4] = pte_table(l0_u_t[child_tid]); /* own user window */
     /* Private stack (R1.1): the child gets its OWN l0_stack table, never the

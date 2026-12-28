@@ -130,11 +130,10 @@ static inline int lin_abi_utsname_len_ok(unsigned long len)
     return len >= (unsigned long)LIN_UTS_BYTES;
 }
 
-/* Signal *handler delivery* does not exist in stage 1, so rt_sigaction
- * accepts SIG_DFL/SIG_IGN (now stored kernel-side, so kill() applies the
- * disposition) and refuses a real handler pointer with -ENOSYS: the
- * program learns it has no delivery instead of installing a callback
- * that can never run. (glibc and musl both tolerate the failure.) */
+/* rt_sigaction stores handler/flags/restorer/mask kernel-side; delivery
+ * builds a riscv64 rt_sigframe at syscall boundaries (see
+ * linux_abi_dispatch.h). SIGKILL/SIGSTOP installs are accepted and
+ * ignored, as on Linux. */
 #define LIN_SIG_DFL 0
 #define LIN_SIG_IGN 1
 static inline int lin_abi_sigaction_ok(uint64_t handler)

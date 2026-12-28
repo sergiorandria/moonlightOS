@@ -41,6 +41,13 @@
 
 #define SAY(s) write(1, s, sizeof(s) - 1)
 
+volatile sig_atomic_t got_usr1 = 0;
+static void usr1_handler(int sig)
+{
+    (void)sig;
+    got_usr1 = 1;
+}
+
 int main(int argc, char **argv)
 {
     char *p;
@@ -101,9 +108,10 @@ int main(int argc, char **argv)
         printf("NATIVE: cwd=%s\n", getcwd(cwd, sizeof cwd) ? cwd : "(failed)");
     }
 
-    /* Signals: SIG_IGN disposition is stored kernel-side and honoured
-     * at delivery (SIGTERM must not kill us), SIGCONT is a no-op while
-     * running. Handler delivery itself is still refused at install. */
+    /* Signals: a real handler is invoked via a kernel-built frame
+     * (raise -> delivery at the tgkill boundary -> handler -> rt_sigreturn),
+     * SIG_IGN disposition is stored kernel-side and honoured at delivery
+     * (SIGTERM must not kill us), SIGCONT is a no-op while running. */
     {
         struct sigaction sa;
         memset(&sa, 0, sizeof(sa));
@@ -114,6 +122,18 @@ int main(int argc, char **argv)
             printf("NATIVE: sigterm FAIL\n");
         if (raise(SIGCONT) == 0)
             printf("NATIVE: sigcont ok\n");
+    }
+    {
+        extern volatile sig_atomic_t got_usr1;
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = usr1_handler;
+        if (sigaction(SIGUSR1, &sa, NULL) == 0 && raise(SIGUSR1) == 0 && got_usr1) {
+            const char m[] = "NATIVE: handler ok\n";
+            (void)!write(1, m, sizeof(m) - 1);
+        } else {
+            printf("NATIVE: handler FAIL\n");
+        }
     }
 
     /* stdio flushes on exit; exit(2) is translated to a dead thread. */
