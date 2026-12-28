@@ -75,6 +75,9 @@
 #define LIN_SYS_GETEUID 175
 #define LIN_SYS_GETGID 176
 #define LIN_SYS_GETEGID 177
+#define LIN_SYS_KILL 129
+#define LIN_SYS_TKILL 130
+#define LIN_SYS_TGKILL 131
 #define LIN_SYS_BRK 214
 
 /* ---- startup shim ---- */
@@ -164,6 +167,7 @@
 #define LIN_ENOENT 2
 #define LIN_EBADF 9
 #define LIN_ENOMEM 12
+#define LIN_ESRCH 3
 #define LIN_EINVAL 22
 #define LIN_EMFILE 24
 #define LIN_ERANGE 34

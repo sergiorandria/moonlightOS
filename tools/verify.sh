@@ -1037,6 +1037,8 @@ PYEOF
     grep -qF "NATIVE: heap ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI heap (brk/mmap)" || { echo "v2 smoke: FAIL (heap/brk growth)"; QEMU_FAIL=1; }
     grep -qF "NATIVE: devnull" <<<"$V2LOG" && echo "v2 smoke: linux ABI descriptors" || { echo "v2 smoke: FAIL (descriptor table /dev/null)"; QEMU_FAIL=1; }
     grep -qF "NATIVE: cwd=/" <<<"$V2LOG" && echo "v2 smoke: linux ABI getcwd" || { echo "v2 smoke: FAIL (getcwd)"; QEMU_FAIL=1; }
+    grep -qF "NATIVE: sigterm ignored" <<<"$V2LOG" && echo "v2 smoke: linux ABI signal ignore" || { echo "v2 smoke: FAIL (SIG_IGN disposition not honoured)"; QEMU_FAIL=1; }
+    grep -qF "NATIVE: sigcont ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI sigcont" || { echo "v2 smoke: FAIL (SIGCONT)"; QEMU_FAIL=1; }
     grep -qF "NATIVE: done" <<<"$V2LOG" && echo "v2 smoke: linux ABI native done" || { echo "v2 smoke: FAIL (native program did not finish)"; QEMU_FAIL=1; }
     grep -qF "LINUX: exit 0" <<<"$V2LOG" && echo "v2 smoke: linux ABI exit" || { echo "v2 smoke: FAIL (linux program did not exit 0)"; QEMU_FAIL=1; }
     grep -qxF "SYSINFO: ok" <<<"$V2LOG" && echo "v2 smoke: introspection snapshot" || { echo "v2 smoke: FAIL (SYSINFO snapshot not delivered — R4.2)"; QEMU_FAIL=1; }

@@ -130,18 +130,41 @@ static inline int lin_abi_utsname_len_ok(unsigned long len)
     return len >= (unsigned long)LIN_UTS_BYTES;
 }
 
-/* Signal *delivery* does not exist in stage 1, so rt_sigaction can only be
- * honest about the two states that need no delivery: SIG_DFL and SIG_IGN.
- * With no signal ever raised they are indistinguishable from what the program
- * asked for, so they succeed. A real handler pointer means the program is
- * about to depend on being called - which cannot happen - so it is -ENOSYS,
- * and the program learns that instead of installing a handler that never
- * fires. (glibc and musl both tolerate the failure; they just do without.) */
+/* Signal *handler delivery* does not exist in stage 1, so rt_sigaction
+ * accepts SIG_DFL/SIG_IGN (now stored kernel-side, so kill() applies the
+ * disposition) and refuses a real handler pointer with -ENOSYS: the
+ * program learns it has no delivery instead of installing a callback
+ * that can never run. (glibc and musl both tolerate the failure.) */
 #define LIN_SIG_DFL 0
 #define LIN_SIG_IGN 1
 static inline int lin_abi_sigaction_ok(uint64_t handler)
 {
     return handler == (uint64_t)LIN_SIG_DFL || handler == (uint64_t)LIN_SIG_IGN;
+}
+
+/* Signal numbers this personality models (1..64, incl. realtime). */
+static inline int lin_sig_valid(uint64_t sig)
+{
+    return sig >= 1u && sig <= 64u;
+}
+
+/* Default dispositions (stage 1: no handler delivery). Terminate on the
+ * usual fatal set; stop on STOP/TSTP/TTIN/TTOU; everything else (CHLD,
+ * URG, WINCH, CONT, realtime, ...) is ignored by default. */
+static inline int lin_sig_default_term(uint64_t sig)
+{
+    switch (sig) {
+    case 1: case 2: case 3: case 6: case 7: case 8: case 9: case 11:
+    case 15: case 24: case 25: case 31:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static inline int lin_sig_default_stop(uint64_t sig)
+{
+    return sig == 19u || sig == 20u || sig == 21u || sig == 22u;
 }
 
 /* Which clocks can be answered. The MONOTONIC family is real: it is the

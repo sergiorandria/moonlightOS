@@ -44,79 +44,61 @@ static int64_t lin_uname(int tid, uint64_t ubuf, uint64_t len)
 static int64_t lin_sigaction(int tid, uint64_t sig, uint64_t act, uint64_t old)
 {
     uint64_t sa[4]; /* struct sigaction: handler, flags, restorer, mask */
-    (void)sig;      /* every signal is in the same state: none is ever raised */
+    if (!lin_sig_valid(sig))
+        return lin_abi_err(LIN_EINVAL);
     if (act == 0)
         return old == 0 ? 0 : lin_abi_err(LIN_ENOSYS);
     if (!lin_range_ok(tid, (uintptr_t)act, sizeof(sa), V2_RIGHT_R))
         return lin_abi_err(LIN_EINVAL);
     u_read_bytes(sa, (uintptr_t)act, sizeof(sa));
-    return lin_abi_sigaction_ok(sa[0]) ? 0 : lin_abi_err(LIN_ENOSYS);
-}
-
-/* mprotect(addr, len, prot): the range must be mapped and page-aligned, and
- * that is the whole contract stage 1 can keep. Protection is NOT enforced -
- * it does not have to be: what a thread may touch is decided by the caps
- * model before any access, not by PTE flags, so there is no protection state
- * for mprotect to change. Accepting it lets a self-relocating binary (and a
- * RELRO pass) make progress; refusing it would break programs for no gain.
- * `prot` is validated only for the flags Linux defines. */
-static int64_t lin_mprotect(int tid, uint64_t addr, uint64_t len, uint64_t prot)
-{
-    if (len == 0 || (addr & 4095UL) != 0)
-        return lin_abi_err(LIN_EINVAL);
-    if ((prot & ~(uint64_t)7) != 0) /* PROT_READ|WRITE|EXEC only */
-        return lin_abi_err(LIN_EINVAL);
-    if (!lin_range_ok(tid, (uintptr_t)addr, (unsigned long)len, 0))
-        return lin_abi_err(LIN_ENOMEM);
+    if (!lin_abi_sigaction_ok(sa[0]))
+        return lin_abi_err(LIN_ENOSYS); /* handler delivery: stage 2 */
+    /* Store the disposition kernel-side so kill() delivery honours it.
+     * SIGKILL/SIGSTOP are uncatchable: IGN there is a no-op (as on Linux). */
+    if (sig != 9u && sig != 19u)
+    {
+        if (sa[0] == (uint64_t)LIN_SIG_IGN)
+            threads[tid].sig_ignored |= (1ULL << (sig - 1u));
+        else
+            threads[tid].sig_ignored &= ~(1ULL << (sig - 1u));
+    }
     return 0;
 }
 
-/* clock_gettime/getres. `ticks` is rdtime(), which is the counter the
- * scheduler already uses, so MONOTONIC advances at the rate this kernel
- * believes time passes - there is no second notion of time to drift against.
- * REALTIME (and COARSE) reads the Goldfish RTC (ns since epoch; -ENOSYS
- * when the DTB had no RTC node). CPU-time clocks convert the caller's
- * sched_ticks run counter at the tick rate. */
-static int64_t lin_clock(int tid, uint64_t id, uint64_t uts, int is_res, uint64_t now)
+/* kill(pid, sig) / tkill(tid, sig) / tgkill(tgid, tid, sig), normalized by
+ * the dispatcher to (target pid or 0=self, sig). Pids are tid+1 in this
+ * personality, so pid 0 is the caller and pid N targets thread N-1.
+ * Only Linux-personality targets accept signals (a native V2 thread has
+ * no signal state to deliver to): anything else is -ESRCH. A zero signal
+ * is an existence check. SIGCONT on a stopped target clears the stop and
+ * makes it runnable again. */
+static int64_t lin_kill(int tid, uint64_t pid_arg, uint64_t sig)
 {
-    uint64_t tv[2];
-    if (!lin_abi_clock_ok(id))
-        return lin_abi_err(LIN_ENOSYS);
-    if (!lin_range_ok(tid, (uintptr_t)uts, sizeof(tv), V2_RIGHT_W))
+    int target;
+    uctx_t *t;
+    if (!lin_sig_valid(sig) && sig != 0u)
         return lin_abi_err(LIN_EINVAL);
-    if (is_res && (id == (uint64_t)LIN_CLOCK_REALTIME || id == (uint64_t)LIN_CLOCK_REALTIME_COARSE))
-    {
-        tv[0] = 0;
-        tv[1] = 1; /* Goldfish RTC ticks in nanoseconds */
-    }
-    else if (is_res)
-    {
-        uint64_t hz = v2_tick_hz();
-        tv[0] = 0;
-        tv[1] = hz != 0 ? 1000000000ULL / hz : LIN_CLOCK_RES_NS;
-    }
-    else if (id == (uint64_t)LIN_CLOCK_REALTIME || id == (uint64_t)LIN_CLOCK_REALTIME_COARSE)
-    {
-        uint64_t ns;
-        if (!v2_rtc_read_ns(&ns))
-            return lin_abi_err(LIN_ENOSYS);
-        tv[0] = ns / 1000000000ULL;
-        tv[1] = ns % 1000000000ULL;
-    }
-    else if (id == (uint64_t)LIN_CLOCK_PROCESS_CPUTIME || id == (uint64_t)LIN_CLOCK_THREAD_CPUTIME)
-    {
-        uint64_t hz = v2_tick_hz();
-        tv[0] = lin_tv_sec_hz((uint64_t)sched_ticks[tid], hz);
-        tv[1] = lin_tv_nsec_hz((uint64_t)sched_ticks[tid], hz);
-    }
+    if (pid_arg == 0u)
+        target = tid;
     else
     {
-        uint64_t hz = v2_tick_hz();
-        tv[0] = lin_tv_sec_hz(now, hz);
-        tv[1] = lin_tv_nsec_hz(now, hz);
+        if (pid_arg > (uint64_t)NTHREADS)
+            return lin_abi_err(LIN_ESRCH);
+        target = (int)pid_arg - 1;
     }
-    u_copy_out((uintptr_t)uts, tv, sizeof(tv) / sizeof(tv[0]));
+    t = &threads[target];
+    if (t->personality != LINUX_PERSONALITY || t->state == T_DEAD)
+        return lin_abi_err(LIN_ESRCH);
+    if (sig == 0u)
+        return 0;
+    if (sig == 18u && t->sig_stopped) /* SIGCONT resumes a stopped target */
+    {
+        t->sig_stopped = 0;
+        t->state = T_RUNNABLE;
+    }
+    t->sig_pending |= (1ULL << (sig - 1u));
     return 0;
 }
+
 
 #endif /* LINUX_ABI_SHIMS_H */

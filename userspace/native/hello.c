@@ -37,6 +37,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <signal.h>
 
 #define SAY(s) write(1, s, sizeof(s) - 1)
 
@@ -98,6 +99,21 @@ int main(int argc, char **argv)
         if (fd >= 0)
             close(fd);
         printf("NATIVE: cwd=%s\n", getcwd(cwd, sizeof cwd) ? cwd : "(failed)");
+    }
+
+    /* Signals: SIG_IGN disposition is stored kernel-side and honoured
+     * at delivery (SIGTERM must not kill us), SIGCONT is a no-op while
+     * running. Handler delivery itself is still refused at install. */
+    {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = SIG_IGN;
+        if (sigaction(SIGTERM, &sa, NULL) == 0 && raise(SIGTERM) == 0)
+            printf("NATIVE: sigterm ignored\n");
+        else
+            printf("NATIVE: sigterm FAIL\n");
+        if (raise(SIGCONT) == 0)
+            printf("NATIVE: sigcont ok\n");
     }
 
     /* stdio flushes on exit; exit(2) is translated to a dead thread. */

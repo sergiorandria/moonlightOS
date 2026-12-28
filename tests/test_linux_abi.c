@@ -163,6 +163,14 @@ int main(void)
     CHECK(lin_abi_clock_ok(LIN_CLOCK_THREAD_CPUTIME));
     CHECK(!lin_abi_clock_ok(99));
 
+    /* Signal defaults (stage 1: no handler delivery): terminate/stop sets
+     * and the valid range are the whole delivery contract. */
+    CHECK(lin_sig_valid(1) && lin_sig_valid(64) && !lin_sig_valid(0) && !lin_sig_valid(65));
+    CHECK(lin_sig_default_term(9) && lin_sig_default_term(15) && lin_sig_default_term(11));
+    CHECK(!lin_sig_default_term(18) && !lin_sig_default_term(20) && !lin_sig_default_term(17));
+    CHECK(lin_sig_default_stop(19) && lin_sig_default_stop(20) && lin_sig_default_stop(21) &&
+          lin_sig_default_stop(22) && !lin_sig_default_stop(18));
+
     /* rdtime -> timespec: the divisor is the whole contract. A wrong one
      * yields a plausible timestamp that no program can detect, so it is
      * pinned exactly, including the sub-second remainder. */

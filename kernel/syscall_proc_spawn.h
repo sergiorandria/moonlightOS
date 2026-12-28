@@ -94,6 +94,9 @@
          * a previous life that ran the Linux personality must not leave its
          * tag (or its break) behind for the next occupant. */
         threads[child].personality = 0;
+        threads[child].sig_pending = 0;
+        threads[child].sig_ignored = 0;
+        threads[child].sig_stopped = 0;
         threads[child].brk = 0;
         /* Fresh registers: no stale-word leak into the new image. */
         for (int r = 0; r < 32; r++)

@@ -39,6 +39,10 @@ unsigned long v2_tid_reclaim(unsigned long t)
     threads[t].ipc_ptr = 0;
     threads[t].ipc_cap = 0;
     threads[t].notify = 0;
+    threads[t].sig_pending = 0;
+    threads[t].sig_ignored = 0;
+    threads[t].sig_stopped = 0;
+    threads[t].personality = 0;
     qube_of[t] = 0;
     v2_sfence_all();
     return (unsigned long)n;

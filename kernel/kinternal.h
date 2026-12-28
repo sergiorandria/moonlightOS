@@ -58,6 +58,13 @@ typedef struct
      * Set in enter_thread, cleared at trap entry (both under BKL);
      * pick_next skips threads owned by another hart. */
     int running_hart;
+    /* Linux personality signals: pending bits (sig-1), kernel-stored
+     * SIG_IGN dispositions, and stopped-by-SIGSTOP/TSTP/TTIN/TTOU state.
+     * Handler delivery remains refused at install (stage 1); default
+     * dispositions (terminate/ignore/stop) are acted on. */
+    uint64_t sig_pending;
+    uint64_t sig_ignored;
+    int sig_stopped;
 } uctx_t;
 /* trap.S hardcodes sepc at offset 256 (regs[0..31] at i*8, x0 slot unused).
  * Asserted here (not just kernel.h) because this is the live struct every

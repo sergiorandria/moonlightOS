@@ -36,6 +36,7 @@ enum
     LIN_ACT_PRLIMIT,
     LIN_ACT_MMAP,
     LIN_ACT_MUNMAP,
+    LIN_ACT_KILL,
 };
 
 /* Linux returns the error as a negative value in a0 (not a flag register). */
@@ -98,6 +99,10 @@ static inline int lin_abi_action(uint64_t nr)
         return LIN_ACT_MMAP;
     case LIN_SYS_MUNMAP:
         return LIN_ACT_MUNMAP;
+    case LIN_SYS_KILL:
+    case LIN_SYS_TKILL:
+    case LIN_SYS_TGKILL:
+        return LIN_ACT_KILL;
     default:
         return LIN_ACT_UNKNOWN;
     }
