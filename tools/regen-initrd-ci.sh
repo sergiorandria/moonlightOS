@@ -34,9 +34,9 @@ apt-get install -y $A -qq clang-23 lld-23 >/dev/null 2>&1
 export PATH=/usr/lib/llvm-23/bin:$PATH
 # Same pinned zig as .github/workflows/verify.yml (native.elf slot 11
 # must byte-match the CI build; without zig the slot regenerates empty).
-wget -qO /tmp/zig.tar.xz https://ziglang.org/download/0.14.0/zig-x86_64-linux-0.14.0.tar.xz
+wget -qO /tmp/zig.tar.xz https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
 tar -xJf /tmp/zig.tar.xz -C /opt
-export PATH=/opt/zig-x86_64-linux-0.14.0:$PATH
+export PATH=/opt/zig-x86_64-linux-0.17.1:$PATH
 clang --version | head -1
 zig version
 rm -rf userspace/build
