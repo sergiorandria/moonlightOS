@@ -99,7 +99,7 @@ APP_HDRS := $(wildcard ../apps/lib/*.h) gui/display.h gui/chrome.h $(wildcard gu
             crypt/aead.h crypt/crypt_util.h ../kernel/qube.h \
             include/services/v2_uabi.h include/services/ipc_protocol.h
 
-build/calc.elf: ../apps/calc/main.c ../apps/start.S v2_user.ld $(APP_HDRS)
+build/calc.elf: ../apps/calc/main.c $(wildcard ../apps/calc/*.h) ../apps/start.S v2_user.ld $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) -I . $(LDFLAGS_V2) -Wl,--no-undefined -o $@ \
 	    ../apps/calc/main.c ../apps/start.S
