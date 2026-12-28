@@ -78,6 +78,7 @@ run_optional userspace-ELFs bash -c 'set -o pipefail; make -C userspace 2>&1 | t
 run_optional userspace-drivers bash -c 'set -o pipefail; make -C userspace drivers 2>&1 | tail -n 3'
 run_optional userspace-stubs bash -c 'set -o pipefail; make -C userspace stubs 2>&1 | tail -n 3'
 run_optional vault-cryptblk-ELFs bash -c 'set -o pipefail; make -C userspace build/vault.elf build/cryptblk.elf 2>&1 | tail -n 3'
+run_optional packet-plane-ELFs bash -c 'set -o pipefail; make -C userspace build/qrexec.elf build/adminvm.elf build/firewall.elf 2>&1 | tail -n 3'
 # §1e2 — initrd blob freshness (R0.6). The check regenerates the blob from
 # userspace/build/*.elf and requires kernel/initrd_data.c + kernel/initrd.h to
 # come out byte-identical, i.e. the blob must match the ELFs §1e just built.
@@ -129,6 +130,12 @@ else
       echo "  fix: tools/regen-initrd-ci.sh (regenerate with the CI toolchain)"
       initrd_stale=1
     fi
+  done
+  # Restore the snapshot: regeneration must never poison later stages
+  # (the §3 kernel build uses this blob verbatim; a regen from a partial
+  # ELF set - e.g. no zig for native.elf - would empty those slots).
+  for f in "${INITRD_FILES[@]}"; do
+    cp "$INITRD_SNAP/$(basename "$f")" "$f"
   done
   if [ "$initrd_stale" -eq 0 ]; then
     echo "PASS: initrd blob matches userspace/build/*.elf"

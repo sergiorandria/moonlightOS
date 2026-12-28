@@ -21,8 +21,8 @@ static int failures;
 
 int main(void)
 {
-    static const unsigned eligible[] = {2u, 3u, 4u, 6u, 9u, 10u};
-    static const unsigned excluded[] = {0u, 1u, 5u, 7u, 8u, 11u, 19u, 1000u};
+    static const unsigned eligible[] = {2u, 6u, 9u, 10u, 20u, 21u};
+    static const unsigned excluded[] = {0u, 1u, 3u, 4u, 5u, 7u, 8u, 11u, 19u, 22u, 23u, 1000u};
     unsigned i;
 
     for (i = 0; i < sizeof(eligible) / sizeof(eligible[0]); i++)

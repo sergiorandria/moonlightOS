@@ -849,15 +849,15 @@ lemma ipc_demo_wait_reblocks:
 
 (* ---- S4a replay pins: EP10 (gui tid 10) fits the bumped bound ---- *)
 
-(* EP10 is a valid destination under max_eps = 20 (S4a gui EP10). *)
+(* EP10 is a valid destination under max_eps = 24 (S4a gui EP10). *)
 lemma ipc_gui_ep_fits:
   "10 < max_eps"
   by (simp add: max_eps_def)
 
-(* EP20 is out of range (one past max_eps): SEND fails closed with no state
-   change. EP11 is a real app compartment now, so the old pin moved up. *)
-lemma ipc_send_ep20_rejects:
-  "c_send s 20 m st = (st, False)"
+(* EP24 is out of range (one past max_eps): SEND fails closed with no state
+   change. EP20 is console now, so the old pin moved up. *)
+lemma ipc_send_ep24_rejects:
+  "c_send s 24 m st = (st, False)"
   by (simp add: c_send_def max_eps_def)
 
 (* ---- S4b compositor pins (gui server on EP10, server-owned surfaces) ----
@@ -907,9 +907,9 @@ lemma gui_tags_distinct:
   by (simp add: gui_fill_tag_def gui_surf_create_tag_def
                 gui_surf_destroy_tag_def gui_compose_tag_def)
 
-(* No-bump pin: the S4b RPC set rides the S4a bound unchanged. *)
+(* Bound pin: the S4b RPC set rides the current max_eps bound. *)
 lemma max_eps_s4b_unchanged:
-  "max_eps = 20"
+  "max_eps = 24"
   by (simp add: max_eps_def)
 
 (* Pilot legs fit the shipped surfaces (CREATE wh = 40x30; FILL 20x10 at
@@ -968,9 +968,9 @@ lemma input_irq_bits_distinct:
   "kbd_irq_bit \<noteq> mouse_irq_bit"
   by (simp add: kbd_irq_bit_def mouse_irq_bit_def)
 
-(* No-bump pin: the S4c IRQ set rides the S4a bound unchanged. *)
+(* Bound pin: the S4c IRQ set rides the current max_eps bound. *)
 lemma max_eps_s4c_unchanged:
-  "max_eps = 20"
+  "max_eps = 24"
   by (simp add: max_eps_def)
 
 (* A kbd NOTIFY preserves deliveries\<subseteq>sends ... *)

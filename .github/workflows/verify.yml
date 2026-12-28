@@ -23,6 +23,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang-23 lld-23
           echo "/usr/lib/llvm-23/bin" >> "$GITHUB_PATH"
+      - name: Install zig (pinned, for native.elf byte-identity)
+        run: |
+          # §1e2 byte-compares the initrd blob; native.elf (slot 11) must be
+          # built by the SAME zig in CI and in tools/regen-initrd-ci.sh, or
+          # the slot diffs (or empties). Pin the release tarball.
+          curl -fsSL https://ziglang.org/download/0.14.0/zig-x86_64-linux-0.14.0.tar.xz -o /tmp/zig.tar.xz
+          sudo tar -xJf /tmp/zig.tar.xz -C /opt
+          echo "/opt/zig-x86_64-linux-0.14.0" >> "$GITHUB_PATH"
+          zig version
       - name: Report toolchain versions (R5.4 drift guard)
         run: |
           echo "== toolchain (dev reference: clang 23.1.x, QEMU 11.x) =="
