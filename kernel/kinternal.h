@@ -267,9 +267,12 @@ extern hart_state_t hart_states[V2_SMP_MAX_HARTS];
 static inline hart_state_t *v2_this_hart(void)
 {
 #ifdef __CHERI_PURE_CAPABILITY__
-    __capability hart_state_t *h;
-    __asm__ volatile("mv %0, tp" : "=C"(h));
-    return (hart_state_t *)h;
+    /* tp is a GPR even in capability mode (mv ca,tp is invalid): read the
+     * integer address, then recover the pointer (compile-check path; the
+     * capability provenance is re-established by the caller storing genes). */
+    uintptr_t raw;
+    __asm__ volatile("mv %0, tp" : "=r"(raw));
+    return (hart_state_t *)raw;
 #else
     hart_state_t *h;
     __asm__ volatile("mv %0, tp" : "=r"(h));

@@ -32,7 +32,7 @@
     trap_stack_top = (uintptr_t)v2_hart_trap_top(0);
     *(hart_state_t **)(trap_stack_top + 16u) = &hart_states[0]; /* trap-entry preset */
 #ifdef __CHERI_PURE_CAPABILITY__
-    asm volatile("csrw sscratch, %0" ::"C"((__capability void *)(uintptr_t)trap_stack_top) : "memory");
+    asm volatile("csrw sscratch, %0" ::"r"(__builtin_cheri_address_get((__capability void *)(uintptr_t)trap_stack_top)) : "memory");
 #else
     asm volatile("csrw sscratch, %0" ::"r"(trap_stack_top) : "memory");
 #endif
