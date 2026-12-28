@@ -209,42 +209,42 @@ build/cryptblk.elf: cryptblk/v2_main.c $(wildcard cryptblk/v2_main_*.h) cryptblk
 SHELL_HDRS := $(wildcard sh/*.h) $(wildcard sh/applets/*.h) $(wildcard lib/*.h) \
               $(wildcard include/services/*.h)
 
-build/moonsh.elf: sh/shell_tty.c sh/shell_power.c sh/shell_invoke.c lib/ipc_helpers.c $(wildcard lib/ipc_helpers_*.h) $(LIB) lib/v2_start.S v2_user.ld $(SHELL_HDRS)
+build/moonsh.elf: sh/shell_tty.c sh/shell_power.c sh/shell_invoke.c lib/ipc_helpers.c $(wildcard lib/ipc_helpers_*.h) $(LIB) $(wildcard lib/moonlight_*.h) lib/v2_start.S v2_user.ld $(SHELL_HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) -Os $(LDFLAGS_V2) -Wl,--no-undefined -o $@ sh/shell_tty.c sh/shell_power.c sh/shell_invoke.c lib/ipc_helpers.c $(LIB) lib/v2_start.S
 	ls -lh $@
 
-build/console.elf: console/main.c console/console.c console/console.h $(wildcard console/console_*.h) lib/ipc_helpers.c $(wildcard lib/ipc_helpers_*.h) $(LIB) lib/v2_start.S v2_user.ld
+build/console.elf: console/main.c console/console.c console/console.h $(wildcard console/console_*.h) lib/ipc_helpers.c $(wildcard lib/ipc_helpers_*.h) $(LIB) $(wildcard lib/moonlight_*.h) lib/v2_start.S v2_user.ld
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ console/main.c console/console.c lib/ipc_helpers.c $(LIB) lib/v2_start.S
 	ls -lh $@
 
-build/tty.elf: tty/main.c tty/tty.c tty/tty.h $(wildcard tty/tty_*.h) lib/ipc_helpers.c $(wildcard lib/ipc_helpers_*.h) $(LIB) lib/v2_start.S v2_user.ld
+build/tty.elf: tty/main.c tty/tty.c tty/tty.h $(wildcard tty/tty_*.h) lib/ipc_helpers.c $(wildcard lib/ipc_helpers_*.h) $(LIB) $(wildcard lib/moonlight_*.h) lib/v2_start.S v2_user.ld
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ tty/main.c tty/tty.c lib/ipc_helpers.c $(LIB) lib/v2_start.S
 	ls -lh $@
 
-build/gui.elf: gui/gui_hw.c $(wildcard gui/gui_hw_*.h) gui/compositor.c $(wildcard gui/comp_*.h) gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c $(wildcard lib/ipc_helpers_*.h) lib/moonlight.c v2_user.ld gui/rect.h gui/pci.h gui/virtio_input.h gui/input.h gui/surf.h gui/wm.h gui/compositor.h gui/chrome.h $(wildcard gui/chrome_*.h) gui/display.h gui/menu.h $(wildcard gui/menu_*.h) gui/cursor.h gui/icons.h gui/calc.h $(wildcard gui/calc_*.h) gui/mines.h gui/editor.h gui/solitaire.h $(wildcard gui/sol_*.h) gui/charmap.h gui/paint.h gui/explorer.h $(wildcard gui/explorer_*.h) gui/browser.h $(wildcard gui/browser_*.h) gui/moon_wall.h crypt/aead.h ../kernel/qube.h
+build/gui.elf: gui/gui_hw.c $(wildcard gui/gui_hw_*.h) gui/compositor.c $(wildcard gui/comp_*.h) gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c $(wildcard lib/ipc_helpers_*.h) lib/moonlight.c $(wildcard lib/moonlight_*.h) v2_user.ld gui/rect.h gui/pci.h gui/virtio_input.h gui/input.h gui/surf.h gui/wm.h gui/compositor.h gui/chrome.h $(wildcard gui/chrome_*.h) gui/display.h gui/menu.h $(wildcard gui/menu_*.h) gui/cursor.h gui/icons.h gui/calc.h $(wildcard gui/calc_*.h) gui/mines.h gui/editor.h gui/solitaire.h $(wildcard gui/sol_*.h) gui/charmap.h gui/paint.h gui/explorer.h $(wildcard gui/explorer_*.h) gui/browser.h $(wildcard gui/browser_*.h) gui/moon_wall.h crypt/aead.h ../kernel/qube.h
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) -I gui $(LDFLAGS_V2) -Wl,--no-undefined -o $@ gui/gui_hw.c gui/compositor.c gui/virtio_input.c gui/gui_start.S lib/ipc_helpers.c lib/moonlight.c
 	ls -lh $@
 
-build/hello.elf: example/hello_main.c $(LIB) lib/v2_start.S v2_user.ld
+build/hello.elf: example/hello_main.c $(LIB) $(wildcard lib/moonlight_*.h) lib/v2_start.S v2_user.ld
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ example/hello_main.c $(LIB) lib/v2_start.S
 	ls -lh $@
 
-build/ls.elf: example/ls_main.c $(LIB) lib/v2_start.S v2_user.ld
+build/ls.elf: example/ls_main.c $(LIB) $(wildcard lib/moonlight_*.h) lib/v2_start.S v2_user.ld
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ example/ls_main.c $(LIB) lib/v2_start.S
 	ls -lh $@
 
-build/cat.elf: example/cat_main.c $(LIB) lib/v2_start.S v2_user.ld
+build/cat.elf: example/cat_main.c $(LIB) $(wildcard lib/moonlight_*.h) lib/v2_start.S v2_user.ld
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ example/cat_main.c $(LIB) lib/v2_start.S
 	ls -lh $@
 
-build/echo.elf: example/echo_main.c $(LIB) lib/v2_start.S v2_user.ld
+build/echo.elf: example/echo_main.c $(LIB) $(wildcard lib/moonlight_*.h) lib/v2_start.S v2_user.ld
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ example/echo_main.c $(LIB) lib/v2_start.S
 	ls -lh $@
