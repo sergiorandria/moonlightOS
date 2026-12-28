@@ -59,7 +59,11 @@ __attribute__((noreturn)) void smp_secondary_entry(unsigned long hart)
     hart_states[hart].hart = hart;
     {
         hart_state_t *h = &hart_states[hart];
+#ifdef __CHERI_PURE_CAPABILITY__
+        __asm__ volatile("mv tp, %0" ::"C"(h) : "memory");
+#else
         __asm__ volatile("mv tp, %0" ::"r"(h) : "memory");
+#endif
     }
     spinlock_acquire(&v2_bkl);
     v2_harts_online++;

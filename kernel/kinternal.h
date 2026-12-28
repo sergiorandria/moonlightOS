@@ -266,9 +266,15 @@ extern unsigned long v2_tlb_gen; /* mapping-generation counter (vm.c) */
 extern hart_state_t hart_states[V2_SMP_MAX_HARTS];
 static inline hart_state_t *v2_this_hart(void)
 {
+#ifdef __CHERI_PURE_CAPABILITY__
+    __capability hart_state_t *h;
+    __asm__ volatile("mv %0, tp" : "=C"(h));
+    return (hart_state_t *)h;
+#else
     hart_state_t *h;
     __asm__ volatile("mv %0, tp" : "=r"(h));
     return h;
+#endif
 }
 #define cur (v2_this_hart()->cur)
 #define cur_ctx (v2_this_hart()->cur_ctx)

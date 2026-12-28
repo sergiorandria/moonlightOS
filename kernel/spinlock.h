@@ -24,10 +24,17 @@ static inline void spinlock_acquire(spinlock_t *l)
     unsigned int one = 1u, prev;
     for (;;)
     {
+#ifdef __CHERI_PURE_CAPABILITY__
+        __asm__ volatile("amoswap.w %0, %2, (%1)\n"
+                         : "=r"(prev)
+                         : "C"(l), "r"(one)
+                         : "memory");
+#else
         __asm__ volatile("amoswap.w %0, %2, (%1)\n"
                          : "=r"(prev)
                          : "r"(l), "r"(one)
                          : "memory");
+#endif
         if (prev == 0u)
             break;
         while (l->lock != 0u)
