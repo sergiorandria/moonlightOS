@@ -264,7 +264,7 @@ libc: $(LIBC_OBJS)
 
 build/src/%.o: libc/src/%.c
 	@mkdir -p build/src
-	$(CC) $(CFLAGS_LIBC) -c $< -o $@
+	$(CC) $(CFLAGS_LIBC) -MMD -MP -c $< -o $@
 
 build/src/%.o: libc/src/%.S
 	@mkdir -p build/src
@@ -294,7 +294,7 @@ host-x86_64: build/linux_demo-x86_64.elf
 
 build-host/src/%.o: libc/src/%.c
 	@mkdir -p build-host/src
-	$(HOST_CC) $(HOST_CFLAGS) -c $< -o $@
+	$(HOST_CC) $(HOST_CFLAGS) -MMD -MP -c $< -o $@
 
 build-host/src/%.o: libc/src/%.S
 	@mkdir -p build-host/src
@@ -321,6 +321,6 @@ clean:
 # this, editing a shell/service header left the OLD binary in place: the rule
 # only listed .c files, so `make` said "up to date" while the image on disk no
 # longer matched the source - the booted shell silently predated the change.
--include $(wildcard build/*.d)
+-include $(wildcard build/*.d) $(wildcard build/src/*.d) $(wildcard build-host/src/*.d)
 
 .PHONY: all clean drivers libc stubs host-x86_64
