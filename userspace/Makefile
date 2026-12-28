@@ -137,7 +137,7 @@ build/paint.elf: ../apps/paint/main.c ../apps/start.S v2_user.ld $(APP_HDRS)
 
 # File System + Trash are one app with two windows: the delete bits are
 # shared state, so a second compartment would need a service to share them.
-build/files.elf: ../apps/files/main.c ../apps/start.S v2_user.ld $(APP_HDRS)
+build/files.elf: ../apps/files/main.c $(wildcard ../apps/files/*.h) ../apps/start.S v2_user.ld $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) -I . $(LDFLAGS_V2) -Wl,--no-undefined -o $@ \
 	    ../apps/files/main.c ../apps/start.S
