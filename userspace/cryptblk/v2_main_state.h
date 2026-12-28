@@ -9,17 +9,8 @@
     /* Explicit field init: `= {0}` on this multi-KB struct would emit a
      * memset call, which does not exist freestanding (-nostdlib). */
     crypt_state_t st;
-    uint8_t seed[32];
     unsigned long i;
     unsigned long f;
-    long r;
-    long fd;
-    unsigned long pstart;
-    unsigned long ts;
-    unsigned long tslot;
-    unsigned long io_before;
-    int diff;
-    int reused = 0;
 
     st.regs = 0;
     st.slot_q = -1;

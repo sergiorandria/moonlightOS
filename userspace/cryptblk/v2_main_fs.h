@@ -64,40 +64,6 @@ static long fs_open(crypt_state_t *st, unsigned long file_id,
     return CR_NOSPC;
 }
 
-static long fs_read_sec(crypt_state_t *st, unsigned long fd,
-                        unsigned long sender, unsigned long sector,
-                        uint8_t *out)
-{
-    int idx;
-    if (!st || !out)
-        return -1;
-    if (!st->vmk_valid)
-        return CR_LOCKED;
-    idx = fd_lookup(st, fd, sender);
-    if (idx != 0)
-        return -1; /* probe only; blk0 raw reads use CR_FS_BLK0 */
-    if (sector != (unsigned long)st->files[0].start)
-        return CR_NOTFOUND; /* single-extent file: nothing else exists */
-    return sec_read(st, sector, out);
-}
-
-static long fs_write_sec(crypt_state_t *st, unsigned long fd,
-                         unsigned long sender, unsigned long sector,
-                         const uint8_t *in)
-{
-    int idx;
-    if (!st || !in)
-        return -1;
-    if (!st->vmk_valid)
-        return CR_LOCKED;
-    idx = fd_lookup(st, fd, sender);
-    if (idx != 0)
-        return -1; /* probe only; blk0 is a read-only device node */
-    if (sector != (unsigned long)st->files[0].start)
-        return CR_NOTFOUND;
-    return sec_write(st, sector, in);
-}
-
 static long fs_close(crypt_state_t *st, unsigned long fd, unsigned long sender)
 {
     if (fd_lookup(st, fd, sender) < 0)

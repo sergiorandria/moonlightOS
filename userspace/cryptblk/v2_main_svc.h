@@ -40,9 +40,8 @@
         if (tag == (unsigned long)MSG_PING) {
             /* Liveness responder: the shell's boot prober pings tid 9 and
              * requires the pong before it prints its prompt, so this proves
-             * the service runs and serves IPC even when the boot demo failed
-             * (cr_demo_fail falls through to this loop in deny-only mode).
-             * No crypt state is touched. */
+             * the service runs and serves IPC while the volume is still
+             * locked. No crypt state is touched. */
             u_reply(snd, (long)MSG_PONG);
             continue;
         }

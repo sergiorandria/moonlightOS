@@ -89,11 +89,6 @@ static void crypt_boot_pass(uint8_t pw[32])
         pw[i] = (uint8_t)k[i % n];
 }
 
-static uint8_t probe_byte(unsigned long o)
-{
-    return (uint8_t)(0xA5u ^ (o & 0xFFu) ^ ((o >> 8) & 0xFFu));
-}
-
 static uint8_t canary_byte(unsigned long o)
 {
     return (uint8_t)(0xC0u ^ (o & 0xFFu) ^ ((o >> 8) & 0xFFu));
@@ -348,45 +343,6 @@ static int crypt_format(crypt_state_t *st, const uint8_t *seed)
     crypt_wipe(st->vmk, sizeof(st->vmk));
     crypt_wipe(st->io, CR_IO_SZ);
     st->vmk_valid = 0;
-    return 0;
-}
-
-/* Unlock: volume-password KEK -> unwrap slot 0 (label-pinned to this
- * qube) -> VMK -> canary-verify. Must start locked. `seed` is only the
- * caller's wipe-ownership token here (the KEK no longer derives from it).
- * Returns 0 ok, -1 fail-closed. */
-static int crypt_unlock(crypt_state_t *st, const uint8_t *seed)
-{
-    uint8_t kek[32];
-    unsigned long i;
-    if (!st || !seed || st->vmk_valid || !st->hdr_valid)
-        return -1;
-    if (st->hdr.slots[0].label != (uint32_t)CRYPT_QUBE)
-        return -1; /* volume slot is released to the cryptblk label only */
-    if (crypt_kek_volume(&st->hdr, kek) != 0)
-        return -1;
-    if (slot_unwrap(kek, &st->hdr.slots[0], st->vmk) != 0) {
-        crypt_wipe(kek, sizeof(kek));
-        crypt_wipe(st->vmk, sizeof(st->vmk));
-        return -1;
-    }
-    crypt_wipe(kek, sizeof(kek));
-    st->vmk_valid = 1;
-    /* Canary-verified key: the canary sector must open AND match. */
-    if (sec_read(st, CR_CANARY_SEC, st->io) != 0) {
-        crypt_wipe(st->vmk, sizeof(st->vmk));
-        st->vmk_valid = 0;
-        return -1;
-    }
-    for (i = 0; i < 4096; i++) { /* bound: 4096 */
-        if (st->io[i] != canary_byte(i)) {
-            crypt_wipe(st->vmk, sizeof(st->vmk));
-            crypt_wipe(st->io, CR_IO_SZ);
-            st->vmk_valid = 0;
-            return -1;
-        }
-    }
-    crypt_wipe(st->io, CR_IO_SZ);
     return 0;
 }
 

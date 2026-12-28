@@ -23,31 +23,25 @@
  *   T_KEY_ACK [10, slot, 0, 0] cryptblk -> vault (handoff ack)
  *   reply [0, ...] = OK (+ payload), [-1] = INVALID
  *
- * Boot demo (self-contained, single-flight, net-phase2 precedent): the
- * ELF brings up its OWN driver + disk, requests the vault RANDOM service
- * (RANDOM_REQ on EP8; four seed words back from vault qube6 on EP9 —
- * rendezvous queues + blocks until the vault serves), derives the KEK
- * from the reboot-stable volume password (see crypt_boot_pass), and
- * prints the CRYPT: markers. The vault-mediated T_KEY release path
- * below (key_consume) is the production shape — same grant slot, same ack
- * tag, same canary check — reached via AdminVM-attended flows, not at boot.
+ * Locked at boot: bring-up probes the disk geometry only — no key
+ * material is derived, unwrapped or formatted until an approved
+ * vol.format deliver provisions the volume (vault RANDOM seed reseeds
+ * the format DRBG; a reply shorter than four words is rejected
+ * fail-closed) or the vault T_KEY handoff releases the VMK
+ * (key_consume + super_load). There is no boot-time unlock: every
+ * crypto op refuses while vmk_valid is clear, and the service loop
+ * still answers MSG_PING so boot liveness proves only that it runs.
  * Single-flight is structural: one request in flight (driver), one RECV
  * per service-loop iteration, no state held across iterations except the
  * VMK + mounted superblock.
  *
- * Persistence / seed honesty (R3.1): the volume is wrapped under a
- * reboot-stable development passphrase (PBKDF2 over the per-volume header
- * salt at KDF_ITERS_DEFAULT, 600K, OWASP 2023) precisely so a volume
- * written by one boot can be unwrapped by the next — a per-boot KEK made
- * every boot reformat the disk, so nothing could ever persist. The vault
- * seed (32 fresh DRBG bytes, four reply words) still reseeds the format
- * DRBG, so salts and VMKs stay fresh per format; a reply shorter than
- * four words is rejected fail-closed. DEV TRADE-OFF: a compiled-in
- * passphrase lets an offline holder of the image mount it; production
- * swaps in a user-entered unlock or a vault-held long-term KEK without
- * touching the on-disk format. The vault-mediated T_KEY path (a per-boot
- * VMK grant) remains the attended shape. Format folds rdtime into the
- * production DRBG (fresh salt/VMK per format).
+ * Format wrapping still derives its KEK from the compiled-in enrollment
+ * passphrase (PBKDF2 over the per-volume header salt at
+ * KDF_ITERS_DEFAULT, 600K, OWASP 2023; see CRYPT_BOOT_PASS in
+ * v2_main_volume.h) so a provisioned volume stays unlockable across
+ * reboots. That phrase is an enrollment secret, never an unlock path:
+ * nothing at boot derives it. Format folds rdtime into the production
+ * DRBG (fresh salt/VMK per format).
  *
  * Sector layout (4K sectors; disk 256M = 65536 sectors of 512B LBA):
  *   0..1 header (HEADER_SECTORS; USED bytes 568 all in sector 0)
@@ -89,20 +83,10 @@
 #include "v2_main_disk.h"
 
 
-#include "v2_main_fail.h"
 
 void cryptblk_main(void)
 {
 #include "v2_main_state.h"
 
-
-#include "v2_main_boot.h"
-
-#include "v2_main_probe.h"
-
-demo_fail:
-#include "v2_main_faillabel.h"
-
-svc_loop:
 #include "v2_main_svc.h"
 }

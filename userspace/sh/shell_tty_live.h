@@ -56,13 +56,10 @@ static void shell_probe_services(void)
 {
     static const uint32_t targets[] = {SERVICE_MEM, SERVICE_CONSOLE, SERVICE_TTY, SERVICE_VAULT, SERVICE_CRYPTBLK};
     const uint32_t n = (uint32_t)(sizeof(targets) / sizeof(targets[0]));
-    /* Every pinged service is expected to answer. cryptblk runs its one-time
-     * seed/format/unlock demo before opening its service loop, but it answers
-     * a probe that lands in the seed handoff, and a demo error now falls
-     * through to the service loop (deny-only) instead of parking (see
-     * cr_demo_fail in userspace/cryptblk/v2_main.c). Draining all five is
-     * therefore bounded: a volume from a previous boot is re-provisioned, and
-     * even a failed re-provision still answers this probe. Gating only the
+    /* Every pinged service is expected to answer. cryptblk opens its
+     * service loop locked (no boot-time format/unlock), so its pong proves
+     * liveness only, never unlock state. Draining all five is
+     * therefore bounded. Gating only the
      * first three used to leave "LIVE: tid=9 ok" timing-dependent: a late
      * pong arrived after the shell had moved on and was dropped. */
     const uint32_t want = (1u << n) - 1u;
