@@ -13,7 +13,7 @@ begin
 datatype tstate = Runnable | Blocked | Inactive
 
 definition max_threads :: nat where
-  "max_threads = 20"
+  "max_threads = 24"
 
 record astate =
   threads :: "tstate list"
@@ -185,7 +185,7 @@ lemma mutant_cur_bad: "\<not> valid_ids mutant_cur"
   by (simp add: mutant_cur_def valid_ids_def)
 
 definition mutant_big :: astate where
-  "mutant_big = (|threads = replicate 21 Runnable, cur = 0|)" (* one past max_threads *)
+  "mutant_big = (|threads = replicate 25 Runnable, cur = 0|)" (* one past max_threads *)
 
 lemma mutant_big_bad: "\<not> bounded mutant_big"
   by (simp add: mutant_big_def bounded_def max_threads_def)

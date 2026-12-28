@@ -677,7 +677,7 @@ if [ -f kernel/build/moonlight.elf ]; then
     # headroom instead of flaking on an arbitrary ceiling.
     for _ in $(seq 1 60); do
       settled=0
-      grep -qF "Services: mem+console+tty+vault+cryptblk+gui+net up" /tmp/v2_qemu.log 2>/dev/null && settled=1
+      grep -qF "Services: mem+console+tty+qrexec+admin+fw+vault+cryptblk+gui+net up" /tmp/v2_qemu.log 2>/dev/null && settled=1
       # Normal idle now prints the IDLE marker; the loud dump is reserved for
       # a genuine deadlock (no thread parked in WAIT).
       grep -qF "IDLE: all threads waiting" /tmp/v2_qemu.log 2>/dev/null && settled=1

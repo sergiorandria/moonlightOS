@@ -38,7 +38,7 @@ definition max_ipc_q :: nat where
 
 (* Endpoint count (mirrors V2_NEP; EP i owned by tid i). *)
 definition max_eps :: nat where
-  "max_eps = 20"
+  "max_eps = 24"
 
 definition msg_ok :: "nat list \<Rightarrow> bool" where
   "msg_ok m = (length m \<le> max_msg_len)"

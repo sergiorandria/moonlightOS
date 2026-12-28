@@ -9,14 +9,14 @@ comments; `docs/ARCHITECTURE.md` labels the packet plane accordingly.
 |------|-----------|---------------|--------|
 | `vfs_server/` | none (host test only) | `test_vfs` (§1) | staged |
 | `sched_server/` | none (host test only) | `test_sched_server` (§1) | staged |
-| `qrexec_server/` | `build/qrexec.elf` (explicit) | host `test_topology` over `services/topology.h` | staged |
-| `firewall/` | `build/firewall.elf` (explicit) | host `test_netfw` over `fw.h`; `test_topology` pins its RPC/qube ids | staged |
-| `adminvm/` | `build/adminvm.elf` (explicit) | none | staged |
 
-`net/` is **not** staged: `build/net.elf` is initrd index 6, spawned at
-boot as tid 6 (`Services: …+net up`). It appears in this file only as the
-warning below about capacity — wiring a *new* service in still needs the
-review described there.
+`net/`, `qrexec_server/`, `adminvm/` and `firewall/` are **not** staged:
+their ELFs are initrd indices 6/20/21/22, spawned at boot as tids
+6/3/4/5 (`Services: …+net up` marker includes them). They appear in this
+file only as the warning below about capacity — wiring a *new* service in
+still needs the review described there. AdminVM still denies every Ask
+fail-closed (no approval input path in the V2 UABI yet), so brokered
+flows resolve as deny until that lands.
 
 Build one explicitly with `make -C userspace build/<name>.elf`. A staged
 ELF is never added to `initrd_data.c` by hand.
@@ -27,10 +27,10 @@ ELF is never added to `initrd_data.c` by hand.
   Ask (`T_DECIDE` byte 0) rather than auto-approving. Removing that deny is
   a security regression, not a demo tweak.
 - **Capacity review before shipping.** `NTHREADS`, `V2_NEP` and
-  `V2_CAP_THREADS` are all 20 (boot tids 0–10, app compartments 11–19),
-  and `V2_QUBES_MAX` is 9. Wiring a staged service in means a
-  tid/endpoint/qube budget review plus edits to `mkinitrd.sh`,
-  `kernel/services.h`, `caps.h`/`vm.c` page tables, and the gate
-  together; the app range 11–19 is the only free tid space.
+  `V2_CAP_THREADS` are all 24 (boot tids 0–10 + console/tty at 20/21, app
+  compartments 11–19, spare 22/23), and `V2_QUBES_MAX` is 9. Wiring a
+  staged service in means a tid/endpoint/qube budget review plus edits to
+  `mkinitrd.sh`, `kernel/services.h`, `caps.h`/`vm.c` page tables, and the
+  gate together; tids 22/23 are the spare pair.
 - **No aspirational entries.** `mkinitrd.sh` lists only ELFs that have a
   build rule and are actually spawned.

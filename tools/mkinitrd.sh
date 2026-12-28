@@ -68,6 +68,9 @@ ELFS=(
     "browser.elf"         # 19 Browser app: owns its window and the tunnel
                           #    round trip, so a host fetch blocks a
                           #    compartment instead of the display server
+    "qrexec.elf"        # 20 → tid 3 (qrexec broker, qube 2)
+    "adminvm.elf"       # 21 → tid 4 (AdminVM approver, qube 3)
+    "firewall.elf"      # 22 → tid 5 (firewall audit gate, qube 4)
 )
 REQUIRED="mem_server.elf"
 

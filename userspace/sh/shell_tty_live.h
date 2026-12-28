@@ -38,7 +38,7 @@ static void shell_live_marker(uint32_t tid)
  * proves the service RUNS and SERVES IPC, which the load-time
  * "[spawn] X ELF ok" marker cannot.
  *
- * Pinged targets: mem_server (2), console (3), tty (4), vault (8), and
+ * Pinged targets: mem_server (2), console (20), tty (21), vault (8), and
  * cryptblk (9) — all five are expected to answer, and all five are part of
  * the drain's completion set. cryptblk (9) reaches its service loop after the
  * R1.9/S10 fix (qube 6/7 + QX, see kernel/kboot.c); while it is still in its

@@ -129,7 +129,7 @@
  * kernel constant it must stay in step with (window size, thread table). */
 #define LIN_RLIM_INFINITY (~0ULL)
 #define LIN_RLIMIT_NOFILE_VAL 8ULL                            /* LIN_FD_MAX */
-#define LIN_RLIMIT_NPROC_VAL 20ULL                            /* NTHREADS */
+#define LIN_RLIMIT_NPROC_VAL 24ULL                            /* NTHREADS */
 #define LIN_RLIMIT_AS_VAL (64ULL * 4096ULL)                   /* V2_VPN_SLOTS * 4 KiB */
 #define LIN_RLIMIT_CORE_VAL 0ULL                              /* no core dumps exist */
 /* The break grows into the same window the code and stack live in, so the

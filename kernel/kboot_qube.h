@@ -24,12 +24,19 @@
     qube_grant_qx(1);
     qube_grant_qx(8);
     qube_grant_qx(9);
+    /* Packet-plane senders: qrexec delivers cross-qube, AdminVM decides
+     * back, firewall forwards to net, net (qube 0) replies to firewall/
+     * clients. Shell (1) already holds QX for its cross-qube sends. */
+    qube_grant_qx(T_QREXEC);
+    qube_grant_qx(T_ADMIN);
+    qube_grant_qx(T_FIREWALL);
+    qube_grant_qx(T_NET);
 
     /* Honest boot marker: the gate asserts this exact whole line. If any
      * spawn above failed, print a clearly-not-passing alternative so the
      * assertion fails instead of matching an unconditional success claim. */
     if (services_up)
-        kputs("Services: mem+console+tty+vault+cryptblk+gui+net up\n");
+        kputs("Services: mem+console+tty+qrexec+admin+fw+vault+cryptblk+gui+net up\n");
     else
         kputs("Services: INCOMPLETE\n");
 

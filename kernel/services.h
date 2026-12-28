@@ -1,12 +1,13 @@
 /* kernel/services.h - Boot thread / endpoint / qube catalog.
  *
  * Mechanism names only. Policy, drivers, and protocol live in userspace.
- * The boot catalog ends at T_GUI (tid 10). Threads 11..19 are the app
- * compartment range (kinternal.h T_APP_FIRST/T_APP_LAST): applications are
- * separate ELFs spawned on demand, so they are not catalog entries and are
- * deliberately absent here. Reserved future boot servers (USB, audio, 9p,
- * extra NIC) MUST NOT grow this file's live tids; they wait on a
- * V2_CAP_THREADS bump + proof replay and spawn as U-mode ELFs.
+ * Boot services occupy tids 1..10 plus console/tty at 20/21 (moved there
+ * when qrexec/adminvm/firewall joined the catalog at 3/4/5). Threads
+ * 11..19 are the app compartment range (kinternal.h T_APP_FIRST/T_APP_LAST):
+ * applications are separate ELFs spawned on demand, so they are not catalog
+ * entries and are deliberately absent here. Tids 22/23 are the spare pair
+ * for the next boot service; anything beyond that waits on a
+ * V2_CAP_THREADS bump + proof replay and spawns as U-mode ELFs.
  */
 #ifndef V2_SERVICES_H
 #define V2_SERVICES_H
@@ -26,6 +27,8 @@
 #define T_VAULT 8
 #define T_CRYPTBLK 9
 #define T_GUI 10
+#define T_CONSOLE 20
+#define T_TTY 21
 
 #define EP_OF_TID(t) (t) /* EP i owned by tid i */
 
@@ -59,6 +62,9 @@
  * The list joins its X calls with whitespace only, so X must expand to a
  * complete statement, terminator included (see kboot.c's V2_PLACE_QUBE). */
 #define V2_BOOT_ISOLATED(X) \
+    X(T_QREXEC, QUBE_QREXEC) \
+    X(T_ADMIN, QUBE_ADMIN)   \
+    X(T_FIREWALL, QUBE_FW)   \
     X(T_VAULT, QUBE_VAULT)  \
     X(T_CRYPTBLK, QUBE_CRYPT)
 
@@ -94,6 +100,7 @@ static inline unsigned char v2_qube_label_next(unsigned char from)
 }
 
 _Static_assert(T_GUI + 1 <= V2_CAP_THREADS, "boot catalog must fit the cap model");
+_Static_assert(T_TTY < V2_CAP_THREADS, "console/tty must fit the cap model");
 _Static_assert(T_GUI + 1 <= V2_NEP, "boot catalog must fit the endpoint table");
 _Static_assert(QUBE_GUI + 1 == V2_QUBES_MAX, "live catalog must match qube labels");
 

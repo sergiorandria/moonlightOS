@@ -61,8 +61,8 @@ static inline uint32_t ipc_payload_len(uint32_t len, uint32_t capacity)
 
 #define SERVICE_SHELL      1   /* Shell application (moonsh) */
 #define SERVICE_MEM        2   /* Memory server */
-#define SERVICE_CONSOLE    3   /* Console text rendering service (was qrexec) */
-#define SERVICE_TTY        4   /* TTY line discipline service (was adminvm) */
+#define SERVICE_CONSOLE    20   /* Console text rendering service */
+#define SERVICE_TTY        21   /* TTY line discipline service */
 #define SERVICE_VAULT      8   /* Key/secret service (endpoint 8) */
 #define SERVICE_CRYPTBLK   9   /* Encrypted block-device service (endpoint 9) */
 #define SERVICE_GUI        10  /* GUI/Display hardware driver */

@@ -20,8 +20,8 @@
 #define V2_MSG_MAX 4
 #define V2_IPC_Q 32  /* Increased from 16 to 32 for better burst tolerance */
 #define V2_EP0 0
-#define V2_NEP 20 /* one endpoint per thread (EP i owned by tid i); rides V2_CAP_THREADS (S4a: 10 -> 11 for gui EP10; S6: 11 -> 20 for app tids 11..19) */
-#define V2_THREADS_MAX 20 /* S4a/S6: rides V2_CAP_THREADS (was stale 8, Task-3 review minor; no in-tree users, kept as documentation) */
+#define V2_NEP 24 /* one endpoint per thread (EP i owned by tid i); rides V2_CAP_THREADS (S4a: 10 -> 11 for gui EP10; S6: 11 -> 20 for app tids 11..19; staged-service growth: 20 -> 24 for console/tty at 20/21) */
+#define V2_THREADS_MAX 24 /* rides V2_CAP_THREADS (was stale 8, Task-3 review minor; no in-tree users, kept as documentation) */
 
 /* Flow control: notify sender when queue exceeds this threshold */
 #define V2_FLOW_CONTROL_THRESHOLD (V2_IPC_Q / 2)  /* Notify at 50% capacity */

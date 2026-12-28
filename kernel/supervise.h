@@ -3,7 +3,7 @@
  * Until now a faulted service was reclaimed and stayed dead: dependents
  * then parked forever on timeouts (vault ack-wait, net IRQ wait) and the
  * box ran permanently degraded with no signal beyond a missing marker.
- * The shipped stateless boot services (mem_server tid 2, console 3, tty 4,
+ * The shipped stateless boot services (mem_server tid 2, console 20, tty 21,
  * net 6, gui 10) now respawn from their initrd image on fatal fault or
  * deliberate exit, a bounded number of times per tid so a deterministically
  * crashing image exhausts the budget and stays dead instead of looping.
@@ -38,7 +38,7 @@ typedef struct
 
 static inline int v2_respawn_eligible(unsigned tid)
 {
-    return tid == 2u || tid == 3u || tid == 4u || tid == 6u || tid == 9u || tid == 10u;
+    return tid == 2u || tid == 6u || tid == 9u || tid == 10u || tid == 20u || tid == 21u;
 }
 
 /* Register a boot spawn for tid: fresh budget. Non-eligible tids record

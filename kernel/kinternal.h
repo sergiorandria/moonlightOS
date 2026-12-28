@@ -17,13 +17,13 @@
 #include "qube.h"
 
 /* ---- Threads: 0 A, 1 B, 2 mem_server, 3 console, 4 tty, 5-6 (reserved),
- * 7 CAP stub, 8 vault, 9 cryptblk, 10 gui, 11..19 app compartments. The
- * boot catalog ends at gui (see services.h), and the nine app slots start
+ * 7 CAP stub, 8 vault, 9 cryptblk, 10 gui, 11..19 app compartments,
+ * 20 console, 21 tty, 22..23 spare. The boot catalog is in services.h, and the app slots start
  * T_DEAD so a desktop SPAWN can claim them; each app is a separate ELF
  * service that owns one window through the GUI client ABI. NTHREADS ==
  * V2_CAP_THREADS == V2_NEP, so a further service needs the same bump +
  * proof replay this growth did. */
-#define NTHREADS 20 /* bound for all thread loops (<= V2_CAP_THREADS) */
+#define NTHREADS 24 /* bound for all thread loops (<= V2_CAP_THREADS) */
 #define T_APP_FIRST 11 /* first app compartment slot (T_DEAD at boot) */
 #define T_APP_LAST (NTHREADS - 1)
 
