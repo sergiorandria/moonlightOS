@@ -101,6 +101,15 @@ static void shell_probe_services(void)
             if (targets[i] == sender && !(seen & (1u << i)))
             {
                 seen |= (1u << i);
+                /* Emit twice, yield-separated: the marker goes out one
+                 * PUTC syscall per byte, so a tick preemption mid-line
+                 * lets another service's serial output interleave and
+                 * corrupt the whole line (observed: "LIVE:NET: rx ok").
+                 * Two independent emissions make a clean copy
+                 * overwhelmingly likely; duplicate lines are harmless
+                 * (the gate asserts presence, not uniqueness). */
+                shell_live_marker(targets[i]);
+                moonlight_yield();
                 shell_live_marker(targets[i]);
             }
         }
