@@ -268,8 +268,9 @@ static inline hart_state_t *v2_this_hart(void)
 {
 #ifdef __CHERI_PURE_CAPABILITY__
     /* tp is a GPR even in capability mode (mv ca,tp is invalid): read the
-     * integer address, then recover the pointer (compile-check path; the
-     * capability provenance is re-established by the caller storing genes). */
+     * integer address, then recover the pointer (provenance-free cast:
+     * acceptable for the compile-check leg; a booting purecap kernel
+     * must carry hart_states as a real capability in tp instead). */
     uintptr_t raw;
     __asm__ volatile("mv %0, tp" : "=r"(raw));
     return (hart_state_t *)raw;

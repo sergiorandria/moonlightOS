@@ -66,39 +66,24 @@ static void blk_bringup(crypt_state_t *st)
 
 /* ---- Vault-seeded unlock + format (see file header). ---- */
 
-/* Long-term volume password: the KEK that must SURVIVE REBOOTS. The vault
- * seed is fresh on every boot (R3.1), so a seed-derived KEK can never
- * unwrap a volume written by a previous boot — which is why a seed-derived
- * wrap could never persist across reboots. The volume
- * slot is therefore wrapped under this fixed development passphrase
- * (PBKDF2, per-volume salt and per-slot iters in the header). The vault
- * seed still seeds the DRBG so format-time material stays fresh.
- *
- * SECURITY NOTE: a compiled-in passphrase means an attacker holding the
- * disk image can mount it offline. That is the documented dev trade-off
- * for persistence; production replaces this with a user-entered unlock
- * (or a vault-held long-term KEK) without changing the on-disk format. */
-#define CRYPT_BOOT_PASS "moonlightOS-dev-volume-key"
-
-static void crypt_boot_pass(uint8_t pw[32])
-{
-    static const char k[] = CRYPT_BOOT_PASS;
-    unsigned long i;
-    unsigned long n = sizeof(k) - 1UL;
-    for (i = 0; i < 32UL; i++) /* bound: 32 (KEK password bytes) */
-        pw[i] = (uint8_t)k[i % n];
-}
+/* No compiled-in volume secret: the format KEK derives from the
+ * vault-attested seed handed to crypt_format (PBKDF2 over the
+ * per-volume header salt, slot-0 iters authoritative). Cross-boot
+ * unlock therefore cannot re-derive the KEK from a passphrase — it
+ * arrives only through the vault T_KEY handoff (key_consume), which
+ * grants the VMK directly. A volume provisioned under one boot's seed
+ * stays locked after reboot until the vault releases it again; that
+ * is the honest consequence of having no enrollment secret in the
+ * image. */
 
 static uint8_t canary_byte(unsigned long o)
 {
     return (uint8_t)(0xC0u ^ (o & 0xFFu) ^ ((o >> 8) & 0xFFu));
 }
 
-/* Derive the KEK: PBKDF2(volume password, header salt, slot-0 iters).
- * The slot work factor is authoritative (format and unlock agree through
- * it). The password is the boot passphrase above, not the per-boot vault
- * seed, so the volume stays unlockable across reboots. Wipes the derived
- * KEK on KDF failure. */
+/* Derive the KEK: PBKDF2(seed, header salt, slot-0 iters). The slot
+ * work factor is authoritative (format and any seed-based unwrap agree
+ * through it). Wipes the derived KEK on KDF failure. */
 static int crypt_kek(const vol_header_t *h, const uint8_t *seed,
                      uint8_t kek[32])
 {
@@ -112,21 +97,6 @@ static int crypt_kek(const vol_header_t *h, const uint8_t *seed,
         return -1;
     }
     return 0;
-}
-
-/* KEK under the reboot-stable volume password (see crypt_boot_pass).
- * Both format and unlock go through this, so the wrap password and the
- * unwrap password can never diverge. */
-static int crypt_kek_volume(const vol_header_t *h, uint8_t kek[32])
-{
-    uint8_t pw[32];
-    int r;
-    if (!h || !kek)
-        return -1;
-    crypt_boot_pass(pw);
-    r = crypt_kek(h, pw, kek);
-    crypt_wipe(pw, sizeof(pw));
-    return r;
 }
 
 /* Superblock entry stride/codec (entry = dirent[32] || owner u32 ||
@@ -240,7 +210,7 @@ static int crypt_format(crypt_state_t *st, const uint8_t *seed)
         crypt_wipe(salt8, sizeof(salt8));
         return -1;
     }
-    if (crypt_kek_volume(h, kek) != 0) {
+    if (crypt_kek(h, seed, kek) != 0) {
         crypt_wipe(st->vmk, sizeof(st->vmk));
         return -1;
     }

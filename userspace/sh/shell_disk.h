@@ -2,9 +2,9 @@
  * shell_disk.h - persistent filesystem: `sync` and `mount`
  *
  * The shell's VFS (shell_vfs.h) lives in RAM. cryptblk owns a sealed
- * 48 KiB region on the virtio disk (CR_FILE_DISK) that survives reboots,
- * because the volume is wrapped under a reboot-stable password (see
- * userspace/cryptblk/v2_main.c: crypt_boot_pass). These applets move the
+ * 48 KiB region on the virtio disk (CR_FILE_DISK) that survives reboots
+ * once the volume is unlocked via the vault T_KEY handoff (see
+ * userspace/cryptblk/v2_main.c). These applets move the
  * whole node array across that region, word by word (the V2 IPC argument
  * width is 8 bytes), with a two-word header:
  *

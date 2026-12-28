@@ -35,13 +35,12 @@
  * per service-loop iteration, no state held across iterations except the
  * VMK + mounted superblock.
  *
- * Format wrapping still derives its KEK from the compiled-in enrollment
- * passphrase (PBKDF2 over the per-volume header salt at
- * KDF_ITERS_DEFAULT, 600K, OWASP 2023; see CRYPT_BOOT_PASS in
- * v2_main_volume.h) so a provisioned volume stays unlockable across
- * reboots. That phrase is an enrollment secret, never an unlock path:
- * nothing at boot derives it. Format folds rdtime into the production
- * DRBG (fresh salt/VMK per format).
+ * Format wrapping derives its KEK from the vault seed handed to the
+ * format deliver (PBKDF2 over the per-volume header salt; no
+ * compiled-in secret exists in the image). Cross-boot persistence
+ * therefore depends on the vault releasing the VMK again via T_KEY,
+ * never on a passphrase an image holder could reuse offline. Format
+ * folds rdtime into the production DRBG (fresh salt/VMK per format).
  *
  * Sector layout (4K sectors; disk 256M = 65536 sectors of 512B LBA):
  *   0..1 header (HEADER_SECTORS; USED bytes 568 all in sector 0)
