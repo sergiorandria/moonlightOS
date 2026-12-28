@@ -117,7 +117,7 @@ build/editor.elf: ../apps/editor/main.c $(wildcard ../apps/editor/*.h) ../apps/s
 	    ../apps/editor/main.c ../apps/start.S
 	ls -lh $@
 
-build/charmap.elf: ../apps/charmap/main.c ../apps/start.S v2_user.ld $(APP_HDRS)
+build/charmap.elf: ../apps/charmap/main.c $(wildcard ../apps/charmap/*.h) ../apps/start.S v2_user.ld $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) -I . $(LDFLAGS_V2) -Wl,--no-undefined -o $@ \
 	    ../apps/charmap/main.c ../apps/start.S
