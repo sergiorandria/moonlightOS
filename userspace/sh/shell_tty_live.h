@@ -67,8 +67,21 @@ static void shell_probe_services(void)
     uint32_t seen = 0;
     uint32_t i;
 
+    /* Send every ping before waiting, retrying transient send failures
+     * (endpoint queue full while a service is still spawning): a single
+     * lost ping would leave that service's marker permanently missing.
+     * Bounded: 100 yield-retries per target, then give up on it only. */
     for (i = 0; i < n; i++)
-        (void)ipc_send_async(targets[i], &ping, sizeof(ping));
+    {
+        int rc = ipc_send_async(targets[i], &ping, sizeof(ping));
+        int tries = 0;
+        while (rc < 0 && tries < 100)
+        {
+            moonlight_yield();
+            rc = ipc_send_async(targets[i], &ping, sizeof(ping));
+            tries++;
+        }
+    }
 
     while ((seen & want) != want)
     {
