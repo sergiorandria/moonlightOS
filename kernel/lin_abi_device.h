@@ -148,14 +148,17 @@ static inline int lin_abi_sigaction_ok(uint64_t handler)
  * same counter the scheduler ticks on. BOOTTIME is monotonic here (no
  * suspend). REALTIME is answered from the Goldfish RTC when the DTB
  * provided one (dispatch refuses -ENOSYS when v2_rtc_read_ns reports no
- * RTC, never inventing an epoch); REALTIME_COARSE stays refused rather
- * than rounding a value this kernel cannot supply coarsely. CPU-time
- * clocks need per-thread accounting that does not exist. */
+ * RTC, never inventing an epoch); REALTIME_COARSE returns the same RTC
+ * value (the coarse contract permits a more precise answer).
+ * PROCESS/THREAD_CPUTIME read the per-thread run-tick counters
+ * (sched_ticks): a Linux thread here is the whole process and its only
+ * thread, so both clocks name the same accounting. */
 static inline int lin_abi_clock_ok(uint64_t id)
 {
     return id == (uint64_t)LIN_CLOCK_MONOTONIC || id == (uint64_t)LIN_CLOCK_MONOTONIC_RAW ||
            id == (uint64_t)LIN_CLOCK_MONOTONIC_COARSE || id == (uint64_t)LIN_CLOCK_BOOTTIME ||
-           id == (uint64_t)LIN_CLOCK_REALTIME;
+           id == (uint64_t)LIN_CLOCK_REALTIME || id == (uint64_t)LIN_CLOCK_REALTIME_COARSE ||
+           id == (uint64_t)LIN_CLOCK_PROCESS_CPUTIME || id == (uint64_t)LIN_CLOCK_THREAD_CPUTIME;
 }
 
 #endif /* V2_LIN_ABI_DEVICE_H */

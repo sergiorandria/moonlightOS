@@ -74,8 +74,9 @@ static int64_t lin_mprotect(int tid, uint64_t addr, uint64_t len, uint64_t prot)
 /* clock_gettime/getres. `ticks` is rdtime(), which is the counter the
  * scheduler already uses, so MONOTONIC advances at the rate this kernel
  * believes time passes - there is no second notion of time to drift against.
- * REALTIME reads the Goldfish RTC (ns since epoch; -ENOSYS when the DTB
- * had no RTC node). CPU-time clocks are -ENOSYS (see lin_abi_clock_ok). */
+ * REALTIME (and COARSE) reads the Goldfish RTC (ns since epoch; -ENOSYS
+ * when the DTB had no RTC node). CPU-time clocks convert the caller's
+ * sched_ticks run counter at the tick rate. */
 static int64_t lin_clock(int tid, uint64_t id, uint64_t uts, int is_res, uint64_t now)
 {
     uint64_t tv[2];
@@ -83,7 +84,7 @@ static int64_t lin_clock(int tid, uint64_t id, uint64_t uts, int is_res, uint64_
         return lin_abi_err(LIN_ENOSYS);
     if (!lin_range_ok(tid, (uintptr_t)uts, sizeof(tv), V2_RIGHT_W))
         return lin_abi_err(LIN_EINVAL);
-    if (is_res && id == (uint64_t)LIN_CLOCK_REALTIME)
+    if (is_res && (id == (uint64_t)LIN_CLOCK_REALTIME || id == (uint64_t)LIN_CLOCK_REALTIME_COARSE))
     {
         tv[0] = 0;
         tv[1] = 1; /* Goldfish RTC ticks in nanoseconds */
@@ -94,13 +95,19 @@ static int64_t lin_clock(int tid, uint64_t id, uint64_t uts, int is_res, uint64_
         tv[0] = 0;
         tv[1] = hz != 0 ? 1000000000ULL / hz : LIN_CLOCK_RES_NS;
     }
-    else if (id == (uint64_t)LIN_CLOCK_REALTIME)
+    else if (id == (uint64_t)LIN_CLOCK_REALTIME || id == (uint64_t)LIN_CLOCK_REALTIME_COARSE)
     {
         uint64_t ns;
         if (!v2_rtc_read_ns(&ns))
             return lin_abi_err(LIN_ENOSYS);
         tv[0] = ns / 1000000000ULL;
         tv[1] = ns % 1000000000ULL;
+    }
+    else if (id == (uint64_t)LIN_CLOCK_PROCESS_CPUTIME || id == (uint64_t)LIN_CLOCK_THREAD_CPUTIME)
+    {
+        uint64_t hz = v2_tick_hz();
+        tv[0] = lin_tv_sec_hz((uint64_t)sched_ticks[tid], hz);
+        tv[1] = lin_tv_nsec_hz((uint64_t)sched_ticks[tid], hz);
     }
     else
     {

@@ -150,17 +150,17 @@ int main(void)
         CHECK(!lin_abi_rlimit(0xFFFFFFFFFFFFFFFFULL, &soft, &hard));
     }
 
-    /* Clocks: MONOTONIC family from rdtime, REALTIME from the Goldfish
-     * RTC when the DTB provides one (dispatch still refuses -ENOSYS when
-     * absent). CPU-time clocks would invent accounting and stay refused. */
+    /* Clocks: MONOTONIC family from rdtime, REALTIME/COARSE from the
+     * Goldfish RTC when the DTB provides one (dispatch still refuses
+     * -ENOSYS when absent), CPU-time from per-thread run ticks. */
     CHECK(lin_abi_clock_ok(LIN_CLOCK_MONOTONIC));
     CHECK(lin_abi_clock_ok(LIN_CLOCK_MONOTONIC_RAW));
     CHECK(lin_abi_clock_ok(LIN_CLOCK_MONOTONIC_COARSE));
     CHECK(lin_abi_clock_ok(LIN_CLOCK_BOOTTIME));
     CHECK(lin_abi_clock_ok(LIN_CLOCK_REALTIME));
-    CHECK(!lin_abi_clock_ok(LIN_CLOCK_REALTIME_COARSE));
-    CHECK(!lin_abi_clock_ok(LIN_CLOCK_PROCESS_CPUTIME));
-    CHECK(!lin_abi_clock_ok(LIN_CLOCK_THREAD_CPUTIME));
+    CHECK(lin_abi_clock_ok(LIN_CLOCK_REALTIME_COARSE));
+    CHECK(lin_abi_clock_ok(LIN_CLOCK_PROCESS_CPUTIME));
+    CHECK(lin_abi_clock_ok(LIN_CLOCK_THREAD_CPUTIME));
     CHECK(!lin_abi_clock_ok(99));
 
     /* rdtime -> timespec: the divisor is the whole contract. A wrong one
