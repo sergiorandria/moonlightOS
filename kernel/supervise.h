@@ -11,7 +11,7 @@
  * Deliberately NOT supervised: shell (tid 1, owns the session) and
  * vault (8, holds KEK slots + DRBG state + the boot-seed cache; a
  * fresh vault would reissue a different seed and orphan the volume),
- * and tids 0/7/11+ (kernel demo, probe slot, on-demand apps).
+ * and tids 0/7/11+ (parked boot tids, reserved spawn slot, on-demand apps).
  * cryptblk (9) IS supervised: its boot handoff re-requests the seed
  * from the vault, which caches the boot seed and reissues the same
  * words within the boot (vault v2_main.c), so a respawned cryptblk

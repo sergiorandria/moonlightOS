@@ -2,7 +2,7 @@
  *
  * Links the REAL libc sources with test-local syscall stubs (in-memory
  * ramfile + capture buffer). Pure + FILE-path logic runs on the build
- * machine; on-target behavior is proven by the linux_demo QEMU run.
+ * machine; on-target behavior is proven by the native musl QEMU run.
  */
 #include <stdio.h>
 #include <stdlib.h>

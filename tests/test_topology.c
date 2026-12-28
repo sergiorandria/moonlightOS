@@ -52,7 +52,7 @@ static void check_rows_name_live_compartments(void)
             continue;
         if (t >= (unsigned long)V2_CAP_THREADS)
             bad++;
-        if (t == (unsigned long)T_DEMO_A)
+        if (t == (unsigned long)T_TID0)
             bad++;
     }
     check(bad == 0, "every service row names a live compartment");

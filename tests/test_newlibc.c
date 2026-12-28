@@ -5,7 +5,7 @@
  * Mirrors the style of test_libc.c: failures go to real stderr via
  * dprintf. pthread_* here are test-local stubs with the same struct
  * layout (the real pthread.c needs rv64 clone and is target-proven
- * by the linux_demo QEMU run instead).
+ * by the native musl QEMU run instead).
  */
 #include <stdio.h>
 #include <string.h>

@@ -24,7 +24,7 @@
 #define SH_HELP_EXPORT "[name=value]  show or set environment variables"
 #define SH_HELP_SOURCE "<file>  execute a shell script"
 #define SH_HELP_PKG "<cmd> [name]  package manager (list/avail/info/install/remove/files)"
-#define SH_HELP_LINUX "run the Linux ABI demo (spawns a thread tagged for Linux syscalls)"
+#define SH_HELP_LINUX "run a Linux program (native musl binary, initrd slot 11)"
 #define SH_HELP_WHICH "<cmd>  identify a command (builtin / alias / not found)"
 #define SH_HELP_CLEAR "clear the screen (cls too)"
 #define SH_HELP_UPTIME "time since boot (ticks too)"

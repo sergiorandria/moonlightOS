@@ -7,7 +7,7 @@
 #define GUI_MAIN_RENDER_H
 
         /* Render drain: the console posts FILL/PUTS/CURSOR/SCROLL and the
-         * demo client posts WM calls here; neither RECVs (client calls get
+         * app clients post WM calls here; neither RECVs (client calls get
          * a reply on the sender's endpoint). WAIT returns instantly while
          * our endpoint has backlog (0x10 = queued); only this thread RECVs
          * ep 10, so one blocking RECV per wake is race-free. */

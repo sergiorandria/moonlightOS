@@ -14,7 +14,7 @@
  * guard is the unmapped page below the region base). */
 static uint8_t ustack_a[8192] __attribute__((section(".ustack_anchor"), aligned(4096)));
 /* tid 1 is the shell: the deepest userspace stack in the image. Its applets
- * (pkg parsing, sort/uniq buffers, the demo scripts) are written to keep big
+ * (pkg parsing, sort/uniq buffers, shell scripts) are written to keep big
  * buffers static, but a few frames deep plus a script recursion still needs
  * more than the 4 KB broker stacks: "pkg avail" faulted at tid=1 with the
  * old size. 16 KB is the shell's own window (V2_STACK_REGION has room for

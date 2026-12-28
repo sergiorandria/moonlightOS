@@ -182,8 +182,7 @@ for path in sorted(glob.glob('userspace/build/*.elf')):
         f = line.split()
         if len(f) >= 6 and f[0] == 'LOAD':      # type off vaddr paddr filesz memsz
             loads.append((int(f[2], 16), int(f[5], 16)))
-    # Only v2 user images live at V2_U_END; linux_demo.elf is linked at
-    # 0x81000000 with user.ld and is not loaded through this window.
+    # Only v2 user images live at V2_U_END; other images are not loaded through this window.
     if not loads or loads[0][0] != base:
         continue
     checked += 1
@@ -217,14 +216,6 @@ echo "[1e4] native x86_64 Linux-ABI libc demo"
 # struct stat) and translates at the syscall boundary. It only runs natively on
 # an x86_64 Linux host; anywhere else the target is still buildable but not
 # executable, so the stage is skipped rather than falsely red.
-if [ "$(uname -m)" != "x86_64" ]; then
-  echo "SKIP: native x86_64 demo (host is $(uname -m))"
-elif ! command -v clang >/dev/null 2>&1; then
-  echo "SKIP: native x86_64 demo (clang not found)"
-else
-  run_test host-x86_64-demo bash -c 'set -o pipefail; make -C userspace host-x86_64 >/tmp/host_x86_64_build.log 2>&1 && ./userspace/build/linux_demo-x86_64.elf >/tmp/host_x86_64_run.log 2>&1 && grep -qF "[LINUX-DEMO] ALL PASS" /tmp/host_x86_64_run.log || { cat /tmp/host_x86_64_build.log /tmp/host_x86_64_run.log 2>/dev/null; exit 1; }'
-fi
-
 echo "[1f] v2 kernel build + Stage-2/3 host tests"
 run_test test_v2ipc bash -c "clang -Wall -Wextra -Werror -o /tmp/test_v2ipc tests/test_v2ipc.c 2>&1 && /tmp/test_v2ipc"
 run_test test_v2caps bash -c "clang -Wall -Wextra -Werror -o /tmp/test_v2caps tests/test_v2caps.c 2>&1 && /tmp/test_v2caps"
@@ -498,12 +489,6 @@ SAN_FLAGS=(-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sani
 SAN_ELF_ARGS=""
 for san_elf in userspace/build/*.elf; do
   [ -e "$san_elf" ] || continue
-  case "$san_elf" in
-    # linux_demo.elf is the rv64 demo's own program, and the -x86_64 build is
-    # a NATIVE x86_64 host binary (host-x86_64 target). Neither is an rv64
-    # user image the kernel loader accepts, so neither belongs in this sweep.
-    userspace/build/linux_demo.elf|userspace/build/linux_demo-x86_64.elf) continue ;;
-  esac
   SAN_ELF_ARGS="$SAN_ELF_ARGS $san_elf"
 done
 run_test test_frames_san bash -c "gcc ${SAN_FLAGS[*]} $SHIPINC -o /tmp/test_frames_san tests/test_frames.c 2>&1 && /tmp/test_frames_san"
@@ -688,34 +673,24 @@ if [ -f kernel/build/moonlight.elf ]; then
       -device virtio-blk-device,drive=hd0 -device bochs-display -device virtio-keyboard-device \
       -device virtio-mouse-device -monitor unix:$V2MON,server,nowait > /tmp/v2_qemu.log 2>&1 &
     QPID=$!
-    # Wait for the boot to reach steady state or a bounded ceiling. Three
-    # terminal events are proven before exiting:
-    #   (1) the R1.1 cross-thread probe resolved — the kernel fault
-    #       ("[fault] tcb=7 ...") when isolation holds, or the userspace
-    #       success marker when it does not;
-    #   (2) cryptblk's boot demo resolved, which runs AFTER that probe:
-    #       "CRYPT: rw ok" on success, or "CRYPT: demo fail" when a block
-    #       request aborted the demo (the service then stays live but denies
-    #       crypto ops). Without (2) the kill below races the demo and the
-    #       "CRYPT: rw ok" pin could never pass; and
-    #   (3) the shell reached its interactive prompt, so the live-key
+    # Wait for the boot to reach steady state or a bounded ceiling:
+    #   (1) every boot service spawn succeeded ("Services: ... up"), so no
+    #       boot bring-up is still in flight; and
+    #   (2) the shell reached its interactive prompt, so the live-key
     #       injection below can never type into a half-booted system.
     # Polling explicit conditions (not a fixed sleep) exits as soon as they
     # are met, so the common path stays fast while a loaded host gets real
     # headroom instead of flaking on an arbitrary ceiling.
     for _ in $(seq 1 60); do
-      faulted=0
-      grep -qF "[fault] tcb=7 cause=" /tmp/v2_qemu.log 2>/dev/null && faulted=1
-      grep -qF "XREAD: tid=7 read tid=0 stack" /tmp/v2_qemu.log 2>/dev/null && faulted=1
       settled=0
-      grep -qF "CRYPT: rw ok" /tmp/v2_qemu.log 2>/dev/null && settled=1
+      grep -qF "Services: mem+console+tty+vault+cryptblk+gui+net up" /tmp/v2_qemu.log 2>/dev/null && settled=1
       # Normal idle now prints the IDLE marker; the loud dump is reserved for
       # a genuine deadlock (no thread parked in WAIT).
       grep -qF "IDLE: all threads waiting" /tmp/v2_qemu.log 2>/dev/null && settled=1
       grep -qF "no runnable left" /tmp/v2_qemu.log 2>/dev/null && settled=1
       shellup=0
       grep -qF "SHELL: moonsh prompt up" /tmp/v2_qemu.log 2>/dev/null && shellup=1
-      if [ "$faulted" = 1 ] && [ "$settled" = 1 ] && [ "$shellup" = 1 ]; then break; fi
+      if [ "$settled" = 1 ] && [ "$shellup" = 1 ]; then break; fi
       if ! kill -0 $QPID 2>/dev/null; then break; fi
       sleep 0.5
     done
@@ -756,12 +731,12 @@ def cmd(c):
     return out
 cmd("")
 PYEOF
-      # The net compartment's boot probes (DHCP/DNS/ICMP) run concurrently with
-      # the shell, so wait (bounded) for the last one before injecting input:
-      # otherwise a slow probe could still be in flight when the marker
-      # assertions below run. Bounded at 10s; a missing marker is still a FAIL.
+      # The net compartment's DHCP lease runs concurrently with the shell,
+      # so wait (bounded) for it before injecting input: otherwise a slow
+      # lease could still be in flight when the marker assertions below
+      # run. Bounded at 10s; a missing marker is still a FAIL.
       for _ in $(seq 1 40); do
-        grep -qE '^NET: ping [0-9]' /tmp/v2_qemu.log 2>/dev/null && break
+        grep -qF 'NET: dhcp ' /tmp/v2_qemu.log 2>/dev/null && break
         sleep 0.25
       done
       python3 - "$V2MON" <<'PYEOF' >/dev/null 2>&1 || true
@@ -909,7 +884,6 @@ PYEOF
     # a longer line and stay substring-anchored on purpose:
     #   "satp Sv39 on"         <- "v2: satp Sv39 on, U-bit split ..."
     #   "entering U-mode"      <- "v2: entering U-mode"
-    #   "DU: vpn0 mirrored"    <- "DU: vpn0 mirrored 2/2"
     #   "GUI: Bochs VGA found" <- "GUI: Bochs VGA found (dev=...)"
     #   "POWER: shutdown requested" is printed by the kernel while the
     #     shell/console may still be mirroring the typed command, so its line
@@ -952,16 +926,12 @@ PYEOF
     grep -qxF "NET: up" <<<"$V2LOG" && echo "v2 smoke: net up" || { echo "v2 smoke: FAIL (net service did not start)"; QEMU_FAIL=1; }
     grep -qxF "NET: link up" <<<"$V2LOG" && echo "v2 smoke: net link up" || { echo "v2 smoke: FAIL (no net link)"; QEMU_FAIL=1; }
     grep -qxF "NET: tx ok" <<<"$V2LOG" && echo "v2 smoke: net tx" || { echo "v2 smoke: FAIL (no net tx completion)"; QEMU_FAIL=1; }
-    # An IPv4 address or an explicit error, not a bare prefix: the probes print
-    # "NET: dhcp <ip>" / "NET: dns err=<code>", so a lease/resolution is what
-    # the gate asserts. TCP is deliberately not gated at boot (the user-net
-    # backend does not answer host-loopback SYNs); test_tcp pins the machine.
+    # A leased IPv4 address, not a bare prefix: boot prints
+    # "NET: dhcp <ip>" (or an explicit err line). DNS/ping/TCP are
+    # on-demand socket-RPC features, pinned by test_net_stack/test_tcp,
+    # deliberately not gated at boot.
     grep -qE '^NET: dhcp [0-9]' <<<"$V2LOG" && echo "v2 smoke: net dhcp lease" || { echo "v2 smoke: FAIL (no DHCP lease)"; QEMU_FAIL=1; }
-    grep -qE '^NET: dns [0-9]' <<<"$V2LOG" && echo "v2 smoke: net dns" || { echo "v2 smoke: FAIL (DNS did not resolve)"; QEMU_FAIL=1; }
-    grep -qE '^NET: ping [0-9]' <<<"$V2LOG" && echo "v2 smoke: net ping" || { echo "v2 smoke: FAIL (ICMP echo did not return)"; QEMU_FAIL=1; }
     grep -qxF "MEM-SRV" <<<"$V2LOG" && echo "v2 smoke: MEM-SRV userspace" || { echo "v2 smoke: FAIL (no MEM-SRV)"; QEMU_FAIL=1; }
-    grep -qF "DU: vpn0 mirrored" <<<"$V2LOG" && echo "v2 smoke: DU real-frame proof" || { echo "v2 smoke: FAIL (no DU)"; QEMU_FAIL=1; }
-    grep -qxF "NP" <<<"$V2LOG" && echo "v2 smoke: NP negative-passed" || { echo "v2 smoke: FAIL (no NP)"; QEMU_FAIL=1; }
     # Retired: "[sched] exited 7" can no longer print (klog is silenced at
     # boot-complete and no production path exits thread 7). Gating it
     # would fail forever; the liveness gate below covers scheduler health.
@@ -970,12 +940,9 @@ PYEOF
     grep -qxF "GUI: keyboard ready" <<<"$V2LOG" && echo "v2 smoke: kbd ready" || { echo "v2 smoke: FAIL (no kbd ready)"; QEMU_FAIL=1; }
     grep -qxF "GUI: mouse ready" <<<"$V2LOG" && echo "v2 smoke: mouse ready" || { echo "v2 smoke: FAIL (no mouse ready)"; QEMU_FAIL=1; }
     # S4d compositor: the display server composites into the RAM terminal
-    # surface and presents the frame, then the boot demo's two client windows
-    # reach it through WM_CREATE/WM_FILL/WM_TEXT + COMPOSE. "composed ok"
-    # is only printed by the COMPOSE RPC after the server accepted every
-    # earlier demo call (the demo parks marker-free on any denial).
+    # surface and presents the frame. No boot-time client demo runs; real
+    # app windows arrive on demand through the same COMPOSE path.
     grep -qxF "GUI: desktop ready" <<<"$V2LOG" && echo "v2 smoke: desktop present" || { echo "v2 smoke: FAIL (no desktop present)"; QEMU_FAIL=1; }
-    grep -qxF "GUI: composed ok" <<<"$V2LOG" && echo "v2 smoke: composed ok" || { echo "v2 smoke: FAIL (no compositor demo)"; QEMU_FAIL=1; }
     # S4c live-key END-TO-END pin: the injected keystrokes reached userspace
     # (gui consumed a key EVENT and logged it) AND were consumed by the shell
     # (the tty woke tid=1 for the typed line). Both markers are absent if the
@@ -1014,16 +981,13 @@ PYEOF
     #   cryptblk (9). cryptblk reaches its service loop now that R1.9/S10
     #   places it in qube 7 (vault qube 6) and the prober drains all five
     #   expected replies (userspace/sh/shell_tty.c).
-    #   gui (tid 10) now serves GUI_RPC_* calls (create/fill/text/raise/
-    #   compose), so its liveness is pinned by the compositor markers above
-    #   and by the boot demo's R_OK-guarded call chain.
+    #   gui (tid 10) serves GUI_RPC_* calls (create/fill/text/raise/
+    #   compose) for real apps; its liveness is pinned by the compositor
+    #   markers above.
     #
-    #   The LIVE pin alone is not sufficient to catch a cryptblk that dies
-    #   during its boot seam: if the vault's R_DENY raced ahead of the prober's
-    #   ping, a parked cryptblk would still have answered that ping from inside
-    #   crypt_get_seed before parking. The "CRYPT: rw ok" pin below closes that
-    #   ordering hole — it can only print after a real read+write round-trip
-    #   through the kernel DMA window following a successful seed handoff.
+    #   cryptblk opens its service loop locked (no boot-time format/unlock),
+    #   so its LIVE pin proves liveness only; unlock state is proven by the
+    #   vault T_KEY flow in the host crypto tests, not by a boot marker.
     grep -qxF "LIVE: tid=2 ok" <<<"$V2LOG" && echo "v2 smoke: live mem_server" || { echo "v2 smoke: FAIL (mem_server not live)"; QEMU_FAIL=1; }
     grep -qxF "LIVE: tid=3 ok" <<<"$V2LOG" && echo "v2 smoke: live console" || { echo "v2 smoke: FAIL (console not live)"; QEMU_FAIL=1; }
     grep -qxF "LIVE: tid=4 ok" <<<"$V2LOG" && echo "v2 smoke: live tty" || { echo "v2 smoke: FAIL (tty not live)"; QEMU_FAIL=1; }
@@ -1033,33 +997,11 @@ PYEOF
     # service loop, so this is a positive liveness assertion. The prober pings
     # 9 too and drains all five replies, so the marker is deterministic.
     grep -qxF "LIVE: tid=9 ok" <<<"$V2LOG" && echo "v2 smoke: live cryptblk" || { echo "v2 smoke: FAIL (cryptblk not live — S10)"; QEMU_FAIL=1; }
-    # R3.1 / S1: cryptblk accepted the vault's full four-word seed reply.
-    # Before the fix the vault answered one word (R_OK) and cryptblk folded
-    # request constants into the KEK; that shape prints no marker because
-    # crypt_get_seed now rejects any reply shorter than four words.
-    grep -qxF "CRYPT: seed 4w" <<<"$V2LOG" && echo "v2 smoke: cryptblk seed handoff (4 words)" || { echo "v2 smoke: FAIL (vault seed handoff is not four words — R3.1/S1)"; QEMU_FAIL=1; }
-    # cryptblk functional pin (R1.4/R1.9): a completed volume read+write proves
-    # the whole seam — vault seed handoff, then a descriptor chain submitted
-    # through V2_INV_DMA_SUBMIT and drained from the kernel-owned used ring.
-    # "CRYPT: rw ok" prints only on that success path, so a demo that aborts
-    # (any block-request error) OR a submit the kernel's window validator
-    # rejects (R1.4) fails here even if the service answered the boot ping.
-    # Cold and warm disks both reach it.
-    grep -qxF "CRYPT: rw ok" <<<"$V2LOG" && echo "v2 smoke: cryptblk rw round-trip" || { echo "v2 smoke: FAIL (no cryptblk read/write round-trip)"; QEMU_FAIL=1; }
-    # Fail closed on the demo's own abort marker. A failed block request now
-    # degrades to a live, deny-only crypto service instead of parking (so the
-    # shell prompt still comes up), which means "CRYPT: rw ok" alone is the
-    # only failure signal unless this line is checked explicitly.
-    if grep -qxF "CRYPT: demo fail" <<<"$V2LOG"; then
-      echo "v2 smoke: FAIL (CRYPT: demo fail present — cryptblk aborted its demo)"
-      QEMU_FAIL=1
-    fi
     grep -qxF "[ipc] send tcb=1 -> 4" <<<"$V2LOG" && echo "v2 smoke: shell->tty live IPC" || { echo "v2 smoke: FAIL (no live IPC)"; QEMU_FAIL=1; }
     # Positive shell liveness: tid 1 reached its interactive prompt loop. The
     # prompt text renders only to the GUI framebuffer, so the shell emits this
-    # serial line (userspace/sh/shell_tty.c). Before the R1.1 probe moved to
-    # the kernel scratch thread (tid 7) the shell parked at boot and this line
-    # never appeared.
+    # serial line (userspace/sh/shell_tty.c); a regression that parks the
+    # shell before its prompt fails here.
     grep -qxF "SHELL: moonsh prompt up" <<<"$V2LOG" && echo "v2 smoke: shell prompt live" || { echo "v2 smoke: FAIL (shell never reached its prompt)"; QEMU_FAIL=1; }
     # Console->UART mirror: the interactive banner goes TTY -> console service
     # -> MSG_CONSOLE_PUTS, never through the shell's direct V2_PUTC markers.
@@ -1069,94 +1011,46 @@ PYEOF
     # though every other marker above still passes.
     # Match a short unique fragment ("moonsh 0.3" appears nowhere else) rather
     # than the whole line: the kernel klog can interleave with a mirrored run
-    # at a byte boundary ("...CRYPT: seed...").
+    # at a byte boundary ("...NET: dhcp...").
     grep -qF "moonsh 0.3" <<<"$V2LOG" && echo "v2 smoke: console serial mirror" || { echo "v2 smoke: FAIL (console output never reached the UART)"; QEMU_FAIL=1; }
     # R4.2 end-to-end: the shell fetched the kernel snapshot through
     # V2_INV_SYSINFO. This is the data path ps/mem/ipc now print, so a broken
     # ABI, a refused access check or a bad copy-out fails here instead of
     # only showing up as empty output at the prompt.
-    # Linux ABI personality (kernel/linux_abi.c): a thread tagged by
-    # V2_INV_LINUX_SPAWN ran a program written against Linux syscall numbers.
-    # The write marker proves the translator read the user buffer on the fd-1
-    # path; the exit marker comes from the kernel because a dead thread cannot
-    # print. enosys proves an untranslated number reports -ENOSYS instead of
-    # hanging or being silently skipped.
+    # Linux ABI personality (kernel/linux_abi.c): the shell typed `linux`,
+    # which spawns the unmodified native musl binary (initrd slot 11) tagged
+    # LINUX_PERSONALITY. Its own markers prove the translator end to end:
+    # startup stack/auxv (argv0), brk/mmap heap, and the descriptor table
+    # (/dev/null + /dev/zero + getcwd). The exit marker comes from the
+    # kernel because a dead thread cannot print. Per-call verdicts of the
+    # translator helpers are pinned by tests/test_linux_abi.c on the host.
     #
     # Fragment match (-qF, not -qxF) is deliberate: the shell's own
-    # "linux: spawned ..." line can land at a byte boundary inside one of the
-    # demo's lines (seen as "linux: spawned tLINUX: yield ok"). The same race
-    # is why the console-mirror check above matches a fragment. Making these
-    # exact would fail intermittently on a healthy system.
-    grep -qF "LINUX: hello from the linux ABI" <<<"$V2LOG" && echo "v2 smoke: linux ABI write" || { echo "v2 smoke: FAIL (linux write never reached the console)"; QEMU_FAIL=1; }
-    grep -qF "LINUX: getpid ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI getpid" || { echo "v2 smoke: FAIL (linux getpid)"; QEMU_FAIL=1; }
-    # The demo's own words: brk(0) must report the loader's break and a grow
-    # request must map real, writable pages ("brk grow FAIL" on refusal).
-    grep -qF "LINUX: brk grow ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI brk" || { echo "v2 smoke: FAIL (linux brk semantics)"; QEMU_FAIL=1; }
-    # The startup shim: the numbers libc issues before main(). Each marker is
-    # the demo's own verdict, not a "the kernel returned something" check -
-    # uname compares sysname/machine, mprotect checks 0 vs -ENOMEM, signals
-    # check SIG_IGN accepted and a real handler refused.
-    grep -qF "LINUX: startup shim ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI startup shim" || { echo "v2 smoke: FAIL (set_tid_address/set_robust_list/rt_sigprocmask/euid)"; QEMU_FAIL=1; }
-    grep -qF "LINUX: uname ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI uname" || { echo "v2 smoke: FAIL (uname sysname/machine)"; QEMU_FAIL=1; }
-    grep -qF "LINUX: mprotect ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI mprotect" || { echo "v2 smoke: FAIL (mprotect mapped vs unmapped)"; QEMU_FAIL=1; }
-    grep -qF "LINUX: signals ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI signals" || { echo "v2 smoke: FAIL (sigaction SIG_IGN vs handler)"; QEMU_FAIL=1; }
-    # Time: MONOTONIC answered from the scheduler's own counter (the demo checks
-    # the ns arithmetic and the 100 ns resolution), REALTIME refused without
-    # touching the caller's buffer.
-    grep -qF "LINUX: clock ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI clock" || { echo "v2 smoke: FAIL (clock_gettime MONOTONIC/REALTIME)"; QEMU_FAIL=1; }
-    grep -qF "LINUX: yield ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI yield" || { echo "v2 smoke: FAIL (sched_yield)"; QEMU_FAIL=1; }
-    # Limits: the reported numbers are the kernel's real bounds (the demo checks
-    # NOFILE and AS), and a set attempt must be refused with -EPERM.
-    grep -qF "LINUX: rlimit ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI rlimits" || { echo "v2 smoke: FAIL (prlimit64 real bounds / -EPERM on set)"; QEMU_FAIL=1; }
-    # A gap must be announced once, with its number: that line is how a real
-    # binary gets ported, and "once" is what keeps the log dmesg-like.
-    grep -qF "LINUX: unimplemented syscall 278" <<<"$V2LOG" && echo "v2 smoke: linux ABI unimplemented diagnostic" || { echo "v2 smoke: FAIL (no unimplemented-syscall line for getrandom)"; QEMU_FAIL=1; }
-    if [ "$(grep -cF "LINUX: unimplemented syscall 278" <<<"$V2LOG")" -gt 1 ]; then
-      echo "v2 smoke: FAIL (unimplemented-syscall line repeated - not deduplicated)"
-      QEMU_FAIL=1
-    fi
-    grep -qF "LINUX: enosys ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI enosys" || { echo "v2 smoke: FAIL (unknown number did not return -ENOSYS)"; QEMU_FAIL=1; }
+    # "linux: spawned ..." line can land at a byte boundary inside one of
+    # the program's lines. Making these exact would fail intermittently.
+    grep -qF "NATIVE: hello from a static musl binary" <<<"$V2LOG" && echo "v2 smoke: linux ABI write" || { echo "v2 smoke: FAIL (native write never reached the console)"; QEMU_FAIL=1; }
+    grep -qF "NATIVE: argv0=" <<<"$V2LOG" && echo "v2 smoke: linux ABI startup stack" || { echo "v2 smoke: FAIL (argv/auxv startup stack)"; QEMU_FAIL=1; }
+    grep -qF "NATIVE: heap ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI heap (brk/mmap)" || { echo "v2 smoke: FAIL (heap/brk growth)"; QEMU_FAIL=1; }
+    grep -qF "NATIVE: devnull" <<<"$V2LOG" && echo "v2 smoke: linux ABI descriptors" || { echo "v2 smoke: FAIL (descriptor table /dev/null)"; QEMU_FAIL=1; }
+    grep -qF "NATIVE: cwd=/" <<<"$V2LOG" && echo "v2 smoke: linux ABI getcwd" || { echo "v2 smoke: FAIL (getcwd)"; QEMU_FAIL=1; }
+    grep -qF "NATIVE: done" <<<"$V2LOG" && echo "v2 smoke: linux ABI native done" || { echo "v2 smoke: FAIL (native program did not finish)"; QEMU_FAIL=1; }
     grep -qF "LINUX: exit 0" <<<"$V2LOG" && echo "v2 smoke: linux ABI exit" || { echo "v2 smoke: FAIL (linux program did not exit 0)"; QEMU_FAIL=1; }
     grep -qxF "SYSINFO: ok" <<<"$V2LOG" && echo "v2 smoke: introspection snapshot" || { echo "v2 smoke: FAIL (SYSINFO snapshot not delivered — R4.2)"; QEMU_FAIL=1; }
     if grep -qxF "SYSINFO: FAIL" <<<"$V2LOG"; then
       echo "v2 smoke: FAIL (SYSINFO: FAIL present — kernel refused the snapshot)"
       QEMU_FAIL=1
     fi
-    # R1.1 private per-thread stacks. Three-way pin:
-    #   (1) the boot check pins tid 0's window at the region base, so the
-    #       probe target below is really another thread's stack (not
-    #       unmapped-everywhere memory, which would fault vacuously);
-    #   (2) tid 7's cross-read of that VA MUST fault (the kernel retires tid 7,
-    #       the throwaway U-mode scratch thread that runs test_cap_thread, and
-    #       logs "[fault] tcb=7 ...") — proof the hardware walk has no leaf.
-    #       The probe is NOT tid 1 (the shell) so its trap cannot park the
-    #       shell before its prompt;
-    #   (3) the userspace success marker MUST be absent — if it appears, tid 0's
-    #       stack was reachable from tid 7 and isolation regressed.
-    grep -qxF "XREAD: tid=0 stack base ok" <<<"$V2LOG" && echo "v2 smoke: R1.1 tid0 stack base" || { echo "v2 smoke: FAIL (tid0 stack not at region base; probe would be vacuous)"; QEMU_FAIL=1; }
-    # The REAL authored layout must register cleanly (no overlap, no
-    # out-of-region window): kernel/user.c registers all 11 tids and kboot.c
-    # logs this whole line from the aggregate result, so the gate pins the
-    # authored layout rather than only tid 0.
+    # R1.1 private per-thread stacks, layout pins:
+    #   (1) the boot check pins tid 0's window at the region base; and
+    #   (2) the authored layout registers cleanly (no overlap/out-of-region).
+    # There is deliberately no live cross-thread probe thread: isolation is
+    # a property of the per-thread l0_stack tables, exercised on the host by
+    # the stack-layout model tests.
+    grep -qxF "XREAD: tid=0 stack base ok" <<<"$V2LOG" && echo "v2 smoke: R1.1 tid0 stack base" || { echo "v2 smoke: FAIL (tid0 stack not at region base)"; QEMU_FAIL=1; }
     grep -qxF "XREAD: ustack layout ok" <<<"$V2LOG" && echo "v2 smoke: R1.1 layout registers clean" || { echo "v2 smoke: FAIL (ustack layout registration rejected: overlap/out-of-region)"; QEMU_FAIL=1; }
     if grep -qxF "XREAD: ustack layout BAD" <<<"$V2LOG"; then
       echo "v2 smoke: FAIL (ustack layout BAD marker present)"
       QEMU_FAIL=1
-    fi
-    # tid 7's cross-read of tid 0's stack base MUST fault. Pin BOTH the tid-7
-    # fault AND its address (0x81000000), so an unrelated tid-7 fault cannot
-    # satisfy the pin.
-    if grep -F "[fault] tcb=7 cause=" <<<"$V2LOG" | grep -F "addr=0000000081000000" >/dev/null; then
-      echo "v2 smoke: R1.1 cross-thread read faulted (tid7 @0x81000000)"
-    else
-      echo "v2 smoke: FAIL (no tid-7 fault at addr=0x81000000; per-thread stacks not enforced)"
-      QEMU_FAIL=1
-    fi
-    if grep -qxF "XREAD: tid=7 read tid=0 stack" <<<"$V2LOG"; then
-      echo "v2 smoke: FAIL (tid7 read tid0 stack — per-thread stacks NOT isolated)"
-      QEMU_FAIL=1
-    else
-      echo "v2 smoke: R1.1 cross-thread read absent"
     fi
     if [ "$QEMU_FAIL" = "0" ]; then
       QEMU_STATUS="PASS"

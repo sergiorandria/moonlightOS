@@ -193,7 +193,7 @@ label and prints `QUB: qube<N> up`; `V2_INV_QDESTROY` (15) parks every
 member thread, drains their in-flight IPC, revokes their caps and clears
 their mappings and prints `QUB: qube<N> dead`. Reserved args must be
 zero. No boot thread invokes either op now, so those markers are
-conditional rather than boot demo output. Refined by
+conditional rather than boot output. Refined by
 `c_q_call_refines` / `c_q_destroy_refines` in `Qubes_B.thy`.
 
 ### Packet plane (S3, built as staged ELFs — not shipped)
@@ -327,19 +327,17 @@ The shell's in-memory VFS is backed by the sealed volume, so files survive a
 reboot. `sync` serialises the node table into 64-bit words and commits them
 through cryptblk (`SH_DISK_PUT`/`SH_DISK_SYNC`), which seals every sector
 before the commit completes — an interrupted `sync` leaves the previous
-filesystem intact, never a half-written one. Boot runs the reverse path: the
-cryptblk service formats/unseals the volume, the shell re-reads the table and
-prints `mount: filesystem restored from disk`, so a fresh boot already has the
-old tree (`ls`, `cat /keep`). `mount` re-runs that restore on demand. Because
+filesystem intact, never a half-written one. Unlock runs the reverse path: after the vault `T_KEY` handoff (or an
+approved `vol.format` provision), cryptblk mounts the volume, the shell
+re-reads the table and prints `mount: filesystem restored from disk`, so the
+restored tree (`ls`, `cat /keep`) is present once unlocked. `mount` re-runs
+that restore on demand. Because
 the region is AEAD-sealed, the restored bytes are authenticated: a tampered or
 foreign sector fails the tag check and is rejected rather than parsed.
 
-The boot demo is a smoke path, not a prerequisite for the service: any block
-request error prints `CRYPT: demo fail`, clears the volume key, and falls
-through to the same service loop in deny-only mode instead of parking. A
-transient I/O error therefore cannot wedge the shell's boot liveness probe;
-the smoke gate still fails on the missing positive markers and on the
-explicit fail line. Block completion also does not depend on winning a PLIC
+There is no boot-time format/unlock self-test: before unlock the service
+loop is deny-only for crypto ops (and still answers `MSG_PING`), so a
+transient I/O error cannot wedge the shell's boot liveness probe. Block completion also does not depend on winning a PLIC
 race: `irq_trap()` posts the IRQ badge, and the owner's InterruptAck store
 posts the same badge from the kernel (`irq_deliver_kind`), so a
 level-triggered claim that arrives after the device line is already low cannot
@@ -861,15 +859,11 @@ the server frames them and routes input, nothing more; there is no
 server‑hosted panel behind any of them. Icon cells are redrawn
 through `desktop_icon_redraw` when a selection changes.
 
-The boot demo (`kernel/user.c`, immediates only, no literals, no globals)
-creates two overlapping windows, fills and labels both client areas, calls
-`COMPOSE`, then destroys both windows again; thread 0 is started runnable for
-the demo and parks after the last reply. The windows are scaffolding for the
-client ABI, not applications, so they are taken down rather than left parked
-over the console - the desktop starts with the terminal window, the icons and
-a single taskbar button for that terminal. Every leg is SEND EP10 expect 0 +
-RECV EP0 expect `[R_OK=0]`,
-and any deviation parks marker-free. `gui/compositor.c`
+No client is spawned at boot to exercise the window ABI: the desktop starts
+with the terminal window, the icons and a single taskbar button for that
+terminal, and real app windows arrive on demand from their compartments.
+App calls are SEND EP10 + reply RECV on the app's own endpoint, and any
+deviation is denied marker-free. `gui/compositor.c`
 holds the z-order/occlusion/hit-test bookkeeping and touches no pixels;
 `wm_compose()` reports how many windows still contribute visible pixels
 (the union of higher windows is computed exactly by inclusion–exclusion
@@ -1148,10 +1142,9 @@ stage 1 copies that shape and translates in the kernel
   features instead of crashing. `getrandom` is deliberately among them: there
   is no CSPRNG behind it, and a fabricated answer would be worse than an
   honest refusal.
-- `userspace/linuxdemo/` is the program side: its only include is
-  `services/linux_uapi.h` (the asm-generic rv64 number table - what
-  `<asm/unistd.h>` would give it), never the MoonlightOS ABI, and it is
-  spawned on demand by the shell's `linux` builtin from initrd index 5.
+- `userspace/native/hello.c` is the program side: an unmodified
+  static-PIE musl Linux binary, spawned on demand by the shell's
+  `linux` builtin from initrd index 11.
 
 The thread table has twenty slots now: the boot catalog ends at the display
 server (tid 10) and tids 11..19 are app compartments, so stage 1 still runs one

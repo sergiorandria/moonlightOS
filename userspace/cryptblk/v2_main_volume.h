@@ -68,8 +68,8 @@ static void blk_bringup(crypt_state_t *st)
 
 /* Long-term volume password: the KEK that must SURVIVE REBOOTS. The vault
  * seed is fresh on every boot (R3.1), so a seed-derived KEK can never
- * unwrap a volume written by a previous boot — which is why the boot demo
- * used to reformat on every start and no disk could persist. The volume
+ * unwrap a volume written by a previous boot — which is why a seed-derived
+ * wrap could never persist across reboots. The volume
  * slot is therefore wrapped under this fixed development passphrase
  * (PBKDF2, per-volume salt and per-slot iters in the header). The vault
  * seed still seeds the DRBG so format-time material stays fresh.

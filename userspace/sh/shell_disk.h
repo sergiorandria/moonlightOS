@@ -201,11 +201,10 @@ static inline uint64_t sh_disk_now(void)
 #endif
 }
 
-/* How long the boot path waits for cryptblk to finish its seed/format/
- * unlock demo: ~3 s at the DTB timebase (10 MHz fallback). The probe
- * above can complete while cryptblk is still inside its handoff, which
- * answers with a bare ack; retrying past that window is what makes the
- * restore reliable. */
+/* How long the boot path retries the mount probe: ~3 s at the DTB
+ * timebase (10 MHz fallback). cryptblk opens locked, so an early probe
+ * can race its bring-up; retrying inside the window is what makes the
+ * restore reliable once a volume is unlocked. */
 static inline uint64_t sh_disk_ready_budget(void)
 {
     static uint64_t budget;

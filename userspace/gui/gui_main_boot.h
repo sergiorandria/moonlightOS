@@ -70,7 +70,7 @@
     kbd_modifiers_init(&kbd_mods);
     mouse_init(&mouse);
 
-    /* First frame: client windows from the boot demo may already be queued,
+    /* First frame: client windows may already be queued,
      * but the desktop is visible now even before they arrive. The tray clock
      * is sampled here so the very first frame already carries the time. */
     (void)tray_clock_sync();

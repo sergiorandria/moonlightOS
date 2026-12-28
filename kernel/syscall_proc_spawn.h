@@ -106,7 +106,7 @@
          * relocations finish the job; anything else loads in place, which is
          * what both a native compartment (our linker script) and a pre-PIE
          * Linux ET_EXEC require. Sliding an ET_EXEC would move addresses its
-         * code already contains - the plan refuses it - so the demo in slot 5
+         * code already contains - the plan refuses it - so a non-PIE Linux image
          * must keep loading at its link-time base. */
         uint64_t img_base = 0;
         if (op == V2_INV_LINUX_SPAWN && v2_elf_is_pie(elf_data, (size_t)elf_size))

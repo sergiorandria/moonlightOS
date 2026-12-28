@@ -39,8 +39,7 @@ tools/run_qemu.sh --gdb  # GDB on :1234
   v1 ABI headers: types, cap, cheri, iommu, vspace, linux_abi), `lib/`
   (`moonlight.h` API), `libc/` (Linux-compatible freestanding rv64 C library),
   the boot services `mem_server`, `console`, `tty`, `vault`, `cryptblk`,
-  `gui`, the `sh/moonsh` shell, `example/` (`hello`, `ls`, `cat`, `echo`,
-  `linux_demo`), and the driver compartments (`uart`, `plic`, `timer`, `rtc`,
+  `gui`, the `sh/moonsh` shell, and the driver compartments (`uart`, `plic`, `timer`, `rtc`,
   `power`, `block`, `vga`, `virtio_net`) validated against the ABI headers.
   `qrexec_server`, `adminvm`, `firewall`, `vfs_server` and `sched_server`
   are staged, not in the boot image (`userspace/STAGING.md`; `net` ships as
@@ -70,14 +69,12 @@ VRAM (`0x40000000`), not guest RAM.
 ## What boots
 
 `tools/run_qemu.sh` boots OpenSBI → the v2 kernel → U-mode services and two
-in-kernel demo threads. The initrd spawns `mem_server` (tid 2), `shell` (1),
+the in-kernel mem_server fallback. The initrd spawns `mem_server` (tid 2), `shell` (1),
 `console` (3), `tty` (4), `net` (6), `vault` (8, qube 6), `cryptblk`
 (9, qube 7) and `gui` (10); every other thread stays in qube 0, and app
 compartments (tids 11–19) are spawned on demand by the desktop. The console
-renders through `gui`, which owns the display; thread 0 sends the
-`WM_CREATE`/`WM_FILL`/`WM_TEXT`/`COMPOSE` demo calls and parks, while
-thread 7 runs the capability probe (including a deliberate cross-thread
-stack read that must fault). The shell reaches the `moonsh` prompt, accepts
+renders through `gui`, which owns the display; tid 7 is reserved T_DEAD at
+boot as the on-demand spawn slot for `linux` and app launches. The shell reaches the `moonsh` prompt, accepts
 injected keyboard input, and
 `poweroff` halts the machine through SBI SRST.
 

@@ -91,7 +91,7 @@ int linux_abi_dispatch(int tid)
     case LIN_ACT_YIELD:
         /* A real reschedule through the native path. sys_yield() advances
          * sepc itself (it is what V2_YIELD calls), so doing it here too would
-         * skip the instruction after the ecall - the demo faulted on exactly
+         * skip the instruction after the ecall - an earlier version faulted on exactly
          * that when this was first written. The result goes in a0 before the
          * switch, so the thread sees 0 when it is scheduled again. */
         t->regs[10] = 0;

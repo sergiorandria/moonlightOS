@@ -15,8 +15,8 @@
 #include "ipc.h"
 #include "qube.h"
 
-#define T_DEMO_A 0
-#define T_DEMO_B 1
+#define T_TID0 0
+#define T_TID1 1
 #define T_MEM 2
 #define T_QREXEC 3
 #define T_ADMIN 4
@@ -79,7 +79,7 @@ static inline int v2_qube_label_claimed(unsigned long label)
 
 /* Lowest allocatable label at or above `from`: skips the labels the boot
  * placement claims and stops at the catalog end. Returns 0 when nothing is
- * free -- 0 is never allocatable (it is the demo qube and the default for
+ * free -- 0 is never allocatable (it is the client qube (QUBE_DEMO) and the default for
  * every tid the placement does not move). */
 static inline unsigned char v2_qube_label_next(unsigned char from)
 {

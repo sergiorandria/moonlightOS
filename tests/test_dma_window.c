@@ -309,7 +309,7 @@ static int test_readonly_policy(void)
     CHECK(dev_leaf_readonly_owner(T_GUI) == 1);
     CHECK(dev_leaf_readonly_owner(T_NET) == 1);
     CHECK(dev_leaf_readonly_owner(T_MEM) == 0);
-    CHECK(dev_leaf_readonly_owner(T_DEMO_A) == 0);
+    CHECK(dev_leaf_readonly_owner(T_TID0) == 0);
     return 0;
 }
 
