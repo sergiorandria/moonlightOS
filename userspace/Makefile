@@ -129,7 +129,7 @@ build/solitaire.elf: ../apps/solitaire/main.c ../apps/start.S v2_user.ld $(APP_H
 	    ../apps/solitaire/main.c ../apps/start.S
 	ls -lh $@
 
-build/paint.elf: ../apps/paint/main.c ../apps/start.S v2_user.ld $(APP_HDRS)
+build/paint.elf: ../apps/paint/main.c $(wildcard ../apps/paint/*.h) ../apps/start.S v2_user.ld $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) -I . $(LDFLAGS_V2) -Wl,--no-undefined -o $@ \
 	    ../apps/paint/main.c ../apps/start.S
