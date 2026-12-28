@@ -918,7 +918,7 @@ PYEOF
     grep -qxF "[spawn] cryptblk ELF ok" <<<"$V2LOG" && echo "v2 smoke: cryptblk spawn" || { echo "v2 smoke: FAIL (no cryptblk spawn)"; QEMU_FAIL=1; }
     grep -qxF "[spawn] gui ELF ok" <<<"$V2LOG" && echo "v2 smoke: gui spawn" || { echo "v2 smoke: FAIL (no gui spawn)"; QEMU_FAIL=1; }
     grep -qxF "[spawn] net ELF ok" <<<"$V2LOG" && echo "v2 smoke: net spawn" || { echo "v2 smoke: FAIL (no net spawn)"; QEMU_FAIL=1; }
-    grep -qxF "Services: mem+console+tty+vault+cryptblk+gui+net up" <<<"$V2LOG" && echo "v2 smoke: services up" || { echo "v2 smoke: FAIL (no services up)"; QEMU_FAIL=1; }
+    grep -qxF "Services: mem+console+tty+qrexec+admin+fw+vault+cryptblk+gui+net up" <<<"$V2LOG" && echo "v2 smoke: services up" || { echo "v2 smoke: FAIL (no services up)"; QEMU_FAIL=1; }
     # Network compartment (tid 6): the whole IP stack runs in U-mode over the
     # kernel DMA window. The boot probes are real round-trips through QEMU's
     # user-mode backend, not self-reported state: DHCP needs an OFFER+ACK,
@@ -990,15 +990,15 @@ PYEOF
     #   so its LIVE pin proves liveness only; unlock state is proven by the
     #   vault T_KEY flow in the host crypto tests, not by a boot marker.
     grep -qxF "LIVE: tid=2 ok" <<<"$V2LOG" && echo "v2 smoke: live mem_server" || { echo "v2 smoke: FAIL (mem_server not live)"; QEMU_FAIL=1; }
-    grep -qxF "LIVE: tid=3 ok" <<<"$V2LOG" && echo "v2 smoke: live console" || { echo "v2 smoke: FAIL (console not live)"; QEMU_FAIL=1; }
-    grep -qxF "LIVE: tid=4 ok" <<<"$V2LOG" && echo "v2 smoke: live tty" || { echo "v2 smoke: FAIL (tty not live)"; QEMU_FAIL=1; }
+    grep -qxF "LIVE: tid=20 ok" <<<"$V2LOG" && echo "v2 smoke: live console" || { echo "v2 smoke: FAIL (console not live)"; QEMU_FAIL=1; }
+    grep -qxF "LIVE: tid=21 ok" <<<"$V2LOG" && echo "v2 smoke: live tty" || { echo "v2 smoke: FAIL (tty not live)"; QEMU_FAIL=1; }
     grep -qxF "LIVE: tid=8 ok" <<<"$V2LOG" && echo "v2 smoke: live vault" || { echo "v2 smoke: FAIL (vault not live)"; QEMU_FAIL=1; }
     # R1.9 / S10 fixed: cryptblk (9) is placed in qube 7 (vault in qube 6 — the
     # two qubes its seed handoff's equality checks require) and now reaches its
     # service loop, so this is a positive liveness assertion. The prober pings
     # 9 too and drains all five replies, so the marker is deterministic.
     grep -qxF "LIVE: tid=9 ok" <<<"$V2LOG" && echo "v2 smoke: live cryptblk" || { echo "v2 smoke: FAIL (cryptblk not live — S10)"; QEMU_FAIL=1; }
-    grep -qxF "[ipc] send tcb=1 -> 4" <<<"$V2LOG" && echo "v2 smoke: shell->tty live IPC" || { echo "v2 smoke: FAIL (no live IPC)"; QEMU_FAIL=1; }
+    grep -qF "[ipc] send tcb=1 -> 21" <<<"$V2LOG" && echo "v2 smoke: shell->tty live IPC" || { echo "v2 smoke: FAIL (no live IPC)"; QEMU_FAIL=1; }
     # Positive shell liveness: tid 1 reached its interactive prompt loop. The
     # prompt text renders only to the GUI framebuffer, so the shell emits this
     # serial line (userspace/sh/shell_tty.c); a regression that parks the
