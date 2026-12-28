@@ -70,13 +70,6 @@ static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
         wm_paint_color[id] = 0x00303030u;
         surf_fill_rect(id, 0, 0, wm_client_w(wi.w), win_client_h(&wi),
                        wm_paint_color[id]);
-        /* Thread 0 is the compositor self-test, not an app: its windows must
-         * not reach the screen (see selftest_windows). */
-        if (sender == 0u && selftest_windows < WM_N)
-        {
-            selftest_windows++;
-            selftest_quiet = 0;
-        }
         /* A reaped window must not leave its menu (or an open popup) behind:
          * drop the model of every id the desktop no longer holds. */
         {
@@ -139,12 +132,6 @@ static void gui_window_rpc(uint32_t tag, uint32_t id, const uint64_t *m,
         }
         fdlg_cancel_for(id); /* its owner's dialog dies with the window */
         app_window_gone(sender); /* the ownership check above made it the owner */
-        if (sender == 0u && selftest_windows > 0)
-        {
-            selftest_windows--;
-            if (selftest_windows == 0)
-                selftest_quiet = 0;
-        }
         frame_dirty = 1;
         window_reply(sender, GUI_R_OK, silent);
     }

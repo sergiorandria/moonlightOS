@@ -20,9 +20,9 @@ static net_sock_t net_socks[NET_SOCK_MAX];
  * concurrently under the fair-share bound above, so the array never
  * overflows -- no LRU, no steal. S_CLOSE frees only its entry; RST
  * aborts only its entry. Port uniqueness stays table-wide across kinds
- * (checked in net_sock_open). The boot SYN proof (v2_main net_boot_tcp)
- * and the S_OPEN/S_SEND RPC legs drive a per-entry bind (same MSS 536
- * via tcp.h, same rdtime ISS source at the caller). */
+ * (checked in net_sock_open). The S_OPEN/S_SEND RPC legs drive a
+ * per-entry bind (same MSS 536 via tcp.h, same rdtime ISS source at
+ * the caller). */
 static struct net_tcp_conn net_tcbs[NET_TCP_MAX];
 static int net_tcb_sock[NET_TCP_MAX] = {-1, -1, -1, -1}; /* bound socket id, -1 when free */
 

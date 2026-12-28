@@ -32,20 +32,6 @@ static int frame_dirty = 1;
 static uint32_t dirty_y0;
 static uint32_t dirty_y1;
 
-/* The in-kernel compositor self-test (thread 0) creates two windows, fills
- * and titles them, composes and destroys them, so the boot gate proves the
- * client RPC path end to end. Presenting any frame in the middle of that
- * chain puts two scaffolding windows ("Files", "Monitor") on the desktop
- * while the machine powers up, which is not something a user asked to see.
- * A window created by the self-test thread therefore keeps the frame
- * deferred; the last destroy releases it, and by then the scene contains
- * only the desktop. The serial output is unaffected - "composed ok" still
- * proves the chain. Real applications are compartments and never go
- * through this path, so the deferral is invisible to them. */
-static int selftest_windows;
-static int selftest_quiet;
-#define SELFTEST_QUIET_MAX 256 /* watchdog: a stuck demo must not freeze the desktop */
-
 /* Silent paint (GUI_RPC_SILENT) is a client batching its own repaint: the app
  * sends several paint calls by ASEND and ends the batch with a blocking
  * COMPOSE. Holding the composite until that COMPOSE turns a window's full

@@ -34,13 +34,7 @@
         }
         if ((frame_dirty || dirty_y0 < dirty_y1) && !defer_present)
         {
-            /* A self-test window exists: the frame is building, not showing.
-             * The watchdog releases a desktop whose demo never finished, so
-             * a broken self-test cannot leave the display frozen. */
-            if (selftest_windows == 0)
-                gui_present();
-            else if (++selftest_quiet > SELFTEST_QUIET_MAX)
-                selftest_windows = 0;
+            gui_present();
         }
 
 #endif /* GUI_MAIN_PRESENT_H */

@@ -379,8 +379,6 @@ int main(void)
     run_check("banner MOON", "#");
 
     /* 11. Script Execution */
-    run_check("source /bin/demo.sh", "System architecture");
-    run_check("source /bin/demo.sh", "Finished demo");
 
     /* 12. Command Chaining with Semicolons */
     run_exact("echo A; echo B; echo C", "A\nB\nC\n");

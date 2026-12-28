@@ -116,21 +116,6 @@ static inline void vfs_init(void)
         vfs_write_file(fd, readme, vfs_strlen(readme), 0);
     }
 
-    /* /bin/demo.sh */
-    fd = vfs_create_node("/bin/demo.sh", 0);
-    if (fd >= 0)
-    {
-        const char *demo = "# MoonlightOS demonstration script\n"
-                           "echo \"[+] System architecture:\"\n"
-                           "uname -a\n"
-                           "echo \"[+] System uptime:\"\n"
-                           "uptime\n"
-                           "echo \"[+] Process list:\"\n"
-                           "ps\n"
-                           "echo \"[+] Finished demo.\"\n";
-        vfs_write_file(fd, demo, vfs_strlen(demo), 0);
-    }
-
     /* /repo: the package repo (`pkg avail` / `pkg install`). One .pkg file
      * per package; a package payload can add commands under /pkg/bin. */
     vfs_create_node("/repo", 1);

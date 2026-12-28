@@ -55,11 +55,9 @@
  * dequeued bytes into a PT_ALLOC'd reply frame granted to the client's
  * RSVP slot. No new threads/endpoints; all state stays stack-local.
  *
- * Boot DNS self-query (net-sockets Task 4): after "NET: tx ok" the
- * server resolves example.com via the gateway once (ephemeral socket,
- * rdtime TXID, ~2s self-polled wait with a wire-RX pump, TXID compared
- * before parsing) and prints "NET: dns <ip>" or "NET: dns err=<code>";
- * any failure falls through to the service loop, never parks.
+ * Boot bring-up leases the address via DHCP only; DNS resolution and
+ * ping/TCP connects happen on demand through the socket RPC. No
+ * boot-time self-probes run.
  */
 #include <stdint.h>
 
@@ -97,7 +95,6 @@ static void u_puts(const char *s);
 
 #include "v2_main_io.h"
 #include "v2_main_link.h"
-#include "v2_main_boot_dns.h"
 #include "v2_main_boot_dhcp.h"
 #include "v2_main_diag.h"
 #include "v2_main_phase2.h"

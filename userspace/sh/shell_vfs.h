@@ -4,7 +4,7 @@
  * Provides a lightweight, zero-allocation hierarchical VFS with:
  * - Directories and files in RAM
  * - Dynamic /proc virtual files (version, uptime, meminfo, cpuinfo, threads, mounts)
- * - Pre-populated system files (/etc/os-release, /etc/motd, /readme.txt, /bin/demo.sh)
+ * - Pre-populated system files (/etc/os-release, /etc/motd, /readme.txt)
  * - Canonical path resolution (., .., relative paths, cwd)
  */
 
