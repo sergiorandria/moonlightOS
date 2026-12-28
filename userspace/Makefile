@@ -254,7 +254,7 @@ build/echo.elf: example/echo_main.c $(LIB) $(wildcard lib/moonlight_*.h) lib/v2_
 # including the __riscv transport paths host tests never execute.)
 drivers: $(DRV_OBJ)
 
-build/drivers/%.o: drivers/%.c drivers/virtio_mmio.h drivers/stub_mmio.h $(wildcard drivers/block_*.h) $(wildcard drivers/virtio_net_*.h) $(wildcard drivers/uart_*.h) $(wildcard drivers/rtc_*.h)
+build/drivers/%.o: drivers/%.c drivers/virtio_mmio.h drivers/stub_mmio.h $(wildcard drivers/block_*.h) $(wildcard drivers/virtio_net_*.h) $(wildcard drivers/uart_*.h) $(wildcard drivers/rtc_*.h) $(wildcard drivers/timer_*.h)
 	@mkdir -p build/drivers
 	$(CC) $(CFLAGS_DRV) -c $< -o $@
 	ls -lh $@
