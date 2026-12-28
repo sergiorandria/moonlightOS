@@ -145,7 +145,7 @@ build/files.elf: ../apps/files/main.c $(wildcard ../apps/files/*.h) ../apps/star
 
 # The Browser owns the window and the tunnel round trip, so a slow host fetch
 # blocks a compartment instead of the display server.
-build/browser.elf: ../apps/browser/main.c ../apps/start.S v2_user.ld $(APP_HDRS)
+build/browser.elf: ../apps/browser/main.c $(wildcard ../apps/browser/*.h) ../apps/start.S v2_user.ld $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) -I . $(LDFLAGS_V2) -Wl,--no-undefined -o $@ \
 	    ../apps/browser/main.c ../apps/start.S
