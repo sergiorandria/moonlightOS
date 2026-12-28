@@ -19,6 +19,7 @@ static uint64_t scan_mem_top;
 static uint64_t scan_plic_base;
 static uint64_t scan_uart_base;
 static uint64_t scan_virtio_base; /* minimum virtio-mmio reg base seen */
+static uint64_t scan_rtc_base;    /* first rtc reg base seen */
 static unsigned long scan_harts;
 
 static uint64_t fdt_cells(const uint8_t *p, unsigned long cells)
@@ -38,7 +39,8 @@ enum
     FP_PLIC,
     FP_UART,
     FP_VIRTIO,
-    FP_CPUS
+    FP_CPUS,
+    FP_RTC
 };
 
 static int fp_node_kind(const uint8_t *nm, unsigned long nlen)
@@ -47,14 +49,15 @@ static int fp_node_kind(const uint8_t *nm, unsigned long nlen)
     struct {
         const char *s;
         int kind;
-    } tab[6] = {{"memory", FP_MEMORY}, {"plic", FP_PLIC}, {"uart", FP_UART},
-                {"serial", FP_UART}, {"virtio_mmio", FP_VIRTIO}, {"cpus", FP_CPUS}};
+    } tab[7] = {{"memory", FP_MEMORY}, {"plic", FP_PLIC}, {"uart", FP_UART},
+                {"serial", FP_UART}, {"virtio_mmio", FP_VIRTIO}, {"cpus", FP_CPUS},
+                {"rtc", FP_RTC}};
     unsigned long i;
     /* QEMU virt names the PLIC node interrupt-controller@c000000 (the
      * per-cpu intc child is plain "interrupt-controller" without @). */
     if (nlen > 20UL && nm[20] == '@' && name_eq(nm, 20u, "interrupt-controller"))
         return FP_PLIC;
-    for (i = 0; i < 6u; i++) /* bound: table size */
+    for (i = 0; i < 7u; i++) /* bound: table size */
     {
         const char *w = tab[i].s;
         unsigned long j = 0;

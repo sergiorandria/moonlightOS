@@ -144,17 +144,18 @@ static inline int lin_abi_sigaction_ok(uint64_t handler)
     return handler == (uint64_t)LIN_SIG_DFL || handler == (uint64_t)LIN_SIG_IGN;
 }
 
-/* Which clocks can be answered. The MONOTONIC family is real: it is the same
- * counter the scheduler ticks on, so it advances at the rate the kernel
- * believes time passes. BOOTTIME is monotonic here (there is no suspend, so
- * the two cannot diverge). REALTIME is refused - no RTC, no epoch, and a
- * timestamp that claims to know the date when it does not is the kind of lie
- * a program acts on (certificate validity, file times, ordering across
- * machines). CPU-time clocks need per-thread accounting that does not exist. */
+/* Which clocks can be answered. The MONOTONIC family is real: it is the
+ * same counter the scheduler ticks on. BOOTTIME is monotonic here (no
+ * suspend). REALTIME is answered from the Goldfish RTC when the DTB
+ * provided one (dispatch refuses -ENOSYS when v2_rtc_read_ns reports no
+ * RTC, never inventing an epoch); REALTIME_COARSE stays refused rather
+ * than rounding a value this kernel cannot supply coarsely. CPU-time
+ * clocks need per-thread accounting that does not exist. */
 static inline int lin_abi_clock_ok(uint64_t id)
 {
     return id == (uint64_t)LIN_CLOCK_MONOTONIC || id == (uint64_t)LIN_CLOCK_MONOTONIC_RAW ||
-           id == (uint64_t)LIN_CLOCK_MONOTONIC_COARSE || id == (uint64_t)LIN_CLOCK_BOOTTIME;
+           id == (uint64_t)LIN_CLOCK_MONOTONIC_COARSE || id == (uint64_t)LIN_CLOCK_BOOTTIME ||
+           id == (uint64_t)LIN_CLOCK_REALTIME;
 }
 
 #endif /* V2_LIN_ABI_DEVICE_H */

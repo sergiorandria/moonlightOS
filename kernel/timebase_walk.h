@@ -23,6 +23,7 @@ static void fdt_scan_dtb(const uint8_t *base, unsigned long lo, unsigned long hi
     scan_plic_base = 0;
     scan_uart_base = 0;
     scan_virtio_base = 0;
+    scan_rtc_base = 0;
     scan_harts = 0;
     while (o + 4 <= hi) /* bound: structure block size */
     {
@@ -124,6 +125,10 @@ static void fdt_scan_dtb(const uint8_t *base, unsigned long lo, unsigned long hi
                          (scan_virtio_base == 0 || addr < scan_virtio_base))
                 {
                     scan_virtio_base = addr;
+                }
+                else if (kind == FP_RTC && scan_rtc_base == 0)
+                {
+                    scan_rtc_base = addr;
                 }
             }
             o = (v + (unsigned long)len + 3UL) & ~3UL;

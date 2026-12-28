@@ -81,6 +81,11 @@ void v2_timebase_init_from_dtb(const void *dtb)
         }
         else
             kputs("PLATFORM: ok\n");
+        /* RTC is optional (REALTIME clock only): install a found,
+         * page-aligned base; absent keeps v2_rtc_base_v == 0 and the
+         * Linux personality refuses REALTIME with -ENOSYS. */
+        if (scan_rtc_base != 0 && (scan_rtc_base & 0xFFFULL) == 0)
+            v2_rtc_base_v = (unsigned long)scan_rtc_base;
         if (scan_harts > 1u)
         {
             kputs("PLATFORM: warn harts=");

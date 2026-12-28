@@ -20,5 +20,6 @@ static uint64_t tick_hz = V2_TIMEBASE_DEFAULT_HZ;
 unsigned long v2_plic_base_v = PLIC_BASE;
 unsigned long v2_uart_base_v = UART_MMIO_PHYS;
 unsigned long v2_virtio_base_v = VIRTIO0_BASE;
+unsigned long v2_rtc_base_v; /* 0 = no RTC node in DTB (REALTIME refused) */
 
 #endif /* TIMEBASE_STATE_H */

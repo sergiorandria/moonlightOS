@@ -150,14 +150,14 @@ int main(void)
         CHECK(!lin_abi_rlimit(0xFFFFFFFFFFFFFFFFULL, &soft, &hard));
     }
 
-    /* Clocks: only the MONOTONIC family can be answered. REALTIME would have
-     * to invent an epoch, and CPU-time clocks would have to invent accounting;
-     * both are -ENOSYS rather than a plausible-looking wrong answer. */
+    /* Clocks: MONOTONIC family from rdtime, REALTIME from the Goldfish
+     * RTC when the DTB provides one (dispatch still refuses -ENOSYS when
+     * absent). CPU-time clocks would invent accounting and stay refused. */
     CHECK(lin_abi_clock_ok(LIN_CLOCK_MONOTONIC));
     CHECK(lin_abi_clock_ok(LIN_CLOCK_MONOTONIC_RAW));
     CHECK(lin_abi_clock_ok(LIN_CLOCK_MONOTONIC_COARSE));
     CHECK(lin_abi_clock_ok(LIN_CLOCK_BOOTTIME));
-    CHECK(!lin_abi_clock_ok(LIN_CLOCK_REALTIME));
+    CHECK(lin_abi_clock_ok(LIN_CLOCK_REALTIME));
     CHECK(!lin_abi_clock_ok(LIN_CLOCK_REALTIME_COARSE));
     CHECK(!lin_abi_clock_ok(LIN_CLOCK_PROCESS_CPUTIME));
     CHECK(!lin_abi_clock_ok(LIN_CLOCK_THREAD_CPUTIME));

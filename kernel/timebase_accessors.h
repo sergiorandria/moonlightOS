@@ -10,6 +10,29 @@
 
 uint64_t v2_tick_hz(void) { return tick_hz; }
 
+/* Goldfish RTC wall clock (ns since epoch) for CLOCK_REALTIME, hi-lo-hi
+ * sampled so a rollover mid-read retries instead of tearing. Returns 0
+ * without touching hardware when the DTB had no RTC node. */
+int v2_rtc_read_ns(uint64_t *out)
+{
+    volatile uint32_t *regs;
+    uint32_t hi1 = 0, lo = 0, hi2 = 0;
+    int i;
+    if (!out || v2_rtc_base_v == 0)
+        return 0;
+    regs = (volatile uint32_t *)(uintptr_t)v2_rtc_base_v;
+    for (i = 0; i < 3; i++) /* bound: 3 samples */
+    {
+        hi1 = regs[1];
+        lo = regs[0];
+        hi2 = regs[1];
+        if (hi1 == hi2)
+            break;
+    }
+    *out = ((uint64_t)hi2 << 32) | (uint64_t)lo;
+    return 1;
+}
+
 /* Hart count from the DTB /cpus scan (0 = unknown: single-hart assumed). */
 unsigned long v2_hart_count(void) { return scan_harts; }
 
