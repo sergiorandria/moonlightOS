@@ -111,7 +111,7 @@ build/mines.elf: ../apps/mines/main.c ../apps/start.S v2_user.ld $(APP_HDRS)
 	    ../apps/mines/main.c ../apps/start.S
 	ls -lh $@
 
-build/editor.elf: ../apps/editor/main.c ../apps/start.S v2_user.ld $(APP_HDRS)
+build/editor.elf: ../apps/editor/main.c $(wildcard ../apps/editor/*.h) ../apps/start.S v2_user.ld $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) -I . $(LDFLAGS_V2) -Wl,--no-undefined -o $@ \
 	    ../apps/editor/main.c ../apps/start.S
