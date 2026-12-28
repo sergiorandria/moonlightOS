@@ -161,7 +161,7 @@ build/qrexec.elf: qrexec_server/v2_main.c $(wildcard qrexec_server/v2_main_*.h) 
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ qrexec_server/v2_main.c qrexec_server/qrexec_start.S
 	ls -lh $@
 
-build/adminvm.elf: adminvm/v2_main.c adminvm/adminvm_start.S v2_user.ld
+build/adminvm.elf: adminvm/v2_main.c $(wildcard adminvm/v2_main_*.h) adminvm/adminvm_start.S v2_user.ld
 	@mkdir -p build
 	$(CC) $(CFLAGS_V2) $(LDFLAGS_V2) -Wl,--no-undefined -o $@ adminvm/v2_main.c adminvm/adminvm_start.S
 	ls -lh $@
