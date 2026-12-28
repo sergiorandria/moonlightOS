@@ -104,136 +104,18 @@ static void u_puts(const char *s);
 
 void net_main(void)
 {
-    struct net_wire wire;
-    uint8_t rxcopy[NET_PKT_MAX];        /* RX frame copy (max 1514B wire frame) */
-    uint8_t park_pay[NET_UDP_PARK_PAY]; /* parked payload: persists across iterations */
-    uint32_t park_ip;
-    uint16_t park_dport;
-    uint16_t park_sport;
-    unsigned long park_len;
-    uint64_t park_t0;
-    int park_valid;
-    uint16_t rx_seen;
-    int rx_ok_done;
-    int pend_valid;         /* S_SEND routing phase outstanding */
-    unsigned long pend_snd; /* ... from this kernel-stamped sender */
-    int pend_sock;          /* ... for this socket */
-    uint32_t pend_ip;       /* ... to this destination */
-    uint16_t pend_port;
-    uint64_t pend_t0; /* ... armed at S_SEND accept; ~2s expiry, same timebase */
-    long reply_slot;  /* PT_ALLOC'd S_DATA reply frame (-1 when none) */
+#include "v2_main_locals.h"
 
-    /* The scratch vpn must sit above the linked image: MAPping a granted frame
-     * over .text would replace live code with attacker-supplied bytes. The
-     * linker provides _v2_end, so a grown image fails closed here instead of
-     * silently corrupting the mapping. */
-    /* Scale the model's 10 MHz-domain ages to this timebase (60 s). */
-    net_arp_set_timeout_ticks(NET_ARP_TIMEOUT_SEC * net_tick_hz());
-    if ((unsigned long)_v2_end > NET_TX_VA)
-    {
-        u_puts("NET: image overflow\n");
-        u_park();
-    }
+#include "v2_main_bootseq.h"
 
-    u_puts("NET: up\n");
-    /* Boot-once stack init: reseeds the ARP table (gateway) and flushes
-     * the datagram queue. Called exactly once, never per-frame. */
-    net_stack_init();
-    net_phase2(&wire);
-
-    /* Task 4 boot self-query: one example.com A query to the gateway
-     * after "NET: tx ok", rdtime TXID, ~2s self-polled wait. Prints
-     * "NET: dns <ip>" or "NET: dns err=<code>"; never parks (falls
-     * through to the service loop). rxcopy doubles as scratch (query
-     * staging, frame copy, reply buffer, all sequential). */
-    rx_seen = 0;
-    rx_ok_done = 0;
-    /* DHCP first: it may re-point NET_IP_SELF/GW/DNS for everything
-     * below (DNS server, ping target, echo self-check all read the
-     * live globals). Fallback keeps the hardcoded SLIRP values. */
-    net_boot_dhcp(&wire, rxcopy, sizeof(rxcopy), &rx_seen, &rx_ok_done);
-    net_boot_resolve_gw(&wire, rxcopy, sizeof(rxcopy), &rx_seen, &rx_ok_done);
-    net_boot_dns(&wire, rxcopy, sizeof(rxcopy), &rx_seen, &rx_ok_done);
-    net_boot_ping(&wire, rxcopy, sizeof(rxcopy), &rx_seen, &rx_ok_done);
-    net_boot_tcp(&wire, rxcopy, sizeof(rxcopy), &rx_seen, &rx_ok_done);
-
-    park_valid = 0;
-    park_ip = 0;
-    park_dport = 0;
-    park_sport = 0;
-    park_len = 0;
-    park_t0 = 0;
-    pend_valid = 0;
-    pend_snd = 0;
-    pend_sock = 0;
-    pend_ip = 0;
-    pend_port = 0;
-    pend_t0 = 0;
-    reply_slot = u_invoke(V2_INV_PT_ALLOC, 0, 0, 0);
-    /* PT_ALLOC failure (~impossible: pool-sized): TRYRECV hits answer
-     * S_ERR below; the server otherwise runs. The reply frame is never
-     * persistently mapped (transient scratch MAP per hit) and never
-     * revoked; grants copy the cap, the frame itself persists. */
+#include "v2_main_state.h"
 
     for (;;)
     {                         /* bound: inf - service loop */
-        long bits = u_wait(); /* wakes on NIC IRQ (0x1), queued message (0x10),
-                                 or the 1 Hz tick (0x20: timers/sweep only) */
-        uint64_t now = u_rdtime();
+#include "v2_main_tick.h"
 
-        /* ARP-table expiry runs on the same timebase as the IRQ timeout. */
-        net_arp_tick(now);
+#include "v2_main_retry.h"
 
-        /* Parked-send timeout: drop exactly once. (The ARP-learn path
-         * below sends exactly once; park_valid clears in exactly one of
-         * the two places per parked datagram.) */
-        if (park_valid && now - park_t0 > (uint64_t)NET_IRQ_TIMEOUT_TICKS)
-            park_valid = 0;
-
-        /* S_SEND routing-phase timeout: a payload announcement that never
-         * arrives must not wedge later senders (single-flight pending).
-         * Same ~2s timebase as the parked datagram above. */
-        if (pend_valid && now - pend_t0 > (uint64_t)NET_IRQ_TIMEOUT_TICKS)
-            pend_valid = 0;
-
-        /* TCP retransmit (slice Sec 2, RFC 793 section 3.7): per-entry due
-         * check over all 4 table entries (Task 2 multi-TCB: 4 x the old
-         * bounded cost, so a second entry's expiry never strands while
-         * the first holds), on the same pass that pumps RX below. A
-         * resend transmits that entry's parked bytes verbatim; exhaustion
-         * parks an RST|ACK, aborts that entry's TCB to CLOSED, and wakes
-         * that entry's armed waiter once with S_ERR via ASEND (the poll
-         * already cleared it, so this fires exactly once; the socket stays
-         * open for an explicit close). The wake gates on the aborting
-         * entry's own socket (a first-entry check would drop a later
-         * entry's wake). A TIME_WAIT linger expires silently here (no
-         * frame, no wake: the port frees for rebind). Arming happens on the TX passes
-         * above, never here, so resends never reset the retry budget. */
-        {
-            int rs;
-            for (rs = 0; rs < NET_TCP_MAX; rs++) /* bound: 4 */
-            {
-                int rsid = net_sock_tcp_slot_sid(rs);
-                unsigned r_owner = 0;
-                int r_wait = 0;
-                int trc;
-                unsigned long rlen = 0;
-                const uint8_t *rtx;
-                if (rsid < 0)
-                    continue;
-                trc = net_sock_tcp_retry_poll_one(rsid, now, (uint64_t)NET_IRQ_TIMEOUT_TICKS, &r_owner, &r_wait);
-                if (trc != 1 && trc != 2)
-                    continue;
-                rtx = net_sock_tcp_tx_for(rsid, &rlen);
-                if (rtx && rlen >= 14u && rlen <= (unsigned long)NET_PKT_MAX)
-                    (void)net_tx_frame(&wire, rtx, rlen);
-                if (trc == 2 && r_wait)
-                {
-                    if (net_owner_live((long)rsid, r_owner))
-                        net_wake_reply((unsigned long)r_owner, (uint64_t)S_ERR, 0);
-                }
-            }
-        }
 
 #include "v2_main_rpc.h"
 
