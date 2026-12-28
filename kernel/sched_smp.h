@@ -60,7 +60,10 @@ __attribute__((noreturn)) void smp_secondary_entry(unsigned long hart)
     {
         hart_state_t *h = &hart_states[hart];
 #ifdef __CHERI_PURE_CAPABILITY__
-        __asm__ volatile("mv tp, %0" ::"r"(__builtin_cheri_address_get(h)) : "memory");
+        {
+            uintptr_t raw = (uintptr_t)h;
+            __asm__ volatile("ld tp, 0(%0)" ::"C"(&raw) : "memory");
+        }
 #else
         __asm__ volatile("mv tp, %0" ::"r"(h) : "memory");
 #endif
