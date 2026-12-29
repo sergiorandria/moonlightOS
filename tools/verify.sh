@@ -1041,7 +1041,9 @@ PYEOF
     # even with the service live. "NET: up" as a substring is unique here.
     grep -qF "NET: up" <<<"$V2LOG" && echo "v2 smoke: net up" || { echo "v2 smoke: FAIL (net service did not start)"; QEMU_FAIL=1; }
     grep -qxF "NET: link up" <<<"$V2LOG" && echo "v2 smoke: net link up" || { echo "v2 smoke: FAIL (no net link)"; QEMU_FAIL=1; }
-    grep -qxF "NET: tx ok" <<<"$V2LOG" && echo "v2 smoke: net tx" || { echo "v2 smoke: FAIL (no net tx completion)"; QEMU_FAIL=1; }
+    # Fragment: per-byte interleave can glue a foreign byte to the line
+    # head ("RVNET: tx ok" observed); the substring stays unique to this line.
+    grep -qF "NET: tx ok" <<<"$V2LOG" && echo "v2 smoke: net tx" || { echo "v2 smoke: FAIL (no net tx completion)"; QEMU_FAIL=1; }
     # A leased IPv4 address, not a bare prefix: boot prints
     # "NET: dhcp <ip>" (or an explicit err line). DNS/ping/TCP are
     # on-demand socket-RPC features, pinned by test_net_stack/test_tcp,

@@ -31,6 +31,11 @@
 
 void mem_server_main(void)
 {
+    /* Twice, yield-separated: per-byte PUTC lines interleave with other
+     * serial writers at boot (same corruption class as the LIVE markers),
+     * and one copy can land corrupted mid-line ("MEM-SQREXEC: up"). */
+    u_puts("MEM-SRV\n");
+    (void)u_yield();
     u_puts("MEM-SRV\n");
 
     /* Service loop: wait for requests, handle them, reply. Runs after the
