@@ -688,8 +688,18 @@ else
 fi
 echo "[3/4] CHERI build"
 if command -v riscv64-unknown-elf-clang &>/dev/null; then
+  # CHERI compile is proven here, but the CHERI-built image is NOT what
+  # §4 boots: CHERI clang codegen does not run on stock rv64 QEMU (every
+  # spawn FAILs ELF load; purecap boot is future work, see cheri.yml).
+  # Rebuild stock after the CHERI build so §4 always boots the stock ELF.
   if make -C kernel clean && make -C kernel CC=riscv64-unknown-elf-clang -j; then
-    CHERI_STATUS="PASS (CHERI toolchain)"
+    echo "CHERI compile: PASS (rebuilding stock kernel for the QEMU smoke)"
+    if make -C kernel clean && make -C kernel -j; then
+      CHERI_STATUS="PASS (CHERI toolchain)"
+    else
+      echo "FAIL: stock rebuild after CHERI compile failed"
+      CHERI_STATUS="FAIL"
+    fi
   else
     CHERI_STATUS="FAIL"
   fi

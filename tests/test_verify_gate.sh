@@ -104,6 +104,9 @@ grep -qF 'key: cheri-llvm-sdk-v2-c7cc57c3' "$W/cheri.yml" 2>/dev/null || pin1=1
 if grep -qE 'actions/(checkout|cache)@v[0-9]' "$W"/*.yml 2>/dev/null; then pin1=1; fi
 pin "CI pins actions by SHA and cheribuild by commit (cache key follows)" $pin1
 pin1=0
+grep -qF 'CHERI compile: PASS (rebuilding stock kernel for the QEMU smoke)' "$V" || pin1=1
+pin "§3 rebuilds stock after CHERI compile (§4 boots stock ELF)" $pin1
+pin1=0
 grep -qF '/tmp/v2_qemu_$$.log' "$V" || pin1=1
 grep -qF '/tmp/v2_qemu_mon_$$.sock' "$V" || pin1=1
 pin "QEMU temp paths unique per run (no shared /tmp log across agents)" $pin1
