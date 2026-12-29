@@ -185,7 +185,7 @@
                                             stack_ip_at(rxcopy, 14u + 12u),
                                             (uint16_t)(((unsigned)rxcopy[foff] << 8) |
                                                        (unsigned)rxcopy[foff + 1]),
-                                            fwnd);
+                                            fwnd, now, (uint64_t)NET_IRQ_TIMEOUT_TICKS);
                                     }
                                     trc = net_sock_tcp_input_at(bs, rxcopy, pktlen, wire.txf + NET_TX_PAY_OFF, &replen,
                                                                 now);
@@ -217,7 +217,7 @@
                                             stack_ip_at(rxcopy, 14u + 12u),
                                             (uint16_t)(((unsigned)rxcopy[toff] << 8) |
                                                        (unsigned)rxcopy[toff + 1]),
-                                            twnd);
+                                            twnd, now, (uint64_t)NET_IRQ_TIMEOUT_TICKS);
                                 }
                             }
                             unsigned long alen = 0;

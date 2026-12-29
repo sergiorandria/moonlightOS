@@ -225,11 +225,16 @@ static tcp_conn_t s_tcp_conns[NET_TCP_MAX_CONN];
 - Retries per segment are bounded (`retry_count` cap in the retry poll);
   on exhaustion the segment is dropped, never silently kept.
 
+- RTT estimation per RFC 6298 (SRTT/RTTVAR EWMA, RTO = SRTT+4*RTTVAR
+  clamped to [spacing/10, spacing*30], Karn: retransmitted segments
+  never sample), exponential backoff (RTO doubled per retry, same cap).
+- Fast retransmit in stop-and-wait shape: 3 duplicate ACKs make the one
+  outstanding segment due immediately at the next retry poll.
+
 ### What is NOT implemented
 
-- No RTT estimation (no Karn/Jacobson), no exponential-backoff RTO
-  computation beyond the caller's spacing, no fast retransmit/fast
-  recovery, no SACK-based loss recovery.
+- No fast recovery, no SACK-based loss recovery, no congestion window
+  (the single outstanding segment is the congestion model).
 
 ## Flow Control
 

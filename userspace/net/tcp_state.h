@@ -24,6 +24,11 @@ struct net_tcp_conn
     uint64_t retry_deadline; /* rdtime ticks; 0 = unarmed (TX pass arms it) */
     uint64_t timewait_ticks; /* TIME_WAIT linger in caller's ticks (0 = model default) */
     unsigned retry_count;    /* bounded retransmits used (cap owned by retry loop) */
+    uint64_t seg_sent;       /* rdtime the parked segment was last (re)sent; 0 = unarmed */
+    uint64_t srtt;           /* EWMA smoothed RTT in rdtime ticks; 0 = no sample yet */
+    uint64_t rttvar;         /* EWMA RTT variation in ticks (RFC 6298) */
+    uint64_t rto;            /* SRTT+4*RTTVAR clamped, backed off per retry; 0 = caller spacing */
+    unsigned dupacks;        /* consecutive duplicate ACKs for the parked segment */
 };
 
 /* Send segment cap: the peer's advertised MSS clamped to our 536-byte

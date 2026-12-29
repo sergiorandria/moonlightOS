@@ -47,7 +47,12 @@ int net_sock_tcp_retry_arm(int id, uint64_t now, uint64_t spacing)
         return -1;
     if (net_tcp_tx_len[slot] == 0)
         return -1;
-    c->retry_deadline = now + spacing;
+    /* Deadline from the measured RTO once sampled, else caller spacing.
+     * seg_sent stamps the (re)send for the RTT sample at ACK time;
+     * dupacks restarts for the newly parked segment. */
+    c->seg_sent = now;
+    c->dupacks = 0u;
+    c->retry_deadline = now + (c->rto != 0u ? c->rto : spacing);
     return 0;
 }
 
@@ -60,10 +65,12 @@ int net_sock_tcp_retry_arm(int id, uint64_t now, uint64_t spacing)
  * peer's ACK may stop retransmit). Returns 1 on disarm, 0 when untouched
  * (stale ACK, wrong peer, disarmed, non-ESTABLISHED), -2 on future ACK
  * (ack past snd_nxt: explicitly rejected, never disarms), -1 unbound. */
-int net_sock_tcp_ack_cover_w(int id, uint32_t ack, uint32_t sip, uint16_t sport, uint16_t wnd)
+int net_sock_tcp_ack_cover_w(int id, uint32_t ack, uint32_t sip, uint16_t sport, uint16_t wnd, uint64_t now,
+                             uint64_t spacing)
 {
     struct net_tcp_conn *c = net_sock_tcp(id);
     int armed;
+    int is_dup;
     if (!c)
         return -1;
     if (c->state != NET_TCP_ESTABLISHED)
@@ -75,13 +82,64 @@ int net_sock_tcp_ack_cover_w(int id, uint32_t ack, uint32_t sip, uint16_t sport,
     if ((int32_t)(ack - c->snd_una) < 0)
         return 0; /* stale ACK: no una/window update from replayed segments */
     armed = (c->retry_deadline != 0u);
+    is_dup = (ack == c->snd_una && ack != c->snd_nxt);
     c->snd_una = ack; /* partial ACKs advance the una edge mid-segment */
     c->snd_wnd = wnd;
-    if (!armed || ack != c->snd_nxt)
+    if (!armed)
         return 0;
-    c->retry_deadline = 0u;
-    c->retry_count = 0u;
-    return 1;
+    if (ack == c->snd_nxt)
+    {
+        /* Covering ACK: RTT sample (RFC 6298 SRTT/RTTVAR/RTO), Karn rule -
+         * a retransmitted segment (retry_count > 0) never samples. The
+         * sample is measured from seg_sent at arm/last-resend time, and
+         * RTO is clamped to [spacing/10, spacing*30] when the caller
+         * passes a spacing (200ms..60s at the usual 2s spacing). */
+        if (now != 0u && c->seg_sent != 0u && c->retry_count == 0u && now >= c->seg_sent)
+        {
+            uint64_t r = now - c->seg_sent;
+            if (c->srtt == 0u)
+            {
+                c->srtt = r;
+                c->rttvar = r / 2u;
+            }
+            else
+            {
+                uint64_t err = (r >= c->srtt) ? (r - c->srtt) : (c->srtt - r);
+                c->srtt = (r >= c->srtt) ? c->srtt + err / 8u : c->srtt - err / 8u;
+                c->rttvar = (err >= c->rttvar) ? c->rttvar + (err - c->rttvar) / 4u
+                                               : c->rttvar - (c->rttvar - err) / 4u;
+            }
+            {
+                uint64_t nrto = c->srtt + 4u * c->rttvar;
+                if (spacing != 0u && nrto < spacing / 10u)
+                    nrto = spacing / 10u;
+                if (spacing != 0u && nrto > spacing * 30u)
+                    nrto = spacing * 30u;
+                c->rto = nrto;
+            }
+        }
+        c->dupacks = 0u;
+        c->retry_deadline = 0u;
+        c->retry_count = 0u;
+        return 1;
+    }
+    /* Duplicate ACK (ack == snd_una before this update, segment still
+     * outstanding): count it; at 3 the parked segment becomes due
+     * immediately, so the next retry poll resends without waiting for
+     * the RTO (fast retransmit in stop-and-wait shape). A partial
+     * advance (old snd_una < ack < snd_nxt) resets the count: new
+     * information arrived. */
+    if (is_dup)
+    {
+        c->dupacks++;
+        if (c->dupacks >= 3u && c->seg_sent != 0u)
+            c->retry_deadline = c->seg_sent; /* due at next poll */
+    }
+    else
+    {
+        c->dupacks = 0u;
+    }
+    return 0;
 }
 
 /* Legacy window-less shape: same disarm contract, window left as-is. */
@@ -90,7 +148,7 @@ int net_sock_tcp_ack_cover(int id, uint32_t ack, uint32_t sip, uint16_t sport)
     struct net_tcp_conn *c = net_sock_tcp(id);
     if (!c)
         return -1;
-    return net_sock_tcp_ack_cover_w(id, ack, sip, sport, c->snd_wnd);
+    return net_sock_tcp_ack_cover_w(id, ack, sip, sport, c->snd_wnd, 0u, 0u);
 }
 
 /* Per-entry retry due check (Task 2, design Sec 2, RFC 793 section
@@ -153,7 +211,19 @@ int net_sock_tcp_retry_poll_one(int id, uint64_t now, uint64_t spacing, unsigned
     if (c->retry_count < NET_TCP_RETRY_MAX - 1u)
     {
         c->retry_count++;
-        c->retry_deadline = now + spacing;
+        /* Exponential backoff on the measured RTO (doubled per retry,
+         * capped at 30x caller spacing = 60s at the usual 2s spacing);
+         * unsampled connections keep the caller spacing. */
+        if (c->rto != 0u)
+        {
+            uint64_t capped = c->rto * 2u;
+            if (spacing != 0u && capped > spacing * 30u)
+                capped = spacing * 30u;
+            c->rto = capped;
+        }
+        c->seg_sent = now;
+        c->dupacks = 0u;
+        c->retry_deadline = now + (c->rto != 0u ? c->rto : spacing);
         return 1;
     }
     if (tcp_rst_build(c, net_tcp_tx[slot], &rstlen) == 0)

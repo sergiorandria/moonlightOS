@@ -26,6 +26,11 @@ static inline int net_tcp_syn(struct net_tcp_conn *c, const uint8_t *dmac, uint3
     c->snd_wnd = (uint16_t)TCP_RX_WINDOW; /* placeholder until the SYN-ACK window */
     c->peer_mss = (uint16_t)TCP_MSS_DEFAULT;
     c->timewait_ticks = 0u; /* fresh connection: no inherited linger override */
+    c->seg_sent = 0u;
+    c->srtt = 0u;
+    c->rttvar = 0u;
+    c->rto = 0u;
+    c->dupacks = 0u;
     c->lport = lport;
     c->rport = rport;
     c->rip = rip;

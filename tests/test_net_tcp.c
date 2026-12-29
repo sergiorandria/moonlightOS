@@ -219,13 +219,13 @@ int main(void)
         t = net_sock_tcp(a);
         una0 = t->snd_una;
         nxt0 = t->snd_nxt;
-        CHECK(net_sock_tcp_ack_cover_w(a, nxt0 + 5u, rip, 80, 999u) == -2);
+        CHECK(net_sock_tcp_ack_cover_w(a, nxt0 + 5u, rip, 80, 999u, 0u, 0u) == -2);
         CHECK(t->snd_una == una0 && t->snd_wnd == 2048u); /* future: nothing learned */
-        CHECK(net_sock_tcp_ack_cover_w(a, una0 + 2u, rip, 80, 1234u) == 0);
+        CHECK(net_sock_tcp_ack_cover_w(a, una0 + 2u, rip, 80, 1234u, 0u, 0u) == 0);
         CHECK(t->snd_una == una0 + 2u && t->snd_wnd == 1234u);
-        CHECK(net_sock_tcp_ack_cover_w(a, una0 + 1u, rip, 80, 555u) == 0);
+        CHECK(net_sock_tcp_ack_cover_w(a, una0 + 1u, rip, 80, 555u, 0u, 0u) == 0);
         CHECK(t->snd_una == una0 + 2u && t->snd_wnd == 1234u); /* stale: unchanged */
-        CHECK(net_sock_tcp_ack_cover_w(a, nxt0, rip, 99, 111u) == 0);
+        CHECK(net_sock_tcp_ack_cover_w(a, nxt0, rip, 99, 111u, 0u, 0u) == 0);
         CHECK(t->snd_wnd == 1234u); /* wrong peer port: window unlearned */
         /* Send window: in-flight (nxt-una=3) + 5 > wnd 4 refuses. */
         t->snd_wnd = 4u;
@@ -284,6 +284,55 @@ int main(void)
         CHECK(n == 2);
         CHECK(memcmp(buf, "AB", 2) == 0);
         CHECK(net_tcp_recv_from(8085, buf, sizeof(buf), &sip2, &sport2, &trunc) == -(NET_ERR_EMPTY));
+    }
+
+    /* ---- RTT sample (RFC 6298), Karn, backoff, fast retransmit ---- */
+    {
+        int b;
+        struct net_tcp_conn *tb;
+        unsigned owner = 0;
+        int waiter = 0;
+        const uint64_t spacing = 20000000u; /* 2s at 10MHz tick */
+        CHECK(net_sock_close(a) == 0);
+        b = t_synsent(8086, iss);
+        CHECK(b >= 0);
+        tb = net_sock_tcp(b);
+        flen = t_mk(fr, t_gwmac, rip, self, 80, 8086, peer, iss + 1u,
+                    (uint8_t)(TCP_SYN | TCP_ACK), 2048u, 0, 0, 0, 0);
+        CHECK(net_sock_tcp_input(b, fr, flen, rep, &replen) == 1);
+        CHECK(net_sock_send(b, hello, sizeof(hello)) == (int)sizeof(hello));
+        CHECK(net_sock_tcp_retry_arm(b, 100000, spacing) == 0);
+        CHECK(tb->retry_deadline == 100000u + spacing); /* unsampled: caller spacing */
+        /* Covering ACK after 3,000,000 ticks: first sample sets SRTT/RTTVAR/RTO. */
+        CHECK(net_sock_tcp_ack_cover_w(b, iss + 1u + sizeof(hello), rip, 80, 2048u, 3100000u, spacing) == 1);
+        CHECK(tb->srtt == 3000000u && tb->rttvar == 1500000u);
+        CHECK(tb->rto == 9000000u); /* SRTT + 4*RTTVAR */
+        /* Next segment arms against the measured RTO, not caller spacing. */
+        CHECK(net_sock_send(b, hello, sizeof(hello)) == (int)sizeof(hello));
+        CHECK(net_sock_tcp_retry_arm(b, 4000000, spacing) == 0);
+        CHECK(tb->retry_deadline == 4000000u + 9000000u);
+        /* Due poll resends once, backs RTO off x2, re-arms from resend time. */
+        CHECK(net_sock_tcp_retry_poll_one(b, 13000000u, spacing, &owner, &waiter) == 1);
+        CHECK(tb->retry_count == 1u && tb->rto == 18000000u);
+        CHECK(tb->retry_deadline == 13000000u + 18000000u);
+        /* Karn: ACK of a retransmitted segment must not sample. */
+        CHECK(net_sock_tcp_ack_cover_w(b, tb->snd_nxt, rip, 80, 2048u, 32000000u, spacing) == 1);
+        CHECK(tb->srtt == 3000000u && tb->rto == 18000000u);
+        /* Fast retransmit: 3 dup ACKs make the segment due at once. */
+        CHECK(net_sock_send(b, hello, sizeof(hello)) == (int)sizeof(hello));
+        CHECK(net_sock_tcp_retry_arm(b, 40000000u, spacing) == 0);
+        CHECK(tb->retry_deadline == 40000000u + 18000000u);
+        {
+            uint32_t una = tb->snd_una;
+            CHECK(net_sock_tcp_ack_cover_w(b, una, rip, 80, 2048u, 41000000u, spacing) == 0);
+            CHECK(net_sock_tcp_ack_cover_w(b, una, rip, 80, 2048u, 41100000u, spacing) == 0);
+            CHECK(tb->retry_deadline == 40000000u + 18000000u); /* not yet due */
+            CHECK(net_sock_tcp_ack_cover_w(b, una, rip, 80, 2048u, 41200000u, spacing) == 0);
+            CHECK(tb->retry_deadline == 40000000u); /* seg_sent: due now */
+        }
+        CHECK(net_sock_tcp_retry_poll_one(b, 42000000u, spacing, &owner, &waiter) == 1);
+        CHECK(tb->retry_count == 1u);
+        CHECK(net_sock_close(b) == 0);
     }
 
     printf("PASS: test_net_tcp\n");

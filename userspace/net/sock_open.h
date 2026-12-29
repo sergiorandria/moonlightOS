@@ -83,6 +83,11 @@ int net_sock_open(unsigned kind, uint16_t port, unsigned owner)
             net_tcbs[slot].rip = 0u;
             net_tcbs[slot].retry_deadline = 0u;
             net_tcbs[slot].retry_count = 0u;
+            net_tcbs[slot].seg_sent = 0u;
+            net_tcbs[slot].srtt = 0u;
+            net_tcbs[slot].rttvar = 0u;
+            net_tcbs[slot].rto = 0u;
+            net_tcbs[slot].dupacks = 0u;
             net_tcp_tx_len[slot] = 0u;
         }
         return (int)i;
