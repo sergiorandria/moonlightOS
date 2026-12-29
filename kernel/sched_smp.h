@@ -120,7 +120,13 @@ void smp_start_secondaries(void)
         (void)sbi_hart_start(h, (unsigned long)_start_hart, 0);
     t0 = rdtime();
     want = nh;
-    while (v2_harts_online < want && rdtime() - t0 < v2_tick_hz()) /* busy-poll, not wfi */
+    /* Bounded wait, 5 s of rdtime: at 1 s a secondary starting under load
+     * (TCG host busy) had not yet incremented, hart0 printed a short
+     * count, and the latecomer incrementing afterwards never reprinted
+     * the online marker - the boot looked single-hart forever after.
+     * The wait exits the moment the count reaches `want`, so the fast
+     * path costs nothing; only a genuinely missing hart pays the bound. */
+    while (v2_harts_online < want && rdtime() - t0 < v2_tick_hz() * 5u) /* busy-poll, not wfi */
         asm volatile("" ::: "memory");
     kputs("SMP: ");
     kputdec(v2_harts_online);
