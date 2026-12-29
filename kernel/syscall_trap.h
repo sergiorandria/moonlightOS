@@ -146,6 +146,16 @@ void s_trap_handler(uint64_t cause, uctx_t *ctx)
          * every V2 handler on purpose - a personality may never shadow a
          * native number - and only reached by a7 values 10+, which native
          * threads never issue, so the native path is unchanged. */
+        else if (sys == 220u && !linux_abi_active(cur))
+        {
+            /* Native clone(220) for Moonlight-libc threads. The wrapper
+             * advances sepc itself (the forked child resumes there), so
+             * this arm must not advance it a second time. */
+            long rc = kernel_clone_syscall(threads[cur].regs[10], threads[cur].regs[11],
+                                           threads[cur].regs[12], threads[cur].regs[13]);
+            threads[cur].regs[10] = (uint64_t)rc;
+            return;
+        }
         else if (((sys >= 129u && sys <= 137u) || sys == LIN_SYS_GETPID ||
                   sys == LIN_SYS_GETTID) &&
                  !linux_abi_active(cur))

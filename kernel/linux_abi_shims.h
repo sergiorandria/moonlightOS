@@ -456,4 +456,73 @@ long kernel_sig_syscall(uint64_t sys)
     return lin_abi_err(LIN_ENOSYS);
 }
 
+/* Native clone(220) for Moonlight-libc threads: the pthread_create shape
+ * (VM|FILES|SIGHAND|PARENT_SETTID|CHILDCLEARTID, exit-signal byte 17,
+ * explicit stack top). Reuses the FORK machinery verbatim (COW VSpace +
+ * caps copy + signal-state inheritance) instead of a second fork
+ * implementation; the child resumes at the already-advanced sepc with
+ * a0=0 and, when stack != 0, sp = stack. Parent returns child+1 - the
+ * pid lin_kill/getpid use, which is what libc stores as th->tid and
+ * passes back to kill(). Unsupported flag bits, a nonzero exit-signal
+ * byte other than 0/17, a misaligned stack, or a nonzero ctid (no
+ * clear-on-exit exists here) are -EINVAL before any slot is consumed.
+ * A Linux-personality caller never reaches here (trap routes it to the
+ * translator, where clone stays -ENOSYS for now). */
+long kernel_clone_syscall(uint64_t flags, uint64_t stack, uint64_t ptid,
+                          uint64_t ctid)
+{
+    uctx_t *t = &threads[cur];
+    long rc;
+    uint64_t pid;
+
+    if ((flags & ~0xFFu) & ~(0x100u | 0x200u | 0x800u | 0x100000u | 0x200000u))
+        return lin_abi_err(LIN_EINVAL); /* only VM|FILES|SIGHAND|SETTID|CLEARTID bits */
+    if ((flags & 0xFFu) != 0u && (flags & 0xFFu) != 17u)
+        return lin_abi_err(LIN_EINVAL); /* exit-signal byte: none or SIGCHLD */
+    if (ctid != 0u)
+        return lin_abi_err(LIN_EINVAL); /* clear-on-exit unsupported */
+    if (stack != 0u && (stack & 15u) != 0u)
+        return lin_abi_err(LIN_EINVAL);
+    if (ptid != 0u && !lin_range_ok(cur, (uintptr_t)ptid, 8, V2_RIGHT_W))
+        return lin_abi_err(LIN_EFAULT);
+    /* FORK's child resumes at threads[cur].sepc verbatim, expecting the
+     * INVOKE dispatch to have advanced it past the ecall; do the same. */
+    t->sepc += 4u;
+    rc = syscall_proc_invoke(V2_INV_FORK, 0, 0, 0);
+    if (rc < 0)
+        return lin_abi_err(rc == V2_ERR_OVERFLOW ? LIN_EAGAIN : LIN_EINVAL);
+    pid = (uint64_t)rc + 1u;
+    if (stack != 0u)
+        threads[rc].regs[2] = stack; /* thread stack replaces fork's private one */
+    if (ptid != 0u)
+    {
+        /* Parent settid via the frame itself, NOT u_write_bytes: after
+         * FORK the parent's pages are COW read-only in hardware, and a
+         * kernel-context SUM store into one faults into the COW break
+         * handler, which re-acquires the BKL the trap entry already
+         * holds - a self-deadlock (observed). Writing the frame by PA
+         * (caps model still authorizes it, validated above) sidesteps
+         * the PTE entirely; the slot is parent-private in practice.
+         * Known latent issue: any other kernel SUM store into a
+         * fork-shared page deadlocks the same way - needs a trap-entry
+         * BKL re-entrancy redesign, flagged for the kernel owners. */
+        unsigned long vpn = (ptid - (unsigned long)V2_U_END) >> 12;
+        unsigned long off = ptid & 4095u;
+        int m = v2_vm_find(&caps, (unsigned long)cur, vpn);
+        if (m >= 0)
+        {
+            unsigned long frame = caps.vm[cur][m].frame;
+            volatile uint8_t *dst = (volatile uint8_t *)(V2_FRAME_PHYS_BASE +
+                                                           frame * 4096u + off);
+            const uint8_t *src = (const uint8_t *)&pid;
+            unsigned long i;
+            for (i = 0; i < 8u; i++) /* bound: 8 (one settid word) */
+                dst[i] = src[i];
+            if (off == 0u)
+                caps.fdata[frame] = pid; /* word-model shadow stays coherent */
+        }
+    }
+    return (long)pid;
+}
+
 #endif /* LINUX_ABI_SHIMS_H */

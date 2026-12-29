@@ -215,6 +215,44 @@ static inline int cmd_sigtest(int argc, char **argv)
     if (!stage && sh_sig_ecall(178, 0, 0, 0) != 2) stage = 14;
     if (!stage && sh_sig_ecall(129, r, 10, 0) != 0) stage = 15;
     if (!stage && sh_sig_ecall(137, 0, 0, 0) != 10) stage = 16;
+    /* Native clone(220), the pthread_create shape: VM|FILES|SIGHAND|
+     * PARENT_SETTID|CHILDCLEARTID|17 on a dedicated child stack. The
+     * child (a0==0) prints its marker and parks on its own stack; the
+     * parent must see settid written and the returned pid kill-alive. */
+    {
+        static uint8_t clone_stack[8192] __attribute__((aligned(16)));
+        static uint64_t clone_pid_slot;
+        register long c_a0 __asm__("a0") = 0x300B11L;
+        register long c_a1 __asm__("a1") = (long)(clone_stack + sizeof(clone_stack));
+        register long c_a2 __asm__("a2") = (long)&clone_pid_slot;
+        register long c_a3 __asm__("a3") = 0;
+        register long c_a7 __asm__("a7") = 220;
+        long cr;
+        __asm__ volatile("ecall"
+                         : "+r"(c_a0)
+                         : "r"(c_a1), "r"(c_a2), "r"(c_a3), "r"(c_a7)
+                         : "memory");
+        cr = c_a0;
+        if (!stage && cr == 0)
+        {
+            sh_puts("CLONE: child ran\n");
+            for (;;)
+            {
+                register long p_a7 __asm__("a7") = 2; /* V2_PARK */
+                __asm__ volatile("ecall" ::"r"(p_a7) : "memory");
+            }
+        }
+        if (!stage && !(cr > 0)) stage = 17;
+        if (!stage && clone_pid_slot != (uint64_t)cr) stage = 18;
+        if (!stage && sh_sig_ecall(129, cr, 0, 0) != 0) stage = 19;
+        /* Let the child run to its park point before printing the verdict,
+         * or the two per-byte printers interleave mid-line. */
+        {
+            int yi;
+            for (yi = 0; yi < 50 && !stage; yi++)
+                moonlight_yield();
+        }
+    }
     if (stage)
     {
         sh_puts("SIGTEST: FAIL stage ");

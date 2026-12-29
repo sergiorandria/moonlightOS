@@ -1157,6 +1157,7 @@ PYEOF
     grep -qF "NATIVE: handler ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI handler delivery" || { echo "v2 smoke: FAIL (signal handler not delivered)"; QEMU_FAIL=1; }
     grep -qF "NATIVE: sigtimedwait ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI sigtimedwait dequeue" || { echo "v2 smoke: FAIL (rt_sigtimedwait did not dequeue)"; QEMU_FAIL=1; }
     grep -qF "SIGTEST: native signals ok" <<<"$V2LOG" && echo "v2 smoke: native signal syscalls" || { echo "v2 smoke: FAIL (native kill/sigpending/dequeue)"; QEMU_FAIL=1; }
+    grep -qF "CLONE: child ran" <<<"$V2LOG" && echo "v2 smoke: native clone child ran" || { echo "v2 smoke: FAIL (native clone child never ran)"; QEMU_FAIL=1; }
     grep -qF "NATIVE: getrandom ok" <<<"$V2LOG" && echo "v2 smoke: linux ABI getrandom" || { echo "v2 smoke: FAIL (getrandom via vault)"; QEMU_FAIL=1; }
     grep -qF "NATIVE: done" <<<"$V2LOG" && echo "v2 smoke: linux ABI native done" || { echo "v2 smoke: FAIL (native program did not finish)"; QEMU_FAIL=1; }
     grep -qF "LINUX: exit 0" <<<"$V2LOG" && echo "v2 smoke: linux ABI exit" || { echo "v2 smoke: FAIL (linux program did not exit 0)"; QEMU_FAIL=1; }
