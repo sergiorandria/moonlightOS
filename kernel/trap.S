@@ -6,6 +6,37 @@
     .align 2
     .global s_trap_entry
     .type s_trap_entry, @function
+
+
+/* Capability-mode address/load/store helpers. In purecap mode pointers
+ * are capabilities: `la` does not exist, and pointer values must move
+ * with lc/sc or provenance is truncated away. auipcc/caddi %pcrel derives
+ * a PCC-bounded capability for the symbol (kernel image is far inside
+ * the +/-2GiB pcrel range). Integer loads/stores and sscratch keep the
+ * DDC/address convention the purecap C code already uses
+ * (kboot_threads.h: __builtin_cheri_address_get). Stock: la/ld/sd. */
+#ifdef __CHERI_PURE_CAPABILITY__
+.macro LA_CAP rd, sym
+1:  auipcc c\rd, %pcrel_hi(\sym)
+    caddi c\rd, c\rd, %pcrel_lo(1b)
+.endm
+.macro LD_CAP rd, off, rs
+    lc c\rd, \off(c\rs)
+.endm
+.macro ST_CAP src, off, rs
+    sc c\src, \off(c\rs)
+.endm
+#else
+.macro LA_CAP rd, sym
+    la \rd, \sym
+.endm
+.macro LD_CAP rd, off, rs
+    ld \rd, \off(\rs)
+.endm
+.macro ST_CAP src, off, rs
+    sd \src, \off(\rs)
+.endm
+#endif
 s_trap_entry:
     csrrw sp, sscratch, sp
     addi sp, sp, -32
@@ -24,8 +55,8 @@ s_trap_entry:
     bne t2, t3, 671f
     li t1, 2
     csrc sip, t1           /* clear SSIP */
-    ld t0, 48(sp)          /* hart_state* preset */
-    la t1, v2_tlb_gen
+    LD_CAP t0, 48, sp          /* hart_state* preset */
+    LA_CAP t1, v2_tlb_gen
     ld t1, 0(t1)
     ld t2, 24(t0)          /* tlb_seen */
     beq t1, t2, 670f
@@ -40,7 +71,7 @@ s_trap_entry:
     sret
 671: /* BKL acquire BEFORE touching ctx: entry saves race other-hart
      * handler writes to threads[] without it (torn ctx at -smp 2). */
-    la t1, v2_bkl
+    LA_CAP t1, v2_bkl
     li t2, 1
 672: amoswap.w.aqrl t3, t2, (t1)
     beqz t3, 673f
@@ -50,8 +81,8 @@ s_trap_entry:
     ld t1, 8(sp)                    /* restore user t1/t2/t3 */
     ld t2, 16(sp)
     ld t3, 24(sp)
-    ld t0, 48(sp)                   /* hart_state* preset at usable_top+16 */
-    ld t0, 8(t0)                    /* t0 = cur_ctx (hart_state+8) */
+    LD_CAP t0, 48, sp                   /* hart_state* preset at usable_top+16 */
+    LD_CAP t0, 8, t0                    /* t0 = cur_ctx (hart_state+8) */
     sd ra, 8(t0)
     sd gp, 24(t0)
     /* x2 (sp) saved from sscratch below */
@@ -89,8 +120,8 @@ s_trap_entry:
     csrr t1, sepc
     sd t1, 256(t0)
     addi sp, sp, 32
-    ld tp, 16(sp)                   /* kernel tp = hart_state (preset slot) */
-    la t1, v2_tlb_gen                /* lazy shootdown: flush if gen moved */
+    LD_CAP tp, 16, sp                   /* kernel tp = hart_state (preset slot) */
+    LA_CAP t1, v2_tlb_gen                /* lazy shootdown: flush if gen moved */
     ld t1, 0(t1)
     ld t2, 24(tp)
     beq t1, t2, 669f
@@ -101,12 +132,12 @@ s_trap_entry:
     mv a1, t0
     call s_trap_handler             /* (cause, ctx); returns or switches */
     /* Non-switch return: release BKL, then restore from cur_ctx. */
-    la t1, v2_bkl
+    LA_CAP t1, v2_bkl
     fence iorw, iorw
     sw zero, 0(t1)
     fence iorw, ow
     ld t0, 16(sp)
-    ld t0, 8(t0)
+    LD_CAP t0, 8, t0
     ld t1, 256(t0)
     csrw sepc, t1
     ld t1, 16(t0)
@@ -155,7 +186,7 @@ u_enter:
     csrs sstatus, t0                /* SPIE=1 */
     li t0, (1 << 8)
     csrc sstatus, t0                /* SPP=0 (U-mode) */
-    sd a2, 16(a1)                   /* preset hart_state* above usable top */
+    ST_CAP a2, 16, a1                   /* preset hart_state* above usable top */
     csrw sscratch, a1
     ld t1, 16(a0)
     mv sp, t1                       /* new user sp */

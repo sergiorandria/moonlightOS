@@ -98,18 +98,15 @@ jobs:
           file kernel/build/moonlight.elf
           riscv64-unknown-elf-readelf -h kernel/build/moonlight.elf 2>/dev/null | head -n 20 || llvm-readelf -h kernel/build/moonlight.elf 2>/dev/null | head -n 20 || true
       # Purecap codegen leg: compile+link the kernel for rv64imafdcxcheri with
-      # the pure-capability ABI. Informational until the kernel purecap boot
-      # lands: the C side is purecap-clean (capability constraints for tp,
-      # spinlock AMO and sscratch; see kinternal.h/spinlock.h), and the only
-      # remaining errors are the 15 `la` sites in start.S/trap.S, which need
-      # capability-mode address materialization (PCC-relative pools or
-      # cgetpcc arithmetic) as part of a real CHERI boot sequence - a
-      # mechanical la->lc swap would assemble but load wrong values, so it
-      # is deliberately not done. The outcome is reported explicitly rather
-      # than masked as green.
-      - name: Build kernel purecap (compile check, informational)
+      # the pure-capability ABI. REQUIRED since the 15 `la` sites in
+      # start.S/trap.S gained capability-mode materialization (auipcc/caddi
+      # %pcrel via LA_CAP, lc/sc for provenance loads) and the kernel grew
+      # memcpy/memmove/memset libcalls the CHERI compiler emits. Boot of
+      # the purecap image is still NOT covered: stock QEMU has no CHERI
+      # extension (illegal instruction at _start), and verify.sh §3 boots
+      # the stock rebuild instead. Compile+link only, by design.
+      - name: Build kernel purecap (compile check, required)
         id: purecap
-        continue-on-error: true
         run: |
           CHERI_CC=/tmp/cheri-work/output/sdk/bin/clang
           [ -x "$CHERI_CC" ] || CHERI_CC=$(find /tmp/cheri-work -name clang \( -type f -o -type l \) | head -n1)
@@ -123,8 +120,9 @@ jobs:
         if: always()
         run: |
           if [ "${{ steps.purecap.outcome }}" = "success" ]; then
-            echo "Purecap compile+link: PASS (consider removing continue-on-error)" >> "$GITHUB_STEP_SUMMARY"
+            echo "Purecap compile+link: PASS (required leg)" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "::warning::purecap compile+link failed (informational, non-blocking)"
-            echo "Purecap compile+link: FAIL (informational, non-blocking)" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::purecap compile+link failed (required leg)"
+            echo "Purecap compile+link: FAIL" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
