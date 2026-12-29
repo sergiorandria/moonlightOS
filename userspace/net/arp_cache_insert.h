@@ -29,10 +29,25 @@ static void arp_mac_copy(uint8_t *d, const uint8_t *s)
         d[i] = s[i];
 }
 
-/* Insert or refresh; table-full evicts the oldest (ties: lowest index). */
+/* Insert or refresh; table-full evicts the oldest (ties: lowest index).
+ * Never caches the zero address, our own address, or a non-unicast MAC:
+ * a sender claiming NET_IP_SELF with a foreign MAC must not blackhole
+ * loopback resolution, whatever the frame type that carried it. */
 static void arp_insert(uint32_t ip, const uint8_t *mac)
 {
     unsigned i, vic;
+    int mac_zero = 1;
+    if (ip == 0u || ip == NET_IP_SELF || !mac)
+        return;
+    if (mac[0] & 0x01u)
+        return;
+    for (i = 0; i < ETH_ADDR_LEN; i++)
+    {
+        if (mac[i] != 0u)
+            mac_zero = 0;
+    }
+    if (mac_zero)
+        return;
     for (i = 0; i < NET_ARP_MAX; i++)
     {
         if (s_tab[i].valid && s_tab[i].ip == ip)

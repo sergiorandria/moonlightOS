@@ -28,6 +28,17 @@ int net_stack_rx(const uint8_t *f, unsigned long len)
         net_arp_learn(f, len);
         return c;
     }
+    /* Single IPv4 wire-acceptance gate for every IP class (TCP/UDP/ICMP):
+     * header checksum, TTL, fragmentation/reserved flag, zero addresses,
+     * and total-length coherence (ip_rx_ok, ip.h). Classify above stays a
+     * shape check, so a bad-checksum or fragment frame reaches here with
+     * a plausible class and is dropped once, centrally, instead of being
+     * re-litigated per protocol. (Coordinator decision: A1 proposed this
+     * gate to the TCP domain; applied here so no protocol can queue bytes
+     * from a fragment or a checksum-invalid datagram. All production
+     * builders emit TTL 64 / DF / valid checksums.) */
+    if (eth_type(f, len) == ETH_TYPE_IPV4 && !ip_rx_ok(f, len))
+        return NET_CLASS_DROP;
     if (c == NET_CLASS_TCP)
         return tcp_rx_demux(f, len);
     if (c != NET_CLASS_UDP)
@@ -48,8 +59,7 @@ int net_stack_rx(const uint8_t *f, unsigned long len)
         return NET_CLASS_DROP;
     if ((unsigned)tot - ihl < (unsigned)ulen)
         return NET_CLASS_DROP;
-    if (net_ip_checksum(f + ETH_HDR_LEN, ihl) != 0)
-        return NET_CLASS_DROP;
+    /* IP header checksum already verified by the ip_rx_ok gate above. */
     sip = stack_ip_at(f, ETH_HDR_LEN + 12);
     dip = stack_ip_at(f, ETH_HDR_LEN + 16);
     /* RFC 768: a zero checksum means the sender did not compute one, and

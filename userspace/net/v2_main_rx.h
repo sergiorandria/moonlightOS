@@ -13,8 +13,12 @@
          * counted, not edge-compared: completion i lands at ring[i % qnum]
          * with used len = 12 (virtio header) + pktlen, packet bytes at
          * rxf+2060. Each completion re-posts the single RX chain (the window
-         * keeps one chain in flight). */
-        if (wire.rxu->idx != rx_seen)
+         * keeps one chain in flight). Drain is bounded per iteration so a
+         * burst completion (repost -> instant device completion) cannot
+         * starve RPC/retry/tick, which run once per outer iteration; the
+         * level check re-enters next pass without waiting for a new IRQ. */
+        unsigned rx_drain;
+        for (rx_drain = 0; rx_drain < 16u && wire.rxu->idx != rx_seen; rx_drain++) /* bound: 16 */
         {
             unsigned long wlen = (unsigned long)wire.rxu->ring[rx_seen % wire.rx_qnum].len;
             uint32_t isr;

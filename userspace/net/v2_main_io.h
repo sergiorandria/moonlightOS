@@ -190,6 +190,8 @@ static int net_sdata_send(unsigned long dst, long rslot, const uint8_t *payload,
     uint8_t *fr;
     uint64_t ann[4];
     int grant_ok;
+    if (!payload || n > (unsigned long)NET_UDP_PARK_PAY)
+        return -1; /* documented bound: never stage past the scratch payload */
     if (u_invoke(V2_INV_MAP, rslot, (long)NET_SCRATCH_MAP_VPN, 0) != 0)
         return -1;
     fr = (uint8_t *)NET_SCRATCH_VA;

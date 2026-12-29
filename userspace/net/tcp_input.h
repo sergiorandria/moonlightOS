@@ -26,11 +26,22 @@ static inline int net_tcp_input_at(struct net_tcp_conn *c, const uint8_t *f, uns
         return 0;
     if (!tcp_hdr_ok(f, len))
         return 0;
+    /* Wire-acceptance tier for direct seam callers (the service loop is
+     * already gated in net_stack_rx): TTL/fragment/zero-address/MTU. */
+    if (!ip_rx_ok(f, len))
+        return 0;
     ihl = ip_ihl_bytes(f, len);
     off = ETH_HDR_LEN + ihl;
     sip = (uint32_t)(((uint32_t)f[ETH_HDR_LEN + 12] << 24) | ((uint32_t)f[ETH_HDR_LEN + 13] << 16) |
                      ((uint32_t)f[ETH_HDR_LEN + 14] << 8) | (uint32_t)f[ETH_HDR_LEN + 15]);
     if (sip != c->rip)
+        return 0;
+    /* Misdirected segment (valid checksums for another host): never let it
+     * steer this socket. The checksum below uses the frame addresses, so
+     * this gate must run before any stateful leg. */
+    if ((((uint32_t)f[ETH_HDR_LEN + 16] << 24) | ((uint32_t)f[ETH_HDR_LEN + 17] << 16) |
+         ((uint32_t)f[ETH_HDR_LEN + 18] << 8) | (uint32_t)f[ETH_HDR_LEN + 19]) !=
+        (uint32_t)NET_IP_SELF)
         return 0;
     if (f[off] != (uint8_t)(c->rport >> 8) || f[off + 1] != (uint8_t)c->rport)
         return 0;
@@ -44,6 +55,23 @@ static inline int net_tcp_input_at(struct net_tcp_conn *c, const uint8_t *f, uns
     flags = (unsigned)f[off + 13];
     if (flags & (unsigned)TCP_RST)
     {
+        /* RST sequence validation (RFC 5961 section 4): once rcv_nxt is
+         * established, only an RST whose seq sits in the receive window
+         * ([rcv_nxt - 1, rcv_nxt + advertised window); the -1 covers a
+         * just-consumed FIN retransmit race) may abort. An off-window RST
+         * drops with the connection held. SYN_SENT has no IRS yet, so no
+         * seq can be validated there: the tuple + checksum gates above are
+         * the whole check and a refused SYN still aborts (documented
+         * residual: a blind RST can kill a half-open only). */
+        if (c->state != NET_TCP_SYN_SENT)
+        {
+            int32_t rdiff;
+            seq = (uint32_t)(((uint32_t)f[off + 4] << 24) | ((uint32_t)f[off + 5] << 16) |
+                             ((uint32_t)f[off + 6] << 8) | (uint32_t)f[off + 7]);
+            rdiff = (int32_t)(seq - c->rcv_nxt);
+            if (rdiff < -1 || rdiff >= (int32_t)TCP_RX_WINDOW)
+                return 0;
+        }
         c->state = NET_TCP_CLOSED;
         c->retry_deadline = 0u;
         c->retry_count = 0u;
@@ -52,14 +80,41 @@ static inline int net_tcp_input_at(struct net_tcp_conn *c, const uint8_t *f, uns
     if (c->state == NET_TCP_FIN_WAIT)
     {
         /* Active-close completion (RFC 793 section 3.5 FIN-WAIT-1/2):
-         * ack parses like the SYN_SENT leg below (same offsets). */
+         * ack parses like the SYN_SENT leg below (same offsets). The FIN
+         * leg is seq-validated: only an in-order header-only FIN
+         * (seq == rcv_nxt, no payload; a piggyback FIN payload is never
+         * queued outside ESTABLISHED, so accepting it would silently
+         * lose bytes) completes the close. An early FIN-ACK whose ack
+         * stops short of our FIN still completes via the FIN. The pure
+         * ACK leg requires the covering ack plus a seq inside the
+         * receive window. Anything else drops with FIN_WAIT held, so
+         * the FIN retry keeps running. */
+        unsigned fdoff = (unsigned)(f[off + 12] >> 4) * 4u;
+        unsigned long fseg = (unsigned long)seglen;
         ack = (uint32_t)(((uint32_t)f[off + 8] << 24) | ((uint32_t)f[off + 9] << 16) | ((uint32_t)f[off + 10] << 8) |
                          (uint32_t)f[off + 11]);
-        if (((flags & (unsigned)TCP_ACK) && ack == c->snd_nxt) || (flags & (unsigned)TCP_FIN))
+        seq = (uint32_t)(((uint32_t)f[off + 4] << 24) | ((uint32_t)f[off + 5] << 16) | ((uint32_t)f[off + 6] << 8) |
+                         (uint32_t)f[off + 7]);
+        if (flags & (unsigned)TCP_FIN)
         {
-            c->state = NET_TCP_TIME_WAIT;
-            c->retry_deadline = now + (c->timewait_ticks ? c->timewait_ticks : NET_TCP_TIME_WAIT_TICKS);
-            c->retry_count = 0u;
+            int32_t sdiff = (int32_t)(seq - c->rcv_nxt);
+            if (sdiff == 0 && fseg == (unsigned long)fdoff)
+            {
+                c->state = NET_TCP_TIME_WAIT;
+                c->retry_deadline = now + (c->timewait_ticks ? c->timewait_ticks : NET_TCP_TIME_WAIT_TICKS);
+                c->retry_count = 0u;
+            }
+            return 0;
+        }
+        if ((flags & (unsigned)TCP_ACK) && ack == c->snd_nxt)
+        {
+            int32_t sdiff = (int32_t)(seq - c->rcv_nxt);
+            if (sdiff >= -1 && sdiff < (int32_t)TCP_RX_WINDOW)
+            {
+                c->state = NET_TCP_TIME_WAIT;
+                c->retry_deadline = now + (c->timewait_ticks ? c->timewait_ticks : NET_TCP_TIME_WAIT_TICKS);
+                c->retry_count = 0u;
+            }
         }
         return 0;
     }
@@ -75,7 +130,9 @@ static inline int net_tcp_input_at(struct net_tcp_conn *c, const uint8_t *f, uns
             return 0;
         seq = (uint32_t)(((uint32_t)f[off + 4] << 24) | ((uint32_t)f[off + 5] << 16) | ((uint32_t)f[off + 6] << 8) |
                          (uint32_t)f[off + 7]);
-        if (seq != c->rcv_nxt - 1u)
+        /* Only the header-only retransmit (seq == rcv_nxt - 1, no payload)
+         * re-ACKs; a payload-bearing lookalike is not the FIN we consumed. */
+        if (seq != c->rcv_nxt - 1u || (unsigned long)seglen != (unsigned long)((unsigned)(f[off + 12] >> 4) * 4u))
             return 0;
         tcp_park_ack(c, f, sip, out, outlen);
         return 1;
@@ -103,7 +160,7 @@ static inline int net_tcp_input_at(struct net_tcp_conn *c, const uint8_t *f, uns
         {
             seq = (uint32_t)(((uint32_t)f[off + 4] << 24) | ((uint32_t)f[off + 5] << 16) | ((uint32_t)f[off + 6] << 8) |
                              (uint32_t)f[off + 7]);
-            if (seq != c->rcv_nxt - 1u)
+            if (seq != c->rcv_nxt - 1u || (unsigned long)seglen != (unsigned long)((unsigned)(f[off + 12] >> 4) * 4u))
                 return 0;
             tcp_park_ack(c, f, sip, out, outlen);
             if ((flags & (unsigned)TCP_ACK) && ack == c->snd_nxt)
@@ -116,9 +173,16 @@ static inline int net_tcp_input_at(struct net_tcp_conn *c, const uint8_t *f, uns
         }
         if ((flags & (unsigned)TCP_ACK) && ack == c->snd_nxt)
         {
-            c->state = NET_TCP_TIME_WAIT;
-            c->retry_deadline = now + (c->timewait_ticks ? c->timewait_ticks : NET_TCP_TIME_WAIT_TICKS);
-            c->retry_count = 0u;
+            /* Covering ACK with a plausible seq (receive window) only; a
+             * garbage-seq ACK must not close LAST_ACK early. */
+            seq = (uint32_t)(((uint32_t)f[off + 4] << 24) | ((uint32_t)f[off + 5] << 16) |
+                             ((uint32_t)f[off + 6] << 8) | (uint32_t)f[off + 7]);
+            if ((int32_t)(seq - c->rcv_nxt) >= -1 && (int32_t)(seq - c->rcv_nxt) < (int32_t)TCP_RX_WINDOW)
+            {
+                c->state = NET_TCP_TIME_WAIT;
+                c->retry_deadline = now + (c->timewait_ticks ? c->timewait_ticks : NET_TCP_TIME_WAIT_TICKS);
+                c->retry_count = 0u;
+            }
         }
         return 0;
     }
@@ -128,6 +192,23 @@ static inline int net_tcp_input_at(struct net_tcp_conn *c, const uint8_t *f, uns
          * Duplicate-ACK replies land here in Task 2; until then drop
          * with TIME_WAIT held. */
         return 0;
+    }
+    if (c->state == NET_TCP_ESTABLISHED && (flags & (unsigned)TCP_ACK))
+    {
+        /* Send-window bookkeeping for segments fed straight to the seam
+         * (the loop's ESTABLISHED leg normally routes ACKs through
+         * net_sock_tcp_ack_cover_w instead): a cumulative ACK inside
+         * [snd_una, snd_nxt] advances snd_una and refreshes snd_wnd.
+         * A future ack (past snd_nxt) or a stale ack (before snd_una)
+         * changes nothing. Data queueing stays with stack.c. */
+        ack = (uint32_t)(((uint32_t)f[off + 8] << 24) | ((uint32_t)f[off + 9] << 16) | ((uint32_t)f[off + 10] << 8) |
+                         (uint32_t)f[off + 11]);
+        if ((int32_t)(ack - c->snd_una) >= 0 && (int32_t)(ack - c->snd_nxt) <= 0)
+        {
+            c->snd_una = ack;
+            c->snd_wnd =
+                (uint16_t)(((unsigned)f[off + 14] << 8) | (unsigned)f[off + 15]);
+        }
     }
     if (c->state == NET_TCP_ESTABLISHED && (flags & (unsigned)TCP_FIN))
     {
@@ -168,8 +249,62 @@ static inline int net_tcp_input_at(struct net_tcp_conn *c, const uint8_t *f, uns
                      (uint32_t)f[off + 11]);
     if (ack != c->snd_nxt)
         return 0;
+    {
+        /* Data or FIN riding the SYN-ACK is unsupported (no SYN-data
+         * queueing): refuse the segment whole so state never advances
+         * past bytes we would silently drop. */
+        unsigned sdoff = (unsigned)(f[off + 12] >> 4) * 4u;
+        if ((flags & (unsigned)TCP_FIN) || (unsigned long)seglen != (unsigned long)sdoff)
+            return 0;
+        /* Option walk (bounded by the header length): honor MSS, skip
+         * well-formed unknown kinds (window scale, SACK-permit,
+         * timestamps are NOT negotiated by skipping them), and refuse
+         * the segment on a malformed option (length overrun, short
+         * length, zero MSS) without advancing state. */
+        {
+            unsigned oi = TCP_HDR_MIN;
+            unsigned oend = sdoff;
+            uint16_t pmss = (uint16_t)TCP_MSS_DEFAULT;
+            int have_mss = 0;
+            while (oi < oend)
+            {
+                unsigned kind = (unsigned)f[off + oi];
+                unsigned olen;
+                if (kind == TCP_OPT_EOL)
+                    break;
+                if (kind == TCP_OPT_NOP)
+                {
+                    oi += 1u;
+                    continue;
+                }
+                if (oi + 1u >= oend)
+                    return 0; /* no room for a length byte */
+                olen = (unsigned)f[off + oi + 1u];
+                if (olen < 2u || oi + olen > oend)
+                    return 0;
+                if (kind == TCP_OPT_MSS)
+                {
+                    unsigned mv;
+                    if (olen != 4u)
+                        return 0;
+                    mv = ((unsigned)f[off + oi + 2u] << 8) | (unsigned)f[off + oi + 3u];
+                    if (mv == 0u)
+                        return 0;
+                    if (!have_mss)
+                    {
+                        pmss = (uint16_t)mv;
+                        have_mss = 1;
+                    }
+                }
+                oi += olen;
+            }
+            c->peer_mss = pmss;
+        }
+    }
     c->irs = seq;
     c->rcv_nxt = seq + 1u;
+    c->snd_una = ack; /* == snd_nxt here: the SYN is acknowledged */
+    c->snd_wnd = (uint16_t)(((unsigned)f[off + 14] << 8) | (unsigned)f[off + 15]);
     c->state = NET_TCP_ESTABLISHED;
     total = (unsigned long)ETH_HDR_LEN + 20u + (unsigned long)TCP_HDR_MIN;
     for (i = 0; i < 6u; i++)
@@ -216,8 +351,8 @@ static inline int net_tcp_input_at(struct net_tcp_conn *c, const uint8_t *f, uns
     out[45] = (uint8_t)c->rcv_nxt;
     out[46] = (uint8_t)(5u << 4);
     out[47] = (uint8_t)TCP_ACK;
-    out[48] = 0x08u;
-    out[49] = 0x00u;
+    out[48] = (uint8_t)(TCP_RX_WINDOW >> 8);
+    out[49] = (uint8_t)(TCP_RX_WINDOW & 0xFFu); /* same window as SYN/data/park ACKs */
     out[50] = 0u;
     out[51] = 0u;
     out[52] = 0u;

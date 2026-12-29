@@ -73,7 +73,11 @@ int net_sock_open(unsigned kind, uint16_t port, unsigned owner)
             net_tcbs[slot].iss = 0u;
             net_tcbs[slot].irs = 0u;
             net_tcbs[slot].snd_nxt = 0u;
+            net_tcbs[slot].snd_una = 0u;
             net_tcbs[slot].rcv_nxt = 0u;
+            net_tcbs[slot].snd_wnd = 0u;
+            net_tcbs[slot].peer_mss = (uint16_t)TCP_MSS_DEFAULT;
+            net_tcbs[slot].timewait_ticks = 0u; /* no linger inherited across slot reuse */
             net_tcbs[slot].lport = port;
             net_tcbs[slot].rport = 0u;
             net_tcbs[slot].rip = 0u;

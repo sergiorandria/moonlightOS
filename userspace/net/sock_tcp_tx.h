@@ -42,6 +42,16 @@ int net_sock_send(int id, const uint8_t *buf, unsigned long len)
         return -1;
     if (len < 1 || len > (unsigned long)TCP_MSS_DEFAULT)
         return -1;
+    if (tcp_eff_mss(c) == 0u || len > (unsigned long)tcp_eff_mss(c))
+        return -1; /* peer MSS (learned at the SYN-ACK leg) caps the segment */
+    {
+        /* Peer window: bytes in flight (snd_nxt - snd_una) plus this
+         * segment must fit the peer's advertised window. Wrap-safe via
+         * signed differences (single-flight keeps the span tiny). */
+        int32_t avail = (int32_t)c->snd_wnd - (int32_t)(c->snd_nxt - c->snd_una);
+        if (avail <= 0 || len > (unsigned long)avail)
+            return -1;
+    }
     if (!buf)
         return -1;
     if (tcp_data_build(c, buf, len, net_tcp_tx[slot], &flen) != 0)

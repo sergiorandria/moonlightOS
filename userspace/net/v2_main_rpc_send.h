@@ -105,12 +105,18 @@
                              * loopback path below, never to RPC. */
                             net_rpc_reply(snd, (uint64_t)S_ERR, 0);
                         }
+                        else if (net_tx_frame(&wire, wire.txf + NET_TX_PAY_OFF, flen) != 0)
+                        {
+                            /* Driver submit/completion failure: UDP has
+                             * no retry or park here, so the datagram is
+                             * gone -- answer S_ERR rather than a
+                             * success-without-effect. (TCP stays S_OK on
+                             * a TX miss: its segment is parked and the
+                             * retry poll resends it.) */
+                            net_rpc_reply(snd, (uint64_t)S_ERR, 0);
+                        }
                         else
                         {
-                            /* TX-completion timeout stays silent
-                             * (loopback precedent); acceptance is the
-                             * reply. */
-                            (void)net_tx_frame(&wire, wire.txf + NET_TX_PAY_OFF, flen);
                             net_rpc_reply(snd, (uint64_t)S_OK, 0);
                         }
                     }

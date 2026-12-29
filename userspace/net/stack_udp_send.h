@@ -4,6 +4,18 @@
  * Verbatim split from stack.c; included only by stack.c (and host tests
  * that include stack.c directly). Not standalone: shares queue state
  * and helpers defined in earlier unity headers.
+ *
+ * Contract (net_stack_udp_send): builds one Ethernet/IPv4/UDP frame in
+ * frame_out (caller guarantees ETH_FRAME_MAX bytes) and reports its
+ * length in *frame_len. Returns 0 on success, -1 when no next hop is
+ * known (own ARP entry and gateway both miss; the caller may retry
+ * after an ARP exchange or park the datagram), -2 on invalid arguments
+ * (NULL output, NULL payload with len > 0, dst_ip 0, dst_port 0, or
+ * len > NET_UDP_MAX_PAYLOAD). A zero-length payload (NULL allowed) is
+ * a valid empty datagram. The UDP checksum is always computed; a zero
+ * result is encoded as 0xFFFF (RFC 768). UDP here is fire-and-forget:
+ * no retransmission, no ordering, no delivery guarantee - failures are
+ * the explicit -1/-2 returns, never a silently queued retry.
  */
 #ifndef STACK_UDP_SEND_H
 #define STACK_UDP_SEND_H
@@ -23,18 +35,23 @@ int net_stack_udp_send(uint32_t dst_ip, uint16_t dst_port, uint16_t src_port,
         return -2;
     if (len > 0 && !payload)
         return -2;
+    /* Bounds before any total-length arithmetic: a huge len would wrap
+     * `total` back under ETH_FRAME_MAX and overrun frame_out/payload. */
+    if (len > (unsigned long)NET_UDP_MAX_PAYLOAD)
+        return -2;
+    if (dst_ip == 0 || dst_port == 0)
+        return -2;
     total = (unsigned long)ETH_HDR_LEN + IP_MIN + (unsigned long)UDP_HDR_LEN + len;
     if (total > (unsigned long)ETH_FRAME_MAX)
         return -2;
-    /* Next-hop resolution: an on-link destination uses its own ARP entry; an
-     * off-link one (DNS server, any routed peer) uses the gateway's MAC.
-     * Fail closed only when neither is known - the caller retries after an
-     * ARP exchange, it never sends a frame to a guessed address. */
-    if (net_arp_lookup(dst_ip, dmac) != 0)
-    {
-        if (net_arp_lookup(NET_IP_GW, dmac) != 0)
-            return -1;
-    }
+    /* Next-hop resolution via the shared subnet-aware rule
+     * (net_arp_next_hop, arp_cache_api.h - coordinator integration):
+     * on-link destinations resolve to their own MAC and fail closed on
+     * a miss so the caller ARPs for the peer itself; off-link ones go
+     * to the gateway MAC. The old dst-first-then-gateway fallback sent
+     * on-link frames to the gateway MAC, which blackholes them. */
+    if (net_arp_next_hop(dst_ip, dmac) != 0)
+        return -1;
     for (i = 0; i < ETH_ADDR_LEN; i++)
     {
         frame_out[i] = dmac[i];

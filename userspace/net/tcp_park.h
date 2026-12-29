@@ -103,8 +103,8 @@ static inline void tcp_park_ack(const struct net_tcp_conn *c, const uint8_t *f, 
     out[45] = (uint8_t)c->rcv_nxt;
     out[46] = (uint8_t)(5u << 4);
     out[47] = (uint8_t)TCP_ACK;
-    out[48] = 0x08u;
-    out[49] = 0x00u;
+    out[48] = (uint8_t)(TCP_RX_WINDOW >> 8);
+    out[49] = (uint8_t)(TCP_RX_WINDOW & 0xFFu); /* same window as SYN/data/stack ACKs */
     out[50] = 0u;
     out[51] = 0u;
     out[52] = 0u;

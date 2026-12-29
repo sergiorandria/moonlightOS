@@ -18,6 +18,8 @@ int net_sock_tcp_syn(int id, const uint8_t *dmac, uint32_t rip, uint16_t rport, 
     struct net_tcp_conn *c = net_sock_tcp(id);
     if (!c)
         return -1;
+    if (c->state != NET_TCP_CLOSED)
+        return -1; /* active open only from CLOSED: never clobber a live TCB */
     lport = net_socks[id].port;
     return net_tcp_syn(c, dmac, rip, rport, lport, iss, out, outlen);
 }
@@ -45,6 +47,10 @@ static int net_sock_tw_ack(const struct net_tcp_conn *c, const uint8_t *f, unsig
                      ((uint32_t)f[ETH_HDR_LEN + 14] << 8) | (uint32_t)f[ETH_HDR_LEN + 15]);
     if (sip != c->rip)
         return 0;
+    if ((((uint32_t)f[ETH_HDR_LEN + 16] << 24) | ((uint32_t)f[ETH_HDR_LEN + 17] << 16) |
+         ((uint32_t)f[ETH_HDR_LEN + 18] << 8) | (uint32_t)f[ETH_HDR_LEN + 19]) !=
+        (uint32_t)NET_IP_SELF)
+        return 0;
     if (f[off] != (uint8_t)(c->rport >> 8) || f[off + 1] != (uint8_t)c->rport)
         return 0;
     if (f[off + 2] != (uint8_t)(c->lport >> 8) || f[off + 3] != (uint8_t)c->lport)
@@ -61,6 +67,21 @@ static int net_sock_tw_ack(const struct net_tcp_conn *c, const uint8_t *f, unsig
     pay = (unsigned long)seglen - (unsigned long)doff;
     if (!(flags & (unsigned)TCP_FIN) && pay == 0)
         return 0;
+    {
+        /* Only an already-received duplicate earns the re-ACK: seq at or
+         * below rcv_nxt whose end does not pass rcv_nxt (the lone
+         * exception is the active-close FIN, whose seq sits exactly at
+         * rcv_nxt because that leg never consumed the FIN into rcv_nxt).
+         * A future/garbage seq drops silently with TIME_WAIT held. */
+        uint32_t seq = (uint32_t)(((uint32_t)f[off + 4] << 24) | ((uint32_t)f[off + 5] << 16) |
+                                  ((uint32_t)f[off + 6] << 8) | (uint32_t)f[off + 7]);
+        int32_t sdiff = (int32_t)(seq - c->rcv_nxt);
+        int32_t ediff = (int32_t)((seq + (uint32_t)pay + ((flags & (unsigned)TCP_FIN) ? 1u : 0u)) - c->rcv_nxt);
+        if (sdiff > 0)
+            return 0;
+        if (ediff > 0 && !((flags & (unsigned)TCP_FIN) && pay == 0 && sdiff == 0))
+            return 0;
+    }
     tcp_park_ack(c, f, sip, out, outlen);
     return 1;
 }

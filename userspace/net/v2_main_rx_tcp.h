@@ -177,10 +177,15 @@
                                                                     ((uint32_t)rxcopy[foff + 9] << 16) |
                                                                     ((uint32_t)rxcopy[foff + 10] << 8) |
                                                                     (uint32_t)rxcopy[foff + 11]);
-                                        (void)net_sock_tcp_ack_cover(bs, ftack,
+                                        uint16_t fwnd = (pktlen >= (unsigned long)(foff + 16u))
+                                                            ? (uint16_t)(((unsigned)rxcopy[foff + 14] << 8) |
+                                                                         (unsigned)rxcopy[foff + 15])
+                                                            : (uint16_t)TCP_RX_WINDOW;
+                                        (void)net_sock_tcp_ack_cover_w(bs, ftack,
                                             stack_ip_at(rxcopy, 14u + 12u),
                                             (uint16_t)(((unsigned)rxcopy[foff] << 8) |
-                                                       (unsigned)rxcopy[foff + 1]));
+                                                       (unsigned)rxcopy[foff + 1]),
+                                            fwnd);
                                     }
                                     trc = net_sock_tcp_input_at(bs, rxcopy, pktlen, wire.txf + NET_TX_PAY_OFF, &replen,
                                                                 now);
@@ -204,10 +209,15 @@
                                         (uint32_t)(((uint32_t)rxcopy[toff + 8] << 24) |
                                                    ((uint32_t)rxcopy[toff + 9] << 16) |
                                                    ((uint32_t)rxcopy[toff + 10] << 8) | (uint32_t)rxcopy[toff + 11]);
-                                    (void)net_sock_tcp_ack_cover(bs, tack,
+                                    uint16_t twnd = (pktlen >= (unsigned long)(toff + 16u))
+                                                        ? (uint16_t)(((unsigned)rxcopy[toff + 14] << 8) |
+                                                                     (unsigned)rxcopy[toff + 15])
+                                                        : (uint16_t)TCP_RX_WINDOW;
+                                    (void)net_sock_tcp_ack_cover_w(bs, tack,
                                             stack_ip_at(rxcopy, 14u + 12u),
                                             (uint16_t)(((unsigned)rxcopy[toff] << 8) |
-                                                       (unsigned)rxcopy[toff + 1]));
+                                                       (unsigned)rxcopy[toff + 1]),
+                                            twnd);
                                 }
                             }
                             unsigned long alen = 0;

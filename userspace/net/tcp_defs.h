@@ -14,6 +14,8 @@
 #define TCP_RST 0x04u
 #define TCP_PSH 0x08u
 #define TCP_ACK 0x10u
+#define TCP_OPT_EOL 0u
+#define TCP_OPT_NOP 1u
 #define TCP_OPT_MSS 2u
 #define TCP_MSS_DEFAULT 536u
 #define TCP_RX_SEG_MAX 1460u /* largest in-order RX payload spooled (1500B MTU) */
@@ -21,7 +23,10 @@
  * (16) MSS-sized slots, so 8 KiB fits without overstating it. EVERY ACK
  * advertises this value: the queue holds 16 segments now, and an ACK left
  * at the old 2048 capped a transfer after about 10 KB (a 24 KB page
- * stalled there). */
+ * stalled there). The queue is global across sockets, so this is a
+ * per-connection bound the static assert ties to total queue bytes; the
+ * advertised value does not shrink as the queue fills (overrun segments
+ * drop with a duplicate ACK and are recovered by retransmit). */
 #define TCP_RX_WINDOW 0x2000u
 #define TCP_SYN_HDR_OPT 4u /* MSS kind+len+value */
 

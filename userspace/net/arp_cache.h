@@ -35,6 +35,7 @@ extern uint32_t NET_IP_SUBNET;
 void net_arp_init(void);
 void net_arp_invalidate(uint32_t ip);
 int net_arp_lookup(uint32_t ip, uint8_t *mac_out);
+int net_arp_next_hop(uint32_t dst_ip, uint8_t *mac_out);
 void net_arp_learn(const uint8_t *frame, unsigned long len);
 int net_arp_need_reply(uint32_t *sender_ip, uint8_t *sender_mac);
 int net_arp_build_request(uint32_t target_ip, uint8_t *frame_out);

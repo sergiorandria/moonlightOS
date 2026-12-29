@@ -41,6 +41,25 @@ int net_arp_lookup(uint32_t ip, uint8_t *mac_out)
     return -1;
 }
 
+/* Subnet-aware next-hop resolution: an on-link destination (same subnet
+ * as NET_IP_SELF under NET_IP_SUBNET) resolves to its own MAC and fails
+ * closed on a cache miss so the caller ARPs for the peer itself; an
+ * off-link destination resolves through NET_IP_GW. Sending an on-link
+ * frame to the gateway MAC, or an off-link frame to a cached peer MAC,
+ * both blackhole on a real segment - the caller-side copies of this
+ * logic diverged before (v2_main_diag.h resolved the hop correctly,
+ * stack_udp_send.h looked the destination up first). Shared here so
+ * callers converge on one rule; wiring stack_udp_send.h and the TCP
+ * builders onto it is a shared-interface change for their owners. */
+int net_arp_next_hop(uint32_t dst_ip, uint8_t *mac_out)
+{
+    uint32_t hop;
+    if (!mac_out || dst_ip == 0u)
+        return -1;
+    hop = (((dst_ip ^ NET_IP_SELF) & NET_IP_SUBNET) != 0u) ? NET_IP_GW : dst_ip;
+    return net_arp_lookup(hop, mac_out);
+}
+
 void net_arp_invalidate(uint32_t ip)
 {
     unsigned i;

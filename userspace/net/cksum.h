@@ -33,7 +33,14 @@ static inline uint16_t net_ip_checksum(const uint8_t *hdr, unsigned hlen)
     if (!hdr)
         return 0;
     for (i = 0; i + 1 < hlen; i += 2)
+    {
+        /* Fold as we go so sum cannot overflow uint32_t on any hlen a
+         * direct caller might pass; results are identical (folding is
+         * associative for one's-complement addition). */
+        if (sum >> 16)
+            sum = (sum & 0xFFFFu) + (sum >> 16);
         sum += (uint32_t)(((uint16_t)hdr[i] << 8) | (uint16_t)hdr[i + 1]);
+    }
     if (i < hlen)
         sum += (uint32_t)((uint16_t)hdr[i] << 8);
     return net_cksum_fold(sum);
@@ -53,7 +60,14 @@ static inline uint16_t net_udp_checksum(uint32_t src_ip, uint32_t dst_ip, const 
     sum = ((src_ip >> 16) & 0xFFFFu) + (src_ip & 0xFFFFu) + ((dst_ip >> 16) & 0xFFFFu) +
           (dst_ip & 0xFFFFu) + 17u + (uint32_t)(uint16_t)ulen;
     for (i = 0; i + 1 < ulen; i += 2)
+    {
+        /* Same incremental fold as net_ip_checksum: the (uint16_t)ulen
+         * pseudo-header field still requires ulen to fit 16 bits, which
+         * every in-stack caller guarantees via the 1514-byte frame cap. */
+        if (sum >> 16)
+            sum = (sum & 0xFFFFu) + (sum >> 16);
         sum += (uint32_t)(((uint16_t)udp[i] << 8) | (uint16_t)udp[i + 1]);
+    }
     if (i < ulen)
         sum += (uint32_t)((uint16_t)udp[i] << 8);
     return net_cksum_fold(sum);

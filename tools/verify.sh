@@ -303,6 +303,11 @@ run_test test_dma_window bash -c "gcc -Wall -Wextra -Werror -I kernel -o /tmp/te
 # K12: frame copy span is bounded to one frame (4 KB).
 run_test test_frame_copy bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_frame_copy tests/test_frame_copy.c 2>&1 && /tmp/test_frame_copy"
 run_test test_net_stack bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_net_stack tests/test_net_stack.c 2>&1 && /tmp/test_net_stack"
+# Per-layer net suites (A1-A4 + integration), unconditional: a missing
+# suite file is a compile FAIL, never a silent skip.
+for net_suite in test_net_ip test_net_udp test_net_tcp test_net_virtio test_net_integration; do
+  run_test "$net_suite" bash -c "gcc -Wall -Wextra -Werror -o /tmp/$net_suite tests/$net_suite.c 2>&1 && /tmp/$net_suite"
+done
 run_test test_input bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_input tests/test_input.c 2>&1 && /tmp/test_input"
 run_test test_virtio_input bash -c "gcc -Wall -Wextra -Werror -o /tmp/test_virtio_input tests/test_virtio_input.c 2>&1 && /tmp/test_virtio_input"
 run_test test_driver_bounds bash -c "gcc -Wall -Wextra -Werror -I userspace/abi -o /tmp/test_driver_bounds tests/test_driver_bounds.c 2>&1 && /tmp/test_driver_bounds"
@@ -1021,7 +1026,10 @@ PYEOF
     # user-mode backend, not self-reported state: DHCP needs an OFFER+ACK,
     # DNS an A-record answer, ping an echo reply, TCP a SYN-ACK. The RPC
     # client (shell `net`/`ping`) is pinned by the host tests.
-    grep -qxF "NET: up" <<<"$V2LOG" && echo "v2 smoke: net up" || { echo "v2 smoke: FAIL (net service did not start)"; QEMU_FAIL=1; }
+    # Fragment, not whole-line: per-byte PUTC interleave can glue a foreign
+    # byte onto the line head ("FNET: up" observed), which -qxF would miss
+    # even with the service live. "NET: up" as a substring is unique here.
+    grep -qF "NET: up" <<<"$V2LOG" && echo "v2 smoke: net up" || { echo "v2 smoke: FAIL (net service did not start)"; QEMU_FAIL=1; }
     grep -qxF "NET: link up" <<<"$V2LOG" && echo "v2 smoke: net link up" || { echo "v2 smoke: FAIL (no net link)"; QEMU_FAIL=1; }
     grep -qxF "NET: tx ok" <<<"$V2LOG" && echo "v2 smoke: net tx" || { echo "v2 smoke: FAIL (no net tx completion)"; QEMU_FAIL=1; }
     # A leased IPv4 address, not a bare prefix: boot prints

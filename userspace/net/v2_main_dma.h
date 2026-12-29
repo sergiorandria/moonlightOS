@@ -136,6 +136,31 @@ struct net_used
  * 512 + 4 + 16*8 = 644. */
 _Static_assert(NET_USED_OFF + 4u + NET_QNUM_MAX * 8u <= 2048u, "net used ring overlaps the TX header");
 
+/* Pure used-ring index helpers (host-tested in tests/test_net_virtio.c).
+ * The kernel plans every net chain at descriptor slot 0 (multi-descriptor
+ * chains need an idle queue), so a valid completion carries head id 0. */
+static inline uint16_t net_tx_want_idx(uint16_t used_before)
+{
+    return (uint16_t)(used_before + 1u);
+}
+
+static inline int net_used_slot(uint16_t seen, uint16_t qnum)
+{
+    if (qnum == 0u)
+        return -1;
+    return (int)(seen % qnum);
+}
+
+static inline int net_used_done_ok(uint16_t used_before, uint16_t qnum, uint32_t head_id)
+{
+    return net_used_slot(used_before, qnum) >= 0 && head_id == 0u;
+}
+
+static inline int net_tx_len_ok(unsigned long len)
+{
+    return len >= 14u && len <= (unsigned long)NET_PKT_MAX;
+}
+
 /* ---- Task 4 RX/wire constants ----
  * RX chain mirrors the TX layout inside the RX DMA frame: 12B virtio-net
  * header @2048, 1514B packet buffer @2060 (2060 + 1514 = 3574 < 4096).
@@ -157,6 +182,12 @@ _Static_assert(NET_USED_OFF + 4u + NET_QNUM_MAX * 8u <= 2048u, "net used ring ov
 #define NET_RX_PAY_OFF 2060u
 #define NET_ETH_MIN 60u
 #define NET_UDP_PARK_PAY 1472u /* max UDP payload: 1514 - 14 (eth) - 20 (IP) - 8 (UDP) */
+
+/* Buffers sit past the kernel-owned ring metadata ([0,1024) reserved) and
+ * the packet buffer ends inside the frame page. */
+_Static_assert(NET_TX_HDR_OFF >= 1024u && NET_RX_HDR_OFF >= 1024u, "net buffers must sit past ring metadata");
+_Static_assert(NET_TX_PAY_OFF + (unsigned long)NET_PKT_MAX <= 4096u, "net TX packet overruns its frame");
+_Static_assert(NET_RX_PAY_OFF + (unsigned long)NET_PKT_MAX <= 4096u, "net RX packet overruns its frame");
 
 /* Device context filled once by net_phase2; owned by net_main's stack
  * frame (no .bss state -- the file's stack-local discipline holds). */

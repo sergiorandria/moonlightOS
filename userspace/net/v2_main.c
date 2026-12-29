@@ -125,7 +125,12 @@ void net_main(void)
          * arm) are skipped without SENDing; live ones get S_TIMEOUT via
          * ASEND, which cannot wedge the loop even if the owner vanished
          * without closing. Same rdtime timebase as NET_IRQ_TIMEOUT_TICKS;
-         * wrap-safe unsigned compare lives in net_waiter_expire. */
+         * wrap-safe unsigned compare lives in net_waiter_expire. Refresh
+         * the clock first: a blocking S_PING/S_CONNECT leg above can run
+         * ~2 s inside this iteration, and expiring against the stale
+         * iteration-start `now` would strand a waiter past its deadline
+         * for a whole extra pass. */
+        now = u_rdtime();
         for (;;)
         {
             int esid;

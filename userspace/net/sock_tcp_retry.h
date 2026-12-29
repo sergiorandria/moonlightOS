@@ -60,24 +60,37 @@ int net_sock_tcp_retry_arm(int id, uint64_t now, uint64_t spacing)
  * peer's ACK may stop retransmit). Returns 1 on disarm, 0 when untouched
  * (stale ACK, wrong peer, disarmed, non-ESTABLISHED), -2 on future ACK
  * (ack past snd_nxt: explicitly rejected, never disarms), -1 unbound. */
+int net_sock_tcp_ack_cover_w(int id, uint32_t ack, uint32_t sip, uint16_t sport, uint16_t wnd)
+{
+    struct net_tcp_conn *c = net_sock_tcp(id);
+    int armed;
+    if (!c)
+        return -1;
+    if (c->state != NET_TCP_ESTABLISHED)
+        return 0;
+    if (sip != c->rip || sport != c->rport)
+        return 0; /* spoofed/forged peer: never disarms, window unlearned */
+    if ((int32_t)(ack - c->snd_nxt) > 0)
+        return -2; /* future ACK: explicitly rejected, still armed */
+    if ((int32_t)(ack - c->snd_una) < 0)
+        return 0; /* stale ACK: no una/window update from replayed segments */
+    armed = (c->retry_deadline != 0u);
+    c->snd_una = ack; /* partial ACKs advance the una edge mid-segment */
+    c->snd_wnd = wnd;
+    if (!armed || ack != c->snd_nxt)
+        return 0;
+    c->retry_deadline = 0u;
+    c->retry_count = 0u;
+    return 1;
+}
+
+/* Legacy window-less shape: same disarm contract, window left as-is. */
 int net_sock_tcp_ack_cover(int id, uint32_t ack, uint32_t sip, uint16_t sport)
 {
     struct net_tcp_conn *c = net_sock_tcp(id);
     if (!c)
         return -1;
-    if (c->state != NET_TCP_ESTABLISHED)
-        return 0;
-    if (c->retry_deadline == 0u)
-        return 0;
-    if (sip != c->rip || sport != c->rport)
-        return 0; /* spoofed/forged peer: never disarms */
-    if ((int32_t)(ack - c->snd_nxt) > 0)
-        return -2; /* future ACK: explicitly rejected, still armed */
-    if (ack != c->snd_nxt)
-        return 0;
-    c->retry_deadline = 0u;
-    c->retry_count = 0u;
-    return 1;
+    return net_sock_tcp_ack_cover_w(id, ack, sip, sport, c->snd_wnd);
 }
 
 /* Per-entry retry due check (Task 2, design Sec 2, RFC 793 section

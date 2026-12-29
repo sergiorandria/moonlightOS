@@ -45,6 +45,8 @@ static int tcp_rx_demux(const uint8_t *f, unsigned long len)
         return NET_CLASS_DROP;
     sip = stack_ip_at(f, ETH_HDR_LEN + 12);
     dip = stack_ip_at(f, ETH_HDR_LEN + 16);
+    if (dip != (uint32_t)NET_IP_SELF)
+        return NET_CLASS_DROP; /* misdirected segment: never queued or ACKed */
     seglen = (unsigned long)tot - (unsigned long)ihl;
     if ((unsigned long)off + seglen > len)
         return NET_CLASS_DROP;
@@ -70,58 +72,70 @@ static int tcp_rx_demux(const uint8_t *f, unsigned long len)
         return NET_CLASS_TCP; /* pure ACK or header-only FIN: seam owns */
     if ((flags & (unsigned)TCP_FIN) && plen > (unsigned long)TCP_RX_SEG_MAX)
         return NET_CLASS_TCP; /* jumbo FIN: close wins over pathological bytes (legacy) */
-    if (seq != t->rcv_nxt || plen > (unsigned long)TCP_RX_SEG_MAX)
     {
-        tcp_ack_build(t, f, dport); /* OOO/dup/oversize: duplicate ACK */
-        return NET_CLASS_TCP;
-    }
-    /* Spool in MSS-sized slots. A peer may ignore our advertised 536-byte
-     * MSS (slirp forwards a whole write as one segment), so an in-order
-     * segment larger than one slot is split across consecutive slots
-     * instead of dropped. The queue is a byte stream: net_tcp_recv_from
-     * hands out one slot per call and consumers reassemble by length, so
-     * the split is invisible above this function. Atomicity: reserve all
-     * slots first (a partial spool would reorder bytes), else duplicate-
-     * ACK and let the peer retransmit unchanged. */
-    {
-        unsigned long seg_off = 0;
-        unsigned long need = (plen + TCP_MSS_DEFAULT - 1u) / TCP_MSS_DEFAULT;
-        if (need > (unsigned long)NET_TCP_QDEPTH - (unsigned long)s_tqcount)
+        /* Overlap trim: a retransmit straddling rcv_nxt (head already
+         * received, tail new) queues only its new suffix, in order. A
+         * segment ending at or below rcv_nxt is a pure duplicate. A
+         * segment starting past rcv_nxt is a gap. Wrap-safe signed
+         * differences (plen <= 65535 by IP total length). */
+        int32_t sdiff = (int32_t)(seq - t->rcv_nxt);
+        unsigned long skip = 0;
+        if (sdiff < 0)
         {
-            tcp_ack_build(t, f, dport); /* no room: drop newest, still ACK */
-            if (flags & (unsigned)TCP_FIN)
-                return NET_CLASS_DROP; /* no room for FIN bytes: whole segment
-                                        * waits for retransmit (never close
-                                        * without its data) */
+            unsigned long back = (unsigned long)(-(int32_t)sdiff);
+            if (back >= plen)
+            {
+                tcp_ack_build(t, f, dport); /* pure duplicate: duplicate ACK */
+                return NET_CLASS_TCP;
+            }
+            skip = back;
+        }
+        else if (sdiff > 0)
+        {
+            tcp_ack_build(t, f, dport); /* gap: duplicate ACK, no queueing */
             return NET_CLASS_TCP;
         }
-        while (seg_off < plen)
+        if (plen - skip > (unsigned long)TCP_RX_SEG_MAX)
         {
-            unsigned long chunk = plen - seg_off;
-            if (chunk > (unsigned long)TCP_MSS_DEFAULT)
-                chunk = (unsigned long)TCP_MSS_DEFAULT;
-            idx = (s_tqhead + s_tqcount) % NET_TCP_QDEPTH;
-            /* Fill slot atomically before incrementing count (same
-             * defense-in-depth as the UDP path). */
-            s_tq[idx].src_ip = sip;
-            s_tq[idx].src_port = sport;
-            s_tq[idx].dst_port = dport;
-            s_tq[idx].len = chunk;
-            for (i = 0; i < (unsigned)chunk; i++) /* bound: 536 */
-                s_tq[idx].payload[i] = f[off + doff + seg_off + i];
-            /* Memory barrier to ensure slot is visible before count increment */
-            __asm__ volatile("" ::: "memory");
-            s_tqcount++;
-            seg_off += chunk;
-            t->rcv_nxt += (uint32_t)chunk;
+            tcp_ack_build(t, f, dport); /* oversize tail: duplicate ACK */
+            return NET_CLASS_TCP;
         }
+        /* Spool block below consumes [skip, plen) of the payload. */
+        {
+            unsigned long seg_off = skip;
+            unsigned long need = (plen - skip + TCP_MSS_DEFAULT - 1u) / TCP_MSS_DEFAULT;
+            if (need > (unsigned long)NET_TCP_QDEPTH - (unsigned long)s_tqcount)
+            {
+                tcp_ack_build(t, f, dport); /* no room: drop newest, still ACK */
+                if (flags & (unsigned)TCP_FIN)
+                    return NET_CLASS_DROP; /* no room for FIN bytes: whole segment
+                                            * waits for retransmit (never close
+                                            * without its data) */
+                return NET_CLASS_TCP;
+            }
+            while (seg_off < plen)
+            {
+                unsigned long chunk = plen - seg_off;
+                if (chunk > (unsigned long)TCP_MSS_DEFAULT)
+                    chunk = (unsigned long)TCP_MSS_DEFAULT;
+                idx = (s_tqhead + s_tqcount) % NET_TCP_QDEPTH;
+                s_tq[idx].src_ip = sip;
+                s_tq[idx].src_port = sport;
+                s_tq[idx].dst_port = dport;
+                s_tq[idx].len = chunk;
+                for (i = 0; i < (unsigned)chunk; i++) /* bound: 536 */
+                    s_tq[idx].payload[i] = f[off + doff + seg_off + i];
+                __asm__ volatile("" ::: "memory");
+                s_tqcount++;
+                seg_off += chunk;
+                t->rcv_nxt += (uint32_t)chunk;
+            }
+        }
+        if (flags & (unsigned)TCP_FIN)
+            return NET_CLASS_TCP; /* piggyback queued: the seam completes the close */
+        tcp_ack_build(t, f, dport);
+        return NET_CLASS_TCP;
     }
-    if (flags & (unsigned)TCP_FIN)
-        return NET_CLASS_TCP; /* piggyback queued: the seam's CLOSE_WAIT
-                               * entry ACK (ack = rcv + 1) covers payload
-                               * and FIN at once -- no stack ACK here */
-    tcp_ack_build(t, f, dport); /* in-order ACK (ack = new rcv_nxt) */
-    return NET_CLASS_TCP;
 }
 
 #endif /* STACK_TCP_RX_H */

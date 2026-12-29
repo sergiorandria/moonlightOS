@@ -16,8 +16,11 @@
  * driver issues no queue-register store at all. Returns 1 on success. */
 static int net_submit(struct net_wire *w, unsigned qidx, const struct net_dma_desc *d, unsigned long n)
 {
-    unsigned long ring_vpn = (qidx == NET_TX_QIDX) ? w->tx_vpn : w->rx_vpn;
+    unsigned long ring_vpn;
     long rc;
+    if (!w || !d || n == 0u || n > (unsigned long)NET_QNUM_MAX || qidx > NET_TX_QIDX)
+        return 0;
+    ring_vpn = (qidx == NET_TX_QIDX) ? w->tx_vpn : w->rx_vpn;
     net_fence();
     rc = u_invoke(V2_INV_DMA_SUBMIT, (long)(uintptr_t)d, (long)n,
                   (long)(ring_vpn | ((unsigned long)qidx << V2_DMA_A3_QIDX_SHIFT)));
@@ -36,7 +39,7 @@ static int net_rx_post(struct net_wire *w)
      * check both require word alignment, and this struct's 4-byte members
      * would otherwise let the compiler place the array at a 4-byte offset. */
     struct net_dma_desc d[2] __attribute__((aligned(8)));
-    if (!w || !w->rxf || !w->rxu)
+    if (!w || !w->rxf || !w->rxu || w->rx_qnum < 2u)
         return 0;
     d[0].vpn = (uint32_t)w->rx_vpn;
     d[0].off = NET_RX_HDR_OFF;
@@ -72,31 +75,73 @@ static volatile uint32_t *net_find(void)
     return r;
 }
 
+/* TX completion wait: used.idx reaches `want` (snapshotted BEFORE the
+ * chain was published, so a completion that lands during the submit
+ * ecall is still accepted) AND the used entry names the head descriptor
+ * the kernel planned at slot 0. An idx bump carrying any other id is
+ * not our completion: keep waiting (fail closed on timeout). */
+static int net_tx_wait_done(struct net_wire *w, uint16_t used_before, uint16_t want)
+{
+    uint64_t t0 = u_rdtime();
+    int p;
+    for (p = 0; p < NET_POLL_BOUND; p++)
+    { /* bound: NET_POLL_BOUND */
+        if (w->txu->idx == want)
+        {
+            int slot = net_used_slot(used_before, w->tx_qnum);
+            net_fence(); /* acquire: used entry lands before the idx bump */
+            if (slot >= 0 && net_used_done_ok(used_before, w->tx_qnum, w->txu->ring[slot].id))
+                return 1;
+        }
+        u_yield();
+        if (u_rdtime() - t0 > NET_IRQ_TIMEOUT_TICKS)
+            return 0;
+    }
+    return 0;
+}
+
+/* A timed-out TX chain stays device-owned: the descriptor in the ring
+ * still points at txf until the used idx catches up. Remember it so the
+ * next transmit first waits the late completion out instead of copying
+ * new bytes over a buffer the device may still read (and instead of
+ * submitting over a busy queue). Zero at process start (fresh respawn). */
+static uint16_t net_tx_out_before;
+static uint16_t net_tx_out_want;
+static int net_tx_out_live;
+
 /* Synchronous wire transmit of one frame via the TX queue (queue 1). The
  * caller builds the frame bytes; frames shorter than 60B (ARP's 42B) are
  * zero-padded to the Ethernet minimum, mirroring the phase-2 gratuitous ARP.
  * The chain is published through the kernel DMA window (net_submit writes the
  * descriptor chain + avail entry and kicks queue 1; this driver writes no queue
  * register). Returns 0 on used-ring completion, -1 on timeout (silent: a dead
- * device gets no marker, same as wire-noise discipline). The device ISR is
- * acked on success; the kernel IRQ notify bit is left accumulated (no V2_WAIT
- * here: it blocks, and nothing waits on it again). Single outstanding chain
- * only, enforced by the window and by callers serializing (one server thread),
- * so descriptor reuse is race-free. Same rdtime-deadline + V2_YIELD bounded
- * poll idiom as before. */
+ * device gets no marker, same as wire-noise discipline) or when a previous
+ * timed-out chain is still outstanding. The device ISR is acked on success;
+ * the kernel IRQ notify bit is left accumulated (no V2_WAIT here: it blocks,
+ * and nothing waits on it again). Single outstanding chain only, enforced by
+ * the window and by callers serializing (one server thread), so descriptor
+ * reuse is race-free. Same rdtime-deadline + V2_YIELD bounded poll idiom. */
 static int net_tx_frame(struct net_wire *w, const uint8_t *frame, unsigned long len)
 {
     struct net_dma_desc d[2] __attribute__((aligned(8)));
     unsigned long wlen;
     unsigned long i;
-    uint64_t t0;
-    int done, p;
+    uint16_t before;
     uint16_t want;
     uint32_t isr;
     if (!w || !w->regs || !w->txf || !w->txu || !frame)
         return -1;
-    if (len < 14u || len > (unsigned long)NET_PKT_MAX)
+    if (!net_tx_len_ok(len) || w->tx_qnum < 2u)
         return -1;
+    /* Previous chain timed out: it still owns txf. Wait for its late
+     * completion before touching the buffer; refuse (copy nothing,
+     * submit nothing) while it has not landed. */
+    if (net_tx_out_live)
+    {
+        if (!net_tx_wait_done(w, net_tx_out_before, net_tx_out_want))
+            return -1;
+        net_tx_out_live = 0;
+    }
     wlen = len < (unsigned long)NET_ETH_MIN ? (unsigned long)NET_ETH_MIN : len;
     for (i = 0; i < len; i++) /* bound: 1514 */
         w->txf[NET_TX_PAY_OFF + i] = frame[i];
@@ -114,24 +159,19 @@ static int net_tx_frame(struct net_wire *w, const uint8_t *frame, unsigned long 
     d[1].off = NET_TX_PAY_OFF;
     d[1].len = (uint32_t)wlen;
     d[1].dir = NET_DMA_DIR_TO_DEV;
+    /* Snapshot the expected completion BEFORE publishing: the device
+     * may complete during the submit ecall, and reading used.idx only
+     * afterwards would expect one completion too many. */
+    before = w->txu->idx;
+    want = net_tx_want_idx(before);
     if (!net_submit(w, NET_TX_QIDX, d, 2u))
         return -1;
-    want = (uint16_t)(w->txu->idx + 1u);
-    t0 = u_rdtime();
-    done = 0;
-    for (p = 0; p < NET_POLL_BOUND; p++)
-    { /* bound: NET_POLL_BOUND */
-        if (w->txu->idx == want)
-        {
-            done = 1;
-            break;
-        }
-        u_yield();
-        if (u_rdtime() - t0 > NET_IRQ_TIMEOUT_TICKS)
-            break;
-    }
-    if (!done)
-        return -1;
+    net_tx_out_before = before;
+    net_tx_out_want = want;
+    net_tx_out_live = 1;
+    if (!net_tx_wait_done(w, before, want))
+        return -1; /* still device-owned: see net_tx_out_live above */
+    net_tx_out_live = 0;
     isr = net_r(w->regs, NET_R_ISTATUS);
     if (isr)
         net_w(w->regs, NET_R_IACK, isr);

@@ -2,6 +2,7 @@
 # Same toolchain discipline as kernel/Makefile: clang resource dir only.
 # NOTE: plain `=` (not `?=`) - make's built-in CC=cc would otherwise win.
 CC = clang
+AR = llvm-ar
 CLANG_INC := $(shell $(CC) --print-resource-dir)/include
 CFLAGS_U = --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64 \
            -O2 -ffreestanding -nostdlib -fno-builtin -mcmodel=medany -mno-relax \
@@ -11,8 +12,9 @@ LDFLAGS_U = --target=riscv64-unknown-elf -fuse-ld=lld -nostdlib -T user.ld
 
 LIB = lib/moonlight.c
 
-# Moonlight C library (Linux-compatible): freestanding rv64 objects +
-# standalone demo ELF. Same discipline as drivers; the frozen v1 userspace
+# Moonlight C library (Linux-compatible): freestanding rv64 objects
+# archived deterministically to build/libc.a (no demo ELF is linked
+# in-tree). Same discipline as drivers; the frozen v1 userspace
 # ABI headers (userspace/abi) supply the syscall numbers (linux_abi.h,
 # single source of truth) and cap/CHERI types.
 LIBC_INC = libc/include
@@ -221,8 +223,14 @@ build/drivers/%.o: drivers/%.c drivers/virtio_mmio.h $(wildcard drivers/block_*.
 	$(CC) $(CFLAGS_DRV) -c $< -o $@
 	ls -lh $@
 
-# libc objects (freestanding rv64).
-libc: $(LIBC_OBJS)
+# libc objects (freestanding rv64) + deterministic archive. rcsD:
+# create/replace, symbol index, deterministic (zero timestamps/uids)
+# so two builds from the same objects are byte-identical. Object
+# order on the command line is $^ = SRCS order, fixed by libc/SRCS.
+libc: $(LIBC_OBJS) build/libc.a
+
+build/libc.a: $(LIBC_OBJS)
+	$(AR) rcsD $@ $^
 
 build/src/%.o: libc/src/%.c
 	@mkdir -p build/src

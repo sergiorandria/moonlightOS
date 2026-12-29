@@ -14,11 +14,15 @@ This is a **minimal TCP implementation** for Phase 2, focusing on:
 - Flow control (window management)
 
 **Out of scope for Phase 2:**
-- TCP options (window scaling, timestamps, SACK)
+- TCP options (window scaling, timestamps, SACK not negotiated; a
+  well-formed MSS option on SYN-ACK is honored, unknown well-formed
+  options are skipped, malformed options refuse the segment)
 - Advanced congestion control (Reno, Cubic, BBR)
 - TCP fast open
 - TCP keepalive
 - IPv6 (IPv4 only)
+- IP fragmentation/reassembly and IP options processing (fragments are
+  refused at the RX gate; IP options are skipped by IHL, never acted on)
 
 ## Architecture
 
@@ -209,29 +213,23 @@ static tcp_conn_t s_tcp_conns[NET_TCP_MAX_CONN];
 
 ## Retransmission
 
-### Retransmission Timer
+### What is implemented (stop-and-wait, single-flight)
 
-- **Initial RTO**: 1 second (1,000,000,000 nanoseconds)
-- **Exponential backoff**: Double on each timeout
-- **Maximum RTO**: 60 seconds
-- **RTO calculation**: Simple for Phase 2 (no RTT estimation)
+- Exactly **one segment is ever outstanding** per connection (the parked
+  TX frame). No retransmission queue of segments exists.
+- The TX pass arms a retry deadline (`net_sock_tcp_retry_arm`, caller
+  spacing); the service loop polls due retries each pass.
+- A peer ACK that covers `snd_nxt` disarms (`net_sock_tcp_ack_cover_w`):
+  future ACKs (past `snd_nxt`) are rejected `-2`, stale ACKs (before
+  `snd_una`) change nothing, partial ACKs advance `snd_una`/`snd_wnd`.
+- Retries per segment are bounded (`retry_count` cap in the retry poll);
+  on exhaustion the segment is dropped, never silently kept.
 
-### Retransmission Logic
+### What is NOT implemented
 
-```
-On packet send:
-  - Store packet in retransmission queue
-  - Set retransmission timer
-
-On timer expiry:
-  - Retransmit packet
-  - Double RTO
-  - Reset timer
-
-On ACK:
-  - Remove packet from retransmission queue
-  - Reset RTO to initial value
-```
+- No RTT estimation (no Karn/Jacobson), no exponential-backoff RTO
+  computation beyond the caller's spacing, no fast retransmit/fast
+  recovery, no SACK-based loss recovery.
 
 ## Flow Control
 
@@ -320,15 +318,30 @@ Receiver:
 
 ## Phase 2 Limitations
 
-### Known Limitations
+### Known Limitations (verified against the code)
 
-1. **No TCP options**: Window scaling, timestamps, SACK not supported
-2. **Simple RTO**: No RTT estimation, fixed initial timeout
-3. **No congestion control**: No slow start, congestion avoidance
-4. **No fast retransmit**: No triple duplicate ACK detection
-5. **IPv4 only**: No IPv6 support
-6. **Single thread**: No concurrent connection handling
-7. **Fixed connection limit**: Maximum 16 concurrent connections
+1. **Options**: Window scaling, timestamps, SACK are not negotiated
+   (skipped when well-formed). The peer MSS from SYN-ACK is honored and
+   caps segment size; a zero or malformed MSS option refuses the SYN-ACK.
+2. **Retransmission**: single-flight stop-and-wait only (one outstanding
+   segment, bounded retries, no RTT estimation, no backoff computation).
+3. **No congestion control**: No slow start, congestion avoidance.
+4. **No fast retransmit**: No triple duplicate ACK detection.
+5. **Receive queueing**: in-order only. A gap segment is dropped with a
+   duplicate ACK; a straddling retransmit is overlap-trimmed to its new
+   suffix. The advertised window is a static 8 KiB (`TCP_RX_WINDOW`);
+   it does not shrink as the global 16-slot queue fills — overruns drop
+   the newest segment (duplicate ACK) for peer retransmission.
+6. **Send window**: enforced via `snd_una`/`snd_wnd` — sends that would
+   exceed the peer's advertised window fail closed (`-1`).
+7. **RST**: sequence-validated inside the receive window (RFC 5961);
+   off-window RSTs are ignored with the connection held.
+8. **IPv4 only**: No IPv6 support. IP fragments and IP options are not
+   processed (fragments refused at `ip_rx_ok`; options skipped by IHL).
+9. **Connection limit**: `NET_TCP_MAX` concurrent TCP connections
+   (4), `NET_SOCK_MAX` sockets total (8).
+10. **TIME_WAIT**: present (linger `NET_TCP_TIME_WAIT_TICKS`), duplicating
+    the re-ACK path covered by `test_tcp`.
 
 ### Future Work (Phase 3+)
 

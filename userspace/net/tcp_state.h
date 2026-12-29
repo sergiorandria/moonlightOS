@@ -14,7 +14,10 @@ struct net_tcp_conn
     uint32_t iss;
     uint32_t irs;
     uint32_t snd_nxt;
+    uint32_t snd_una; /* oldest unacknowledged seq (peer cumulative ACK edge) */
     uint32_t rcv_nxt;
+    uint16_t snd_wnd;   /* peer advertised window (SYN-ACK/ACK field) */
+    uint16_t peer_mss;  /* peer MSS option; TCP_MSS_DEFAULT until learned */
     uint16_t lport;
     uint16_t rport;
     uint32_t rip;
@@ -22,5 +25,15 @@ struct net_tcp_conn
     uint64_t timewait_ticks; /* TIME_WAIT linger in caller's ticks (0 = model default) */
     unsigned retry_count;    /* bounded retransmits used (cap owned by retry loop) */
 };
+
+/* Send segment cap: the peer's advertised MSS clamped to our 536-byte
+ * slot geometry. peer_mss == 0 means no usable MSS was learned (a zero
+ * MSS option is refused at the SYN-ACK leg), so sends fail closed. */
+static inline unsigned tcp_eff_mss(const struct net_tcp_conn *c)
+{
+    if (!c || c->peer_mss == 0u)
+        return 0u;
+    return c->peer_mss < TCP_MSS_DEFAULT ? (unsigned)c->peer_mss : (unsigned)TCP_MSS_DEFAULT;
+}
 
 #endif /* TCP_STATE_H */

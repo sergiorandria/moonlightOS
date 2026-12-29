@@ -269,6 +269,18 @@ int main(void)
         uint8_t tcp[54];
         memset(tcp, 0, sizeof(tcp));
         memcpy(tcp, ip, 34);
+        /* Destination must be this host: tcp_rx_demux drops misdirected
+         * segments (dip != NET_IP_SELF) before queueing. The zeroed
+         * fixture left dst 0.0.0.0, which no wire-valid frame carries. */
+        tcp[30] = (uint8_t)(NET_IP_SELF >> 24);
+        tcp[31] = (uint8_t)(NET_IP_SELF >> 16);
+        tcp[32] = (uint8_t)(NET_IP_SELF >> 8);
+        tcp[33] = (uint8_t)NET_IP_SELF;
+        tcp[22] = 64u; /* TTL: ip_rx_ok refuses TTL 0 at the RX gate */
+        tcp[26] = (uint8_t)(NET_IP_GW >> 24); /* nonzero source (ip_rx_ok) */
+        tcp[27] = (uint8_t)(NET_IP_GW >> 16);
+        tcp[28] = (uint8_t)(NET_IP_GW >> 8);
+        tcp[29] = (uint8_t)NET_IP_GW;
         tcp[17] = 40; /* tot = 40 */
         tcp[23] = IP_PROTO_TCP;
         tcp[14 + 20 + 12] = 0x50; /* data offset 5 */
@@ -280,7 +292,7 @@ int main(void)
             tcp[25] = (uint8_t)(ipck & 0xFFu);
         }
         {
-            uint16_t ck = net_tcp_checksum(0u, 0u, tcp + 34, 20);
+            uint16_t ck = net_tcp_checksum((uint32_t)NET_IP_GW, (uint32_t)NET_IP_SELF, tcp + 34, 20);
             tcp[50] = (uint8_t)(ck >> 8);
             tcp[51] = (uint8_t)(ck & 0xFFu);
         }
@@ -484,15 +496,19 @@ int main(void)
         CHECK(frame[34] == 0xC0 && frame[35] == 0x00);
         CHECK(frame[36] == 0x00 && frame[37] == 0x35);
         CHECK(frame[38] == 0x00 && frame[39] == 0x15);
-        /* Off-link peer with no ARP entry of its own: routed via the gateway
-         * MAC (what a real host does), so the frame is addressed to the next
-         * hop rather than refused. */
+        /* Off-link peer (8.8.8.8, outside 10.0.2.0/24): routed via the
+         * gateway MAC (what a real host does), so the frame is addressed
+         * to the next hop rather than refused. (0x0A000263 would be
+         * on-link: net_arp_next_hop now fails closed for it until the
+         * peer itself is ARP-resolved, instead of via the gateway MAC.) */
         memset(frame, 0, sizeof(frame));
-        CHECK(net_stack_udp_send(0x0A000263u, 53, 49152, hello, sizeof(hello), frame, &flen) == 0);
+        CHECK(net_stack_udp_send(0x08080808u, 53, 49152, hello, sizeof(hello), frame, &flen) == 0);
         CHECK(memcmp(frame, NET_MAC_GW, ETH_ADDR_LEN) == 0);
+        /* On-link peer with no entry: fail closed (caller ARPs the peer). */
+        CHECK(net_stack_udp_send(0x0A000263u, 53, 49152, hello, sizeof(hello), frame, &flen) == -1);
         /* Fail closed only when no next hop is known at all. */
         net_arp_invalidate(NET_IP_GW);
-        CHECK(net_stack_udp_send(0x0A000263u, 53, 49152, hello, sizeof(hello), frame, &flen) == -1);
+        CHECK(net_stack_udp_send(0x08080808u, 53, 49152, hello, sizeof(hello), frame, &flen) == -1);
         net_arp_init();
         {
             static uint8_t bigpay[1473];

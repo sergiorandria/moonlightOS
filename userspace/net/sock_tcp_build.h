@@ -25,6 +25,8 @@ static int tcp_data_build(struct net_tcp_conn *c, const uint8_t *buf, unsigned l
         return -1;
     if (len > (unsigned long)TCP_MSS_DEFAULT)
         return -1;
+    if (len > (unsigned long)tcp_eff_mss(c))
+        return -1; /* peer MSS learned at the SYN-ACK leg (0 = refuse) */
     total = (unsigned long)14 + 20u + (unsigned long)TCP_HDR_MIN + len;
     if (total > 1514UL)
         return -1;

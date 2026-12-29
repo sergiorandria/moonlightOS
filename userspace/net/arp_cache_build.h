@@ -11,7 +11,7 @@
 int net_arp_build_request(uint32_t target_ip, uint8_t *frame_out)
 {
     unsigned i;
-    if (!frame_out)
+    if (!frame_out || target_ip == 0u)
         return -1;
     for (i = 0; i < ETH_ADDR_LEN; i++)
     {
@@ -51,9 +51,17 @@ int net_arp_build_reply(const uint8_t *req, unsigned long reqlen, uint8_t *frame
         return -1;
     if (arp_ip_at(req, ARP_PKT_OFF_TPA) != NET_IP_SELF)
         return -1;
+    if (arp_ip_at(req, ARP_PKT_OFF_SPA) == NET_IP_SELF)
+        return -1; /* sender claims our own address: nothing to answer */
+    if (!arp_sender_ok(req, reqlen))
+        return -1;
+    /* Destination is the ARP sender hardware address (also the target
+     * hardware address below), not the Ethernet source field: arp_sender_ok
+     * already requires the two to agree, and the reply must address the
+     * same machine at both layers. */
     for (i = 0; i < ETH_ADDR_LEN; i++)
     {
-        frame_out[ETH_OFF_DST + i] = req[ETH_OFF_SRC + i];
+        frame_out[ETH_OFF_DST + i] = req[ARP_PKT_OFF_SHA + i];
         frame_out[ETH_OFF_SRC + i] = NET_MAC_SELF[i];
     }
     frame_out[ETH_OFF_TYPE] = 0x08;
