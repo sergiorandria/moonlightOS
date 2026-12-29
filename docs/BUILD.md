@@ -7,11 +7,33 @@ Isabelle spec session (`kernel/isabelle`). There is no `v2/` tree and no v1
 
 ## Host Requirements
 
-- clang 23.x + lld (kernel and userspace compile freestanding with the clang
-  resource dir only — never host `/usr/include`; CI pins LLVM 23, and other
-  versions can change initrd bytes and fail §1e2),
-- make, python3, Isabelle2025-2 (+ l4v at `/opt/isabelle`) for proofs,
-- `qemu-system-riscv64` 8.x+ (must ship OpenSBI for `-bios default`).
+Required for a full `PASS` — the gate FAILs (not `PARTIAL`) when these are
+missing or broken:
+
+- clang 23.x + lld + gcc + make + python3 (kernel and userspace compile
+  freestanding with the clang resource dir only — never host `/usr/include`;
+  CI pins LLVM 23, and other versions can change initrd bytes and fail §1e2),
+- `zig` 0.17.1 on `PATH`: builds `native.elf` (initrd slot 11) byte-identically
+  for §1e2. Without zig the slot regenerates empty and §1e2 FAILs as stale —
+  that is a missing required tool, not a skip,
+- `llvm-readelf` (§1g fails closed without it; §1e3 then SKIP-degrades
+  the run to `PARTIAL`).
+
+Optional locally — each absence prints an explicit `SKIP` line and the run
+ends `PARTIAL` (exit 0, never reported as `PASS`):
+
+- Isabelle2025-2 (+ l4v at `/opt/isabelle`) for the §2 proofs. The §2b
+  anti-vacuity grep and the §2a model/C constant bridge run regardless.
+- `qemu-system-riscv64` 8.x+ (must ship OpenSBI for `-bios default`) for
+  the §4 smoke. When QEMU runs, its monitor socket + python3 are required
+  for the live-key/poweroff pins (§4 FAILs if they cannot run).
+- `riscv64-unknown-elf-clang` (CHERI toolchain) for the §3 CHERI build;
+  without it §3 rebuilds stock and the summary says `PASS (STOCK)`.
+
+`PARTIAL` means: every check that ran passed, and at least one named stage
+above did not run. It proves nothing about the skipped stage's property.
+Only `FULL PASS` (Isabelle proofs checked, CHERI toolchain build, QEMU
+smoke run, and no stage skipped) is a complete verification.
 - Arch: `pacman -S clang lld make qemu-system-riscv`. For Isabelle:
   `isabelle` in `PATH`, `ISABELLE_TOOL_JAVA_OPTIONS` as needed.
 - An untracked `qemu/` checkout in the repo root (gitignored) is not used
@@ -63,8 +85,10 @@ freestanding libc, v2 IPC/caps, qube ask-args `test_qargs`, firewall/net
 `test_compositor` KATs) → production gates (linker layout: no
 PROGBITS inside the `[_bss,_bss_end)` clear range; `user.c` rodata ban) →
 Isabelle `kernel/isabelle` session (`V2` + `Qubes_A` + `Qubes_B` + `Qubes_C` + `Qubes_D`, anti-vacuity gate) →
-kernel build → QEMU text smoke. All `PASS` required before pushing
-(proofs/SMOKE may SKIP if the host lacks Isabelle/QEMU).
+kernel build → QEMU text smoke. Every stage that runs must `PASS` before
+pushing. A stage that cannot run (Isabelle/QEMU/CHERI absent, see Host
+Requirements) makes the run `PARTIAL`, never `PASS` — say so in the
+commit/PR instead of reporting the change as verified.
 
 ## 4. QEMU
 

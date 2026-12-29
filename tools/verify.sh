@@ -22,6 +22,10 @@ SHIPINC="-I userspace/include -I kernel -I userspace/abi -I userspace/libc/inclu
 # rest of the gate would never execute and stay hidden); the FAILED check below
 # is the single kill switch.
 FAILED=0
+# Set by any stage that SKIPs instead of checking (optional tool absent).
+# FULL PASS below requires it to stay 0: a skipped stage must downgrade
+# the verdict to PARTIAL even when Isabelle/CHERI/QEMU all PASS.
+VERIFY_DEGRADED=0
 run_test() {
   local label="$1"; shift
   if "$@"; then
@@ -47,6 +51,7 @@ run_optional() {
     FAILED=$((FAILED + 1))
   else
     echo "SKIP: $label (clang not found)"
+    VERIFY_DEGRADED=1
   fi
   return 0
 }
@@ -55,6 +60,10 @@ echo "[1a] ABI regression: uintptr_t must be 8 bytes (PLAN 3)"
 run_test abi-uintptr bash -c "gcc $ABI -o /tmp/test_abi tests/test_abi.c && /tmp/test_abi"
 run_test abi-static-assert bash -c 'echo "#include <stdint.h>
 _Static_assert(sizeof(uintptr_t)==8, \"uintptr_t is not 8 bytes\");" | clang --target=riscv64-unknown-elf -mabi=lp64 -I$(clang --print-resource-dir)/include -ffreestanding -fsyntax-only -xc - && echo "PASS: cross static_assert 8 bytes (freestanding, no -I/usr/include)"'
+# Gate self-pins: structural checks that verify.sh's own fail-closed paths
+# (CHERI make-variable form, unconditional anti-vacuity, §1g rc checks,
+# monitor-missing FAIL) cannot silently regress. See the test header.
+run_test test_verify_gate bash tests/test_verify_gate.sh
 echo "[1b] userspace servers (host sim)"
 run_test test_sched_server bash -c "gcc $ABI -o /tmp/test_sched_server tests/test_sched_server.c userspace/sched_server/server.c && /tmp/test_sched_server"
 run_test test_vfs bash -c "gcc $ABI -o /tmp/test_vfs tests/test_vfs.c userspace/vfs_server/server.c 2>&1 && /tmp/test_vfs"
@@ -101,6 +110,7 @@ if [ ! -f userspace/build/mem_server.elf ]; then
   # regenerate from, and kernel/Makefile deliberately falls back to the committed
   # blob so a standalone `make -C kernel` still builds (PARTIAL, not red).
   echo "SKIP: initrd freshness (userspace/build/mem_server.elf absent; nothing to regenerate from)"
+  VERIFY_DEGRADED=1
 else
   initrd_stale=0
   # The invariant this stage enforces is "the blob matches the ELFs just
@@ -158,8 +168,10 @@ fi
 echo "[1e3] user image window (0x80800000-linked ELFs must fit V2_VPN_SLOTS pages)"
 if ! command -v llvm-readelf >/dev/null 2>&1; then
   echo "SKIP: user image window (llvm-readelf absent)"
+  VERIFY_DEGRADED=1
 elif ! compgen -G "userspace/build/*.elf" >/dev/null 2>&1; then
   echo "SKIP: user image window (no userspace/build/*.elf; §1e did not run)"
+  VERIFY_DEGRADED=1
 elif python3 - <<'USER_WINDOW_PY'
 import glob, re, subprocess, sys
 
@@ -465,10 +477,20 @@ PYEOF
     echo "FAIL: kernel linker gate"
     FAILED=$((FAILED + 1))
   fi
-  clang --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64 -O2 -ffreestanding \
+  # Fail closed on every leg: stale .o deleted first, compile rc checked,
+  # readelf rc checked - a missing tool/object must never reach the PASS
+  # branch (the old if/else on grep printed PASS when readelf failed).
+  rm -f /tmp/user_check.o
+  if ! clang --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64 -O2 -ffreestanding \
     -nostdlib -fno-builtin -mcmodel=medany -mno-relax -Wall \
-    -I$(clang --print-resource-dir)/include -c kernel/user.c -o /tmp/user_check.o 2>/dev/null
-  if llvm-readelf -S /tmp/user_check.o | grep -q "rodata"; then
+    -I$(clang --print-resource-dir)/include -c kernel/user.c -o /tmp/user_check.o 2>/tmp/user_check.log; then
+    echo "FAIL: user.c does not compile for the rodata gate"
+    sed 's/^/  /' /tmp/user_check.log | head -5
+    FAILED=$((FAILED + 1))
+  elif ! user_secs="$(llvm-readelf -S /tmp/user_check.o 2>/dev/null)"; then
+    echo "FAIL: llvm-readelf cannot inspect user_check.o (rodata ban unverifiable)"
+    FAILED=$((FAILED + 1))
+  elif printf '%s\n' "$user_secs" | grep -q "rodata"; then
     echo "FAIL: user.c emits .rodata (U-mode would fault reading U=0 literals)"
     FAILED=$((FAILED + 1))
   else
@@ -476,6 +498,7 @@ PYEOF
   fi
 else
   echo "SKIP: gates (kernel/build/moonlight.elf not built)"
+  VERIFY_DEGRADED=1
 fi
 ISABELLE_STATUS="SKIP"
 CHERI_STATUS="SKIP"
@@ -514,6 +537,7 @@ run_test fuzz_shell_feed_san bash -c "gcc ${SAN_FLAGS[*]} -no-pie -o /tmp/fuzz_s
 echo "[1i] clang static analysis (kernel SRC_C)"
 if ! command -v clang >/dev/null 2>&1; then
   echo "SKIP: clang static analysis (clang absent)"
+  VERIFY_DEGRADED=1
 else
   ANALYZE_FLAGS=(--target=riscv64-unknown-elf -march=rv64imac -mabi=lp64 -O2
                  -ffreestanding -nostdlib -fno-builtin -mcmodel=medany -mno-relax
@@ -607,28 +631,39 @@ else
 fi
 if command -v isabelle &>/dev/null; then
   if isabelle build -D kernel/isabelle -v; then
-    ISABELLE_STATUS="PASS"
+    # A §2a bridge FAIL above must survive a successful build.
+    if [ "$ISABELLE_STATUS" != "FAIL" ]; then
+      ISABELLE_STATUS="PASS"
+    fi
   else
     ISABELLE_STATUS="FAIL"
     echo "FAIL: isabelle build failed"
-  fi
-  echo "[2b/4] v2 anti-vacuity gate (no True-defined invariants, no sorry)"
-  if grep -rn "sorry\|axiomatization\|quick_and_dirty\|oops" kernel/isabelle/; then
-    ISABELLE_STATUS="FAIL"
-    echo "FAIL: v2 spec contains sorry/axioms"
-  elif grep -rn "equiv> True" kernel/isabelle/*.thy; then
-    ISABELLE_STATUS="FAIL"
-    echo "FAIL: v2 spec contains True-defined invariant (vacuous)"
-  else
-    echo "v2 anti-vacuity: PASS"
   fi
 else
   echo "SKIP — isabelle not installed, proofs NOT checked (install Isabelle2025-2 to verify)"
   ISABELLE_STATUS="SKIP (NOT CHECKED)"
 fi
+# [2b/4] anti-vacuity is plain grep: it runs UNCONDITIONALLY, even when the
+# Isabelle binary is absent. Inside the command -v isabelle branch it never
+# ran in the host-tests CI job (no Isabelle there) and the isabelle CI job
+# only runs `isabelle build`, which succeeds with sorry warnings - so a
+# sorry could pass CI everywhere. Fail closed if the tree is missing.
+echo "[2b/4] v2 anti-vacuity gate (no True-defined invariants, no sorry)"
+if [ ! -d kernel/isabelle ]; then
+  ISABELLE_STATUS="FAIL"
+  echo "FAIL: kernel/isabelle missing (anti-vacuity cannot run)"
+elif grep -rn "sorry\|axiomatization\|quick_and_dirty\|oops" kernel/isabelle/; then
+  ISABELLE_STATUS="FAIL"
+  echo "FAIL: v2 spec contains sorry/axioms"
+elif grep -rn "equiv> True" kernel/isabelle/*.thy; then
+  ISABELLE_STATUS="FAIL"
+  echo "FAIL: v2 spec contains True-defined invariant (vacuous)"
+else
+  echo "v2 anti-vacuity: PASS"
+fi
 echo "[3/4] CHERI build"
 if command -v riscv64-unknown-elf-clang &>/dev/null; then
-  if make -C kernel clean && CC=riscv64-unknown-elf-clang make -C kernel -j; then
+  if make -C kernel clean && make -C kernel CC=riscv64-unknown-elf-clang -j; then
     CHERI_STATUS="PASS (CHERI toolchain)"
   else
     CHERI_STATUS="FAIL"
@@ -1003,7 +1038,10 @@ PYEOF
         QEMU_FAIL=1
       fi
     else
-      echo "SKIP: live-key pin (no QEMU monitor socket or python3)"
+      # Monitor/python are part of the pin, not an optional extra: QEMU ran
+      # but the key/poweroff assertions never executed, so PASS would lie.
+      echo "v2 smoke: FAIL (live-key/poweroff pins did not run: no QEMU monitor socket or python3)"
+      QEMU_FAIL=1
     fi
     # Retired: "SHELL: thread 1 starting" was a phantom gate (721f9c7) - repo-wide
     # history shows no C source ever printed it, so gating it failed forever.
@@ -1216,8 +1254,8 @@ if [ "$QEMU_STATUS" = "FAIL" ]; then
   echo "=== verify done: FAIL (QEMU smoke missing markers) ==="
   exit 1
 fi
-if [ "$ISABELLE_STATUS" = "PASS" ] && [ "$CHERI_STATUS" = "PASS (CHERI toolchain)" ]; then
-  echo "=== verify done: FULL PASS (proofs and CHERI checked) ==="
+if [ "$ISABELLE_STATUS" = "PASS" ] && [ "$CHERI_STATUS" = "PASS (CHERI toolchain)" ] && [ "$QEMU_STATUS" = "PASS" ] && [ "$VERIFY_DEGRADED" -eq 0 ]; then
+  echo "=== verify done: FULL PASS (proofs, CHERI and QEMU checked, nothing skipped) ==="
   exit 0
 else
   echo "=== verify done: PARTIAL (some checks were SKIPPED - see above, NOT a full PASS) ==="
@@ -1226,6 +1264,12 @@ else
   fi
   if [ "$CHERI_STATUS" != "PASS (CHERI toolchain)" ]; then
     echo "NOTE: CHERI toolchain was NOT found (stock clang used) - install riscv64-unknown-elf-clang for full verification"
+  fi
+  if [ "$QEMU_STATUS" != "PASS" ]; then
+    echo "NOTE: QEMU smoke was NOT checked (status: $QEMU_STATUS) - install qemu-system-riscv64 for full verification"
+  fi
+  if [ "$VERIFY_DEGRADED" -ne 0 ]; then
+    echo "NOTE: one or more stages SKIPPED (see SKIP lines above) - FULL PASS requires every stage to run"
   fi
   exit 0
 fi
