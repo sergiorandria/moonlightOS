@@ -1,5 +1,20 @@
 #!/bin/bash
 set -euo pipefail
+# Re-exec from a private snapshot: bash reads this script incrementally, so
+# a concurrent edit by another agent mid-run tears the running copy
+# (observed: "command not found" abort, rc=127, no verdict). The snapshot
+# runs to completion and its exit code becomes ours.
+if [ -z "${_VERIFY_SELF_COPY:-}" ]; then
+  _vcopy=$(mktemp "${TMPDIR:-/tmp}/verify_run_XXXXXX.sh")
+  if ! cp "$0" "$_vcopy"; then
+    echo "FAIL: cannot snapshot verify.sh for the concurrent-edit guard"
+    exit 1
+  fi
+  _vrc=0
+  _VERIFY_SELF_COPY=1 bash "$_vcopy" "$@" || _vrc=$?
+  rm -f "$_vcopy"
+  exit "$_vrc"
+fi
 echo "=== Moonlight verification (v2 single codebase) ==="
 echo "[1/4] Host unit tests"
 ABI="-I userspace/abi"
@@ -83,9 +98,14 @@ run_test test_batch4 bash -c "gcc $LIBCINC -o /tmp/test_batch4 tests/test_batch4
 run_test test_batch5 bash -c "gcc $LIBCINC -o /tmp/test_batch5 tests/test_batch5.c userspace/libc/src/syscall.c userspace/libc/src/crypt.c userspace/libc/src/ether.c userspace/libc/src/execinfo.c userspace/libc/src/fmtmsg.c userspace/libc/src/libgen.c userspace/libc/src/ndbm.c userspace/libc/src/search.c userspace/libc/src/sendfile.c userspace/libc/src/shadow.c userspace/libc/src/sysevent.c userspace/libc/src/sysvipc.c userspace/libc/src/utmpx.c userspace/libc/src/ptimer.c userspace/libc/src/aio.c userspace/libc/src/string.c userspace/libc/src/stdlib.c userspace/libc/src/stdio.c userspace/libc/src/errno.c userspace/libc/src/time.c userspace/libc/src/file.c userspace/libc/src/dir.c userspace/libc/src/unistd.c userspace/libc/src/fcntl.c userspace/libc/src/signal.c userspace/libc/src/pthread.c userspace/libc/src/math.c userspace/libc/src/wchar.c userspace/libc/src/wctype.c userspace/libc/src/locale.c -lm -lpthread 2>&1 && timeout 60 /tmp/test_batch5"
 run_test test_batch6 bash -c "gcc $LIBCINC -o /tmp/test_batch6 tests/test_batch6.c userspace/libc/src/sysstat.c userspace/libc/src/netif.c userspace/libc/src/stropts.c userspace/libc/src/string.c userspace/libc/src/stdlib.c userspace/libc/src/stdio.c userspace/libc/src/errno.c userspace/libc/src/time.c userspace/libc/src/file.c userspace/libc/src/statvfs.c userspace/libc/src/dir.c userspace/libc/src/unistd.c userspace/libc/src/fcntl.c userspace/libc/src/signal.c userspace/libc/src/math.c -lm 2>&1 && /tmp/test_batch6"
 echo "[1e] userspace ELFs + driver compile gates (freestanding rv64 -Werror)"
-run_optional userspace-ELFs bash -c 'set -o pipefail; make -C userspace 2>&1 | tail -n 2'
-run_optional userspace-drivers bash -c 'set -o pipefail; make -C userspace drivers 2>&1 | tail -n 3'
-run_optional userspace-stubs bash -c 'set -o pipefail; make -C userspace stubs 2>&1 | tail -n 3'
+# -B: force every compile regardless of depfile state. Incremental make
+# can silently keep a stale ELF when a header is missing from the dep
+# list, and §1e2 only proves blob==ELF, never ELF==source. native.elf is
+# deleted first: with zig it rebuilds fresh; without zig the slot is
+# honestly empty and §1e2 FAILs stale instead of passing on a leftover.
+run_optional userspace-ELFs bash -c 'set -o pipefail; rm -f userspace/build/native.elf; make -B -C userspace 2>&1 | tail -n 2'
+run_optional userspace-drivers bash -c 'set -o pipefail; make -B -C userspace drivers 2>&1 | tail -n 3'
+run_optional userspace-stubs bash -c 'set -o pipefail; make -B -C userspace stubs 2>&1 | tail -n 3'
 run_optional vault-cryptblk-ELFs bash -c 'set -o pipefail; make -C userspace build/vault.elf build/cryptblk.elf 2>&1 | tail -n 3'
 run_optional packet-plane-ELFs bash -c 'set -o pipefail; make -C userspace build/qrexec.elf build/adminvm.elf build/firewall.elf 2>&1 | tail -n 3'
 # §1e2 — initrd blob freshness (R0.6). The check regenerates the blob from
@@ -701,13 +721,17 @@ if [ -f kernel/build/moonlight.elf ]; then
     # after boot and assert the whole input path delivered it (below): the
     # virtio-input queues are live under -display none, so this needs no
     # windowed/VNC display (see run_qemu.sh for the interactive path).
-    V2MON=/tmp/v2_qemu_mon.sock
+    # $$-suffixed temp paths: parallel agents on one host boot QEMU too,
+    # and a shared /tmp/v2_qemu.log gets truncated/overwritten under a
+    # running gate (observed: complete foreign boot in the log while this
+    # run's assertions were reading it). Per-PID paths keep runs apart.
+    V2MON=/tmp/v2_qemu_mon_$$.sock
     rm -f "$V2MON"
     $QEMU -M virt -m 32M -nographic -bios default -kernel kernel/build/moonlight.elf \
       -device virtio-net-device,netdev=n0 -netdev user,id=n0 -device virtio-rng-device \
       -global virtio-mmio.force-legacy=off -drive file=$DISK,format=raw,if=none,id=hd0 \
       -device virtio-blk-device,drive=hd0 -device bochs-display -device virtio-keyboard-device \
-      -device virtio-mouse-device -monitor unix:$V2MON,server,nowait > /tmp/v2_qemu.log 2>&1 &
+      -device virtio-mouse-device -monitor unix:$V2MON,server,nowait > /tmp/v2_qemu_$$.log 2>&1 &
     QPID=$!
     # Wait for the boot to reach steady state or a bounded ceiling:
     #   (1) every boot service spawn succeeded ("Services: ... up"), so no
@@ -719,13 +743,13 @@ if [ -f kernel/build/moonlight.elf ]; then
     # headroom instead of flaking on an arbitrary ceiling.
     for _ in $(seq 1 60); do
       settled=0
-      grep -qF "Services: mem+console+tty+qrexec+admin+fw+vault+cryptblk+gui+net up" /tmp/v2_qemu.log 2>/dev/null && settled=1
+      grep -qF "Services: mem+console+tty+qrexec+admin+fw+vault+cryptblk+gui+net up" /tmp/v2_qemu_$$.log 2>/dev/null && settled=1
       # Normal idle now prints the IDLE marker; the loud dump is reserved for
       # a genuine deadlock (no thread parked in WAIT).
-      grep -qF "IDLE: all threads waiting" /tmp/v2_qemu.log 2>/dev/null && settled=1
-      grep -qF "no runnable left" /tmp/v2_qemu.log 2>/dev/null && settled=1
+      grep -qF "IDLE: all threads waiting" /tmp/v2_qemu_$$.log 2>/dev/null && settled=1
+      grep -qF "no runnable left" /tmp/v2_qemu_$$.log 2>/dev/null && settled=1
       shellup=0
-      grep -qF "SHELL: moonsh prompt up" /tmp/v2_qemu.log 2>/dev/null && shellup=1
+      grep -qF "SHELL: moonsh prompt up" /tmp/v2_qemu_$$.log 2>/dev/null && shellup=1
       if [ "$settled" = 1 ] && [ "$shellup" = 1 ]; then break; fi
       if ! kill -0 $QPID 2>/dev/null; then break; fi
       sleep 0.5
@@ -772,7 +796,7 @@ PYEOF
       # lease could still be in flight when the marker assertions below
       # run. Bounded at 10s; a missing marker is still a FAIL.
       for _ in $(seq 1 40); do
-        grep -qF 'NET: dhcp ' /tmp/v2_qemu.log 2>/dev/null && break
+        grep -qF 'NET: dhcp ' /tmp/v2_qemu_$$.log 2>/dev/null && break
         sleep 0.25
       done
       python3 - "$V2MON" <<'PYEOF' >/dev/null 2>&1 || true
@@ -804,7 +828,7 @@ PYEOF
       # Bounded wait for the shell to consume the injected "help\n" (the tty
       # logs the reader it woke, with the line length).
       for _ in $(seq 1 20); do
-        grep -qF "TTY: waking reader tid=1" /tmp/v2_qemu.log 2>/dev/null && break
+        grep -qF "TTY: waking reader tid=1" /tmp/v2_qemu_$$.log 2>/dev/null && break
         sleep 0.3
       done
       # Wait for help output to drain all the way to the UART before typing
@@ -814,7 +838,7 @@ PYEOF
       # wait the kernel's POWER line interleaves into the last help line and
       # the whole-line assertion below reads "reset the machinPOWER: ...".
       for _ in $(seq 1 40); do
-        [ "$(grep -acF 'moonsh> ' /tmp/v2_qemu.log 2>/dev/null)" -ge 2 ] && break
+        [ "$(grep -acF 'moonsh> ' /tmp/v2_qemu_$$.log 2>/dev/null)" -ge 2 ] && break
         sleep 0.25
       done
       # Linux-ABI END-TO-END pin: type `linux` at the live prompt. The shell
@@ -851,7 +875,7 @@ for k in ("l", "i", "n", "u", "x", "ret"):
     cmd("sendkey %s" % k)
 PYEOF
       for _ in $(seq 1 40); do
-        grep -qF "LINUX: exit" /tmp/v2_qemu.log 2>/dev/null && break
+        grep -qF "LINUX: exit" /tmp/v2_qemu_$$.log 2>/dev/null && break
         sleep 0.25
       done
       # Native-signal END-TO-END pin: type `sigtest` at the live prompt. The
@@ -886,7 +910,7 @@ for k in ("s", "i", "g", "t", "e", "s", "t", "ret"):
     cmd("sendkey %s" % k)
 PYEOF
       for _ in $(seq 1 40); do
-        grep -qF "SIGTEST:" /tmp/v2_qemu.log 2>/dev/null && break
+        grep -qF "SIGTEST:" /tmp/v2_qemu_$$.log 2>/dev/null && break
         sleep 0.25
       done
       # Machine-lifecycle END-TO-END pin: type `poweroff` at the live prompt.
@@ -941,7 +965,7 @@ PYEOF
     # whole-line (-x) assertion would otherwise fail on the trailing \r
     # rather than on the kernel's real line content. Normalising here keeps
     # -x honest: it matches the line as the kernel printed it.
-    V2LOG=$(cat /tmp/v2_qemu.log 2>/dev/null | tr -d '\0\r')
+    V2LOG=$(cat /tmp/v2_qemu_$$.log 2>/dev/null | tr -d '\0\r')
     # Fail closed: every missing marker flips the gate to FAIL (a smoke
     # that only prints FAIL lines but reports PASS proves nothing).
     QEMU_FAIL=0
@@ -1168,8 +1192,8 @@ if [ "$QEMU_STATUS" = "PASS" ]; then
   # 24M: below the fixed-map floor (0x82000000); kernel must park with
   # the RAMFLOOR FAIL marker instead of faulting obscurely in paging.
   timeout 20 "$QEMU" -M virt -m 24M -nographic -bios default \
-    -kernel kernel/build/moonlight.elf > /tmp/v2_neg_ram.log 2>&1 || true
-  if grep -qa "RAMFLOOR: FAIL" /tmp/v2_neg_ram.log; then
+    -kernel kernel/build/moonlight.elf > /tmp/v2_neg_ram_$$.log 2>&1 || true
+  if grep -qa "RAMFLOOR: FAIL" /tmp/v2_neg_ram_$$.log; then
     echo "v2 negative: PASS (24M RAM floor parks loud)"
   else
     echo "v2 negative: FAIL (24M boot did not park with RAMFLOOR: FAIL)"
@@ -1184,11 +1208,11 @@ if [ "$QEMU_STATUS" = "PASS" ]; then
     -drive file=$DISK,format=raw,if=none,id=hd0 \
     -device virtio-blk-device,drive=hd0 -device bochs-display \
     -device virtio-keyboard-device -device virtio-mouse-device \
-    > /tmp/v2_neg_rng.log 2>&1 || true
-  if grep -qa "Services:" /tmp/v2_neg_rng.log && ! grep -qa "RNG: up" /tmp/v2_neg_rng.log; then
+    > /tmp/v2_neg_rng_$$.log 2>&1 || true
+  if grep -qa "Services:" /tmp/v2_neg_rng_$$.log && ! grep -qa "RNG: up" /tmp/v2_neg_rng_$$.log; then
     echo "v2 negative: PASS (absent rng: boot up, vault parked without RNG: up)"
   else
-    echo "v2 negative: FAIL (absent rng: Services present=$(grep -qac 'Services:' /tmp/v2_neg_rng.log), RNG-up present=$(grep -qac 'RNG: up' /tmp/v2_neg_rng.log))"
+    echo "v2 negative: FAIL (absent rng: Services present=$(grep -qac 'Services:' /tmp/v2_neg_rng_$$.log), RNG-up present=$(grep -qac 'RNG: up' /tmp/v2_neg_rng_$$.log))"
     FAILED=$((FAILED + 1))
   fi
   # SMP: secondary harts come online via HSM under the BKL (online
@@ -1202,8 +1226,8 @@ if [ "$QEMU_STATUS" = "PASS" ]; then
     # wedges at the OpenSBI banner under -smp 2 (log stalls at 2206B,
     # kernel markers never reach the file - reproduced in Docker).
     # The file chardev writes directly and cannot starve.
-    rm -f /tmp/v2_smp2.log
-    "$QEMU" -M virt -m 32M -smp 2 -display none -serial file:/tmp/v2_smp2.log -bios default \
+    rm -f /tmp/v2_smp2_$$.log
+    "$QEMU" -M virt -m 32M -smp 2 -display none -serial file:/tmp/v2_smp2_$$.log -bios default \
       -kernel kernel/build/moonlight.elf \
       -device virtio-net-device,netdev=n0 -netdev user,id=n0 \
       -global virtio-mmio.force-legacy=off \
@@ -1213,13 +1237,19 @@ if [ "$QEMU_STATUS" = "PASS" ]; then
       &
     SMPPID=$!
     for _ in $(seq 1 120); do
-      grep -qa "SMP: 2 harts online" /tmp/v2_smp2.log 2>/dev/null && grep -qa "Services:" /tmp/v2_smp2.log 2>/dev/null && break
+      grep -qa "SMP: 2 harts online" /tmp/v2_smp2_$$.log 2>/dev/null && grep -qa "Services:" /tmp/v2_smp2_$$.log 2>/dev/null && break
       sleep 1
     done
     kill $SMPPID 2>/dev/null || true
     wait $SMPPID 2>/dev/null || true
-    if grep -qa "SMP: 2 harts online" /tmp/v2_smp2.log && grep -qa "Services:" /tmp/v2_smp2.log; then
+    if grep -qa "SMP: 2 harts online" /tmp/v2_smp2_$$.log && grep -qa "Services:" /tmp/v2_smp2_$$.log; then
       SMP_OK=1
+      if [ "$_attempt" -gt 1 ]; then
+        # A retry-success is evidence of the known smp2 boot race flaking:
+        # accept it locally but never as FULL PASS evidence.
+        echo "v2 smp: NOTE attempt 1 missed markers (known smp2 race) - degraded, not FULL PASS evidence"
+        VERIFY_DEGRADED=1
+      fi
       break
     fi
     echo "v2 smp: attempt $_attempt missed markers (retrying once)"
@@ -1229,7 +1259,7 @@ if [ "$QEMU_STATUS" = "PASS" ]; then
   else
     echo "v2 smp: FAIL (expected 'SMP: 2 harts online' + Services:)"
     echo "--- smp boot log tail ---"
-    tail -20 /tmp/v2_smp2.log 2>/dev/null || true
+    tail -20 /tmp/v2_smp2_$$.log 2>/dev/null || true
     echo "--- end smp boot log ---"
     FAILED=$((FAILED + 1))
   fi

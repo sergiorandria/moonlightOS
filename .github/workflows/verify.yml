@@ -7,7 +7,7 @@ jobs:
     # remaining toolchain drift visible in the log; see the NOTE there.
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install deps (pinned LLVM 23 + QEMU for kernel smoke)
         run: |
           sudo apt-get update
@@ -61,5 +61,5 @@ jobs:
         # PATH omits it (verified: `isabelle: not found`, exit 127).
         PATH: /home/isabelle/Isabelle/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: isabelle build -D kernel/isabelle -v

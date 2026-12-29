@@ -14,22 +14,28 @@ jobs:
     runs-on: ubuntu-24.04 # pinned runner (R5.4), not floating latest
     timeout-minutes: 330 # explicit: LLVM build is ~2h; fail fast vs the 360 cap
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install deps
         run: sudo apt-get update && sudo apt-get install -y cmake ninja-build lld
       # The CHERI fork toolchain is ~90 min to build from source. Cache the
       # installed SDK so later runs restore it in seconds; save runs even if
       # a later step fails so a red build does not cost another full rebuild.
+      # The cache key embeds the pinned cheribuild commit below: bump both
+      # together, or a stale SDK restores silently under a fresh pin.
       - name: Restore CHERI LLVM cache
         id: cache-cheri-llvm
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: /tmp/cheri-work/output/sdk
-          key: cheri-llvm-sdk-v1-7e122876
+          key: cheri-llvm-sdk-v2-c7cc57c3
       - name: Build CHERI LLVM via cheribuild
         if: steps.cache-cheri-llvm.outputs.cache-hit != 'true'
         run: |
           git clone https://github.com/CTSRD-CHERI/cheribuild.git /tmp/cheribuild
+          # Pinned: an unpinned clone floats with cheribuild main, so the
+          # SDK under test changes without any change in this repo.
+          git -C /tmp/cheribuild checkout c7cc57c3c40259d491c8682cc4f332762dcce164
+          git -C /tmp/cheribuild rev-parse HEAD
           # Explicit roots: by default cheribuild installs under
           # ~/cheri/output, NOT inside the clone at /tmp/cheribuild — the
           # old workflow searched the clone and could never find clang.
@@ -44,10 +50,10 @@ jobs:
       - name: Save CHERI LLVM cache
         if: always() && steps.cache-cheri-llvm.outputs.cache-hit != 'true'
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: /tmp/cheri-work/output/sdk
-          key: cheri-llvm-sdk-v1-7e122876
+          key: cheri-llvm-sdk-v2-c7cc57c3
       - name: Check CHERI clang (required)
         run: |
           CHERI_CC=/tmp/cheri-work/output/sdk/bin/clang

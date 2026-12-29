@@ -14,6 +14,10 @@
 #  5. FULL PASS reachable with QEMU_STATUS=SKIP or a degraded (skipped)
 #     stage, and a §2a bridge FAIL overwritten by a later successful
 #     Isabelle build.
+#  6. Running script torn by a concurrent edit (bash reads incrementally);
+#     incremental make keeping a stale ELF §1e2 cannot see; an SMP retry
+#     success counted as clean PASS evidence; floating actions/cheribuild
+#     in CI workflows.
 #
 # Usage: tests/test_verify_gate.sh [path-to-verify.sh]   (default tools/verify.sh)
 # The optional path lets fault-injection demos run against a mutated COPY
@@ -21,6 +25,7 @@
 # naming it. No kernel/userspace source is read beyond verify.sh itself.
 set -u
 V=${1:-tools/verify.sh}
+W=${2:-.github/workflows}
 fail=0
 pin() { # pin <name> <ok?0:nonzero>
   if [ "$2" -eq 0 ]; then echo "PASS: gate pin: $1"; else echo "FAIL: gate pin: $1"; fail=1; fi
@@ -81,6 +86,27 @@ pin "FULL PASS requires QEMU PASS and VERIFY_DEGRADED=0" $pin1
 pin1=0
 grep -qF 'ISABELLE_STATUS" != "FAIL"' "$V" || pin1=1
 pin "§2a bridge FAIL survives successful Isabelle build" $pin1
+
+# 6. Self-copy guard, forced rebuilds, SMP retry degradation, CI pins.
+pin1=0
+grep -qF '_VERIFY_SELF_COPY=1 bash "$_vcopy"' "$V" || pin1=1
+pin "verify.sh re-execs from a snapshot (concurrent-edit guard)" $pin1
+pin1=0
+grep -qF 'make -B -C userspace ' "$V" || pin1=1
+grep -qF 'rm -f userspace/build/native.elf' "$V" || pin1=1
+pin "§1e force-rebuilds ELFs (make -B, native.elf deleted first)" $pin1
+pin1=0
+grep -qF 'known smp2 race) - degraded, not FULL PASS evidence' "$V" || pin1=1
+pin "SMP retry success degrades verdict (VERIFY_DEGRADED)" $pin1
+pin1=0
+grep -qF 'checkout c7cc57c3c40259d491c8682cc4f332762dcce164' "$W/cheri.yml" 2>/dev/null || pin1=1
+grep -qF 'key: cheri-llvm-sdk-v2-c7cc57c3' "$W/cheri.yml" 2>/dev/null || pin1=1
+if grep -qE 'actions/(checkout|cache)@v[0-9]' "$W"/*.yml 2>/dev/null; then pin1=1; fi
+pin "CI pins actions by SHA and cheribuild by commit (cache key follows)" $pin1
+pin1=0
+grep -qF '/tmp/v2_qemu_$$.log' "$V" || pin1=1
+grep -qF '/tmp/v2_qemu_mon_$$.sock' "$V" || pin1=1
+pin "QEMU temp paths unique per run (no shared /tmp log across agents)" $pin1
 
 if [ "$fail" -ne 0 ]; then
   echo "FAIL: test_verify_gate ($V)"
